@@ -1,0 +1,10 @@
+# Never commit patient data, manifests, predictions or credentials
+dataset/
+data/
+*.jsonl
+*.pdf
+*.log
+venv/
+.env
+*.json.key
+__pycache__/
