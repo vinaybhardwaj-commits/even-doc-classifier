@@ -1,0 +1,27 @@
+# even-doc-classifier
+
+Universal classifier for Even patient documents: every uploaded file in Firestore (`all_documents`, about 2.6M) and every scanned paper page (EHRC MRD, 43,601 pages so far) gets one class from the Even document lexicon.
+
+Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may see documents: Vertex Gemini (clinical-infra, asia-south1) and AWS Bedrock Claude/Qwen (profile `bedrock`).
+
+## Lexicon
+| File | What |
+| --- | --- |
+| `taxonomy/even_document_lexicon_l1.csv` | 22 Even-wide classes, folded from monorepo `medicalpb.MedicalDocumentType` (38 values), with Firestore counts |
+| `taxonomy/even_document_lexicon_l2_ehrc_paper.csv` | EHRC printed paper forms mapped to level 1 |
+| `taxonomy/form_catalogue.csv` | 134 EHRC paper forms with title variants and untitled-page cues |
+| `classifier/build_lexicon.py` | Rebuilds the two lexicon CSVs |
+
+## Pipeline
+| Script | Role |
+| --- | --- |
+| `classifier/v3_readers.py` | Page readers: gemini, sonnet, qwen; `--vocab forms` (paper catalogue) or `--vocab l1` (lexicon) |
+| `classifier/v3_adjudicate.py` | Opus referee when the two readers disagree (paper) |
+| `classifier/v3_tier.py`, `v3_render.py`, `v3_final.py`, `v3_score.py` | Paper run: printed-title rule, render, assemble, score against the answer key |
+| `classifier/u_sample.py`, `u_score.py`, `u_adjudicate.py` | Uploads: sample Firestore documents, score against stored types, blind Opus referee |
+
+## Results so far (9 Dec 2026)
+- EHRC paper, 43,601 pages: about 95.6% right when filed automatically (title rule 97%, agreed readers 85% on untitled pages), Opus decides the 2.6% where readers disagree.
+- Uploads, 1,404 sampled files: the two readers agree on 92.8%; where they agree they are right 98% of the time; stored Firestore types are right 79% by volume.
+
+Split out of `even-mrd` (last shared commit d15623d), which keeps the Drive mirror, filing and upload-tool code.
