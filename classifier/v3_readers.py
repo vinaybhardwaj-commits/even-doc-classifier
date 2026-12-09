@@ -42,17 +42,17 @@ def make_caller(backend, vocab="forms"):
         from google import genai
         from google.genai import types
         c = genai.Client(vertexai=True, project="clinical-infra", location="asia-south1")
-        def call(png):
-            r = c.models.generate_content(model=MODELS["gemini"], contents=[types.Part.from_bytes(data=png, mime_type="image/png"), prompt],
+        def call(png, fmt="png"):
+            r = c.models.generate_content(model=MODELS["gemini"], contents=[types.Part.from_bytes(data=png, mime_type=f"image/{fmt}"), prompt],
                 config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0))
             return r.text
     else:
         import boto3
         rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name=REGION[backend])
         system = [{"text": prompt}] + ([{"cachePoint": {"type": "default"}}] if backend == "sonnet" else [])
-        def call(png):
+        def call(png, fmt="png"):
             r = rt.converse(modelId=MODELS[backend], system=system,
-                            messages=[{"role": "user", "content": [{"image": {"format": "png", "source": {"bytes": png}}}, {"text": "Classify this page. Reply with only the JSON object, no other words."}]}],
+                            messages=[{"role": "user", "content": [{"image": {"format": fmt, "source": {"bytes": png}}}, {"text": "Classify this page. Reply with only the JSON object, no other words."}]}],
                             inferenceConfig=({"maxTokens": 500} if backend == "sonnet" else {"maxTokens": 300, "temperature": 0}))
             return next(b["text"] for b in r["output"]["message"]["content"] if "text" in b)
     return call, codes
@@ -70,13 +70,16 @@ def main():
     ap.add_argument("--workers", type=int, default=6); ap.add_argument("--vocab", default="forms", choices=["forms", "l1"]); a = ap.parse_args()
     call, codes = make_caller(a.backend, a.vocab)
     done = {json.loads(l)["id"] for l in open(a.out) if "error" not in l} if os.path.exists(a.out) else set()
-    ids = sorted(f[:-4] for f in os.listdir(a.pngdir) if f.endswith(".png") and f[:-4] not in done)
+    files = {os.path.splitext(f)[0]: f for f in os.listdir(a.pngdir) if f.endswith((".png", ".jpg"))}
+    ids = sorted(i for i in files if i not in done)
     print(f"{a.backend}: {len(ids)} to do, {len(done)} done", flush=True)
     def one(pid):
-        png = shrink(open(os.path.join(a.pngdir, pid + ".png"), "rb").read())
+        fn = files[pid]; raw = open(os.path.join(a.pngdir, fn), "rb").read()
+        fmt = "jpeg" if fn.endswith(".jpg") else "png"
+        png = raw if fmt == "jpeg" else shrink(raw)
         for k in range(4):
             try:
-                t = call(png); t = t[t.find("{"): t.rfind("}") + 1]; j = json.loads(t)
+                t = call(png, fmt); t = t[t.find("{"): t.rfind("}") + 1]; j = json.loads(t)
                 code = j.get("form_code", "")
                 return {"id": pid, "backend": a.backend, "form_code": code if code in codes else "INVALID:" + code[:40], "printed_title": j.get("printed_title", "")[:120]}
             except Exception as e:
