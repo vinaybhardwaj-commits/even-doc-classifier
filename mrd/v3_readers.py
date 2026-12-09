@@ -39,8 +39,8 @@ def make_caller(backend):
         system = [{"text": prompt}] + ([{"cachePoint": {"type": "default"}}] if backend == "sonnet" else [])
         def call(png):
             r = rt.converse(modelId=MODELS[backend], system=system,
-                            messages=[{"role": "user", "content": [{"image": {"format": "png", "source": {"bytes": png}}}, {"text": "Classify this page."}]}],
-                            inferenceConfig=({"maxTokens": 200} if backend == "sonnet" else {"maxTokens": 200, "temperature": 0}))
+                            messages=[{"role": "user", "content": [{"image": {"format": "png", "source": {"bytes": png}}}, {"text": "Classify this page. Reply with only the JSON object, no other words."}]}],
+                            inferenceConfig=({"maxTokens": 500} if backend == "sonnet" else {"maxTokens": 300, "temperature": 0}))
             return next(b["text"] for b in r["output"]["message"]["content"] if "text" in b)
     return call, codes
 
