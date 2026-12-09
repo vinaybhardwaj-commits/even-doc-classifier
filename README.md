@@ -12,3 +12,5 @@ Owner: Dr Vinay Bhardwaj. Runs in GCP project `clinical-infra` (asia-south1). Pa
 | `taxonomy/` | 78-code document-type taxonomy and linking rubric |
 
 Baseline (9 Dec 2026, 675 labelled documents, 37 types, first 3 pages, Vertex asia-south1): gemini-3.5-flash 78.2% top-1, 86.8% top-2, 92.0% family-level.
+
+**Classifier moved (9 Dec 2026):** the readers, adjudicators, lexicon and scoring now live in the private repo `vinaybhardwaj-commits/even-doc-classifier`. Copies here stay frozen at d15623d; new classifier work happens there.
