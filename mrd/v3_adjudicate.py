@@ -29,7 +29,7 @@ def main():
                     messages=[{"role": "user", "content": [{"image": {"format": "png", "source": {"bytes": png}}},
                               {"text": f"candidate A: {c[0]}\ncandidate B: {c[1]}\nAnswer JSON only: {{\"form_code\": \"<code>\", \"blank\": true|false}}"}]}],
                     inferenceConfig={"maxTokens": 120})
-                t = r["output"]["message"]["content"][0]["text"]; j = json.loads(t[t.find("{"): t.rfind("}") + 1])
+                t = next(b["text"] for b in r["output"]["message"]["content"] if "text" in b); j = json.loads(t[t.find("{"): t.rfind("}") + 1])
                 code = norm(j.get("form_code", ""))
                 return {"id": i, "form_code": code if code in codes or code == "DISCHARGE_SUMMARY" else "INVALID:" + code[:40],
                         "blank": bool(j.get("blank")), "sonnet": norm(S[i]["form_code"]), "gemini": norm(G[i]["form_code"]), "resolved_by": "opus_adjudicator"}
