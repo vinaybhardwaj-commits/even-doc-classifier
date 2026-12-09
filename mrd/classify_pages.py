@@ -21,6 +21,7 @@ def prompt(n):
             f"\n\nReturn a JSON array with exactly {n} objects, one per page in order: page (1-based index within this PDF), doc_type (code), "
             "printed_title (the form title as printed on the page, or \"\" if none). Never output patient names, numbers or any identifier.")
 bucket, client = c.clients()
+TMAP = c.load_title_map() if os.path.exists(os.path.expanduser("~/code/even-mrd/taxonomy/title_map.csv")) or os.environ.get("MRD_TITLE_MAP") else {}
 sem = {m: threading.Semaphore(8) for m in MODELS}
 
 def read(model, pdf, n, tries=5):
@@ -58,7 +59,7 @@ def do_doc(r):
             s0, n, a, b, e = do_chunk((data, s, min(total, s + CHUNK))); errs += e
             for i in range(n):
                 pa = a[i] if a else None; pb = b[i] if b else None
-                pages.append({"page": s0 + i + 1, "a": pa and pa["doc_type"], "b": pb and pb["doc_type"],
+                pages.append({"page": s0 + i + 1, "model_type": pa and pa["doc_type"], "final_type": pa and c.final_type(pa["printed_title"], pa["doc_type"], TMAP), "a": pa and pa["doc_type"], "b": pb and pb["doc_type"],
                               "title_a": pa and pa["printed_title"], "title_b": pb and pb["printed_title"],
                               "agree": bool(pa and pb and pa["doc_type"] == pb["doc_type"])})
         rec["page_preds"] = pages

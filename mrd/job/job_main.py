@@ -27,7 +27,7 @@ lock = threading.Lock(); k = [0]; fail = [0]
 def job(r):
     rec = cp.do_doc(r)
     pp = rec.get("page_preds", []); ok = bool(pp) and len(pp) == rec.get("pages") and all(p["a"] and p["b"] for p in pp) and "errors" not in rec
-    rows = [{"sha256": r["sha256"], "page": p["page"], "doc_type_flash": p["a"], "doc_type_lite": p["b"], "agree": p["agree"],
+    rows = [{"sha256": r["sha256"], "page": p["page"], "doc_type_flash": p["a"], "model_type": p["model_type"], "final_type": p["final_type"], "doc_type_lite": p["b"], "agree": p["agree"],
              "printed_title": p["title_a"], "printed_title_lite": p["title_b"]} for p in pp]
     with lock:
         if ok:
