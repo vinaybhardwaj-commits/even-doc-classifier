@@ -9,7 +9,20 @@ CAT = os.path.join(HERE, "..", "taxonomy", "form_catalogue.csv")
 MODELS = {"gemini": "gemini-3.5-flash", "sonnet": "global.anthropic.claude-sonnet-5-5", "qwen": "qwen.qwen3-vl-235b-a22b"}
 REGION = {"sonnet": "ap-south-1", "qwen": "ap-south-1"}
 
-def catalogue_prompt():
+L1CSV = os.path.join(HERE, "..", "taxonomy", "even_document_lexicon_l1.csv")
+
+def l1_prompt():
+    rows = list(csv.DictReader(open(L1CSV)))
+    lines = [f"{r['l1_class']}: {r['name']}. {r['description']}" for r in rows if r["l1_class"] != "TC_DOCS"]
+    codes = {r["l1_class"] for r in rows if r["l1_class"] != "TC_DOCS"}
+    text = ("You classify one document image that a patient, doctor or Even Healthcare staff member uploaded (India). "
+            "Pick the ONE class that best describes it. Use MULTIPLE only when the image clearly holds several different documents, "
+            "BLANK for an empty or unreadable page, OTHER when nothing fits.\nClasses:\n" + "\n".join(lines) +
+            '\nAnswer with JSON only: {"form_code": "<class>", "printed_title": "<document title as printed, or empty>"}. Never output patient names, numbers or identifiers.')
+    return text, codes
+
+def catalogue_prompt(vocab="forms"):
+    if vocab == "l1": return l1_prompt()
     rows = [r for r in csv.DictReader(open(CAT)) if r["form_code"] != "NOT_A_FORM_TITLE"]
     lines = []
     for r in rows:
@@ -23,8 +36,8 @@ def catalogue_prompt():
             '\nAnswer with JSON only: {"form_code": "<code>", "printed_title": "<form title as printed, or empty>"}. Never output patient names, numbers or identifiers.')
     return text, set(codes)
 
-def make_caller(backend):
-    prompt, codes = catalogue_prompt()
+def make_caller(backend, vocab="forms"):
+    prompt, codes = catalogue_prompt(vocab)
     if backend == "gemini":
         from google import genai
         from google.genai import types
@@ -54,8 +67,8 @@ def shrink(png, max_side=1400, max_bytes=1_500_000):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("backend", choices=list(MODELS)); ap.add_argument("pngdir"); ap.add_argument("out")
-    ap.add_argument("--workers", type=int, default=6); a = ap.parse_args()
-    call, codes = make_caller(a.backend)
+    ap.add_argument("--workers", type=int, default=6); ap.add_argument("--vocab", default="forms", choices=["forms", "l1"]); a = ap.parse_args()
+    call, codes = make_caller(a.backend, a.vocab)
     done = {json.loads(l)["id"] for l in open(a.out) if "error" not in l} if os.path.exists(a.out) else set()
     ids = sorted(f[:-4] for f in os.listdir(a.pngdir) if f.endswith(".png") and f[:-4] not in done)
     print(f"{a.backend}: {len(ids)} to do, {len(done)} done", flush=True)
