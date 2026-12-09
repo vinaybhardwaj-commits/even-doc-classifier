@@ -40,19 +40,27 @@ def make_caller(backend):
         def call(png):
             r = rt.converse(modelId=MODELS[backend], system=system,
                             messages=[{"role": "user", "content": [{"image": {"format": "png", "source": {"bytes": png}}}, {"text": "Classify this page."}]}],
-                            inferenceConfig={"maxTokens": 200, "temperature": 0})
+                            inferenceConfig=({"maxTokens": 200} if backend == "sonnet" else {"maxTokens": 200, "temperature": 0}))
             return r["output"]["message"]["content"][0]["text"]
     return call, codes
+
+def shrink(png, max_side=1400, max_bytes=1_500_000):
+    """Large A2/ICU sheets exceed some models' request limits: scale down so the long side is <= max_side."""
+    import fitz
+    pix = fitz.Pixmap(png)
+    if max(pix.width, pix.height) <= max_side and len(png) <= max_bytes: return png
+    f = max_side / max(pix.width, pix.height)
+    return fitz.Pixmap(pix, int(pix.width * f), int(pix.height * f), None).tobytes("png")
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("backend", choices=list(MODELS)); ap.add_argument("pngdir"); ap.add_argument("out")
     ap.add_argument("--workers", type=int, default=6); a = ap.parse_args()
     call, codes = make_caller(a.backend)
-    done = {json.loads(l)["id"] for l in open(a.out)} if os.path.exists(a.out) else set()
+    done = {json.loads(l)["id"] for l in open(a.out) if "error" not in l} if os.path.exists(a.out) else set()
     ids = sorted(f[:-4] for f in os.listdir(a.pngdir) if f.endswith(".png") and f[:-4] not in done)
     print(f"{a.backend}: {len(ids)} to do, {len(done)} done", flush=True)
     def one(pid):
-        png = open(os.path.join(a.pngdir, pid + ".png"), "rb").read()
+        png = shrink(open(os.path.join(a.pngdir, pid + ".png"), "rb").read())
         for k in range(4):
             try:
                 t = call(png); t = t[t.find("{"): t.rfind("}") + 1]; j = json.loads(t)
