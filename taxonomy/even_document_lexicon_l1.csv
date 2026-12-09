@@ -1,0 +1,23 @@
+l1_class,name,absorbs_medicaldocumenttype,firestore_documents_9dec2026,ehrc_paper_forms,ehrc_paper_pages,description
+PRESCRIPTION,Prescription,PRESCRIPTION|EXTERNAL_PRESCRIPTION,1093427,4,2524,"Doctor's medication or investigation orders for a patient, Even or outside"
+INVOICE,Invoice or bill,INVOICE,594704,6,952,"Pharmacy, lab, consultation or hospital bill, estimate, receipt, credit note"
+LAB_REPORT,Laboratory report,LAB_REPORT|LAB_REPORTS|LAB_REPORTS_INTRO_CONSULTATION,399447,10,1752,Pathology and laboratory results
+RADIOLOGY_REPORT,Radiology report,RADIOLOGY_REPORT|RADIOLOGY_REPORTS,94478,7,770,"Written report of X-ray, USG, CT, MRI"
+IMAGING,"Image (radiology, clinical or other)",RADIOLOGY_IMAGES|DIAGNOSTIC_IMAGE|MEDICAL_IMAGE|MISC_IMAGES,54237,0,0,"Films, scan images, clinical photographs, unlabelled images"
+DIAGNOSTIC_REPORT,Other diagnostic report,DIAGNOSTIC_REPORT|CARDIOLOGY|BIOMETRY_OR_SCAN_REPORT,55251,11,1114,"ECG, echo, PFT, endoscopy, biometry and other non-lab, non-radiology tests"
+PROCEDURE_RECORD,"Procedure, surgery or anaesthesia record",PROCEDURE_REPORT,3,11,2708,"OT notes, anaesthesia records, procedure reports, surgical checklists"
+DISCHARGE_SUMMARY,Discharge summary,DISCHARGE_SUMMARY,15422,4,2578,Discharge summary including advice on discharge (ruling 9 Dec 2026: a summary without advice is incomplete)
+CLINICAL_NOTES,Clinical notes,INPATIENT_CASE_PAPER_OR_PROGRESS_NOTES|OUTPATIENT_PROGRESS_NOTES|DOCTOR_NOTES,11107,12,667,"Doctor and nursing notes, assessments, OPD and IPD progress notes, ER assessment"
+PATIENT_CHART,Patient chart,PATIENT_CHART|VITAL_FORM,539,18,7059,"Vitals, intake-output, drug administration, blood sugar, ICU and nursing charts"
+CONSENT_FORM,Consent form,CONSENT_FORM,301,21,9101,Any signed consent or refusal
+ADMIN_RECORD,Administrative record,,0,15,6531,"Admission slip, facesheet, patient rights, orientation, transfer, quality checklists"
+CLAIM_FORM,Insurance or claim document,CLAIM_FORM,9871,5,150,"Claim forms, cashless requests, pre-authorisation, insurer letters"
+IDENTITY_DOCUMENT,Identity document,PATIENT_ID_PROOF|PAN_CARD,520,1,1119,"Aadhaar, PAN, insurance card and other ID copies"
+BANK_DOCUMENT,Bank document,CANCELLED_CHEQUE_BANK_STATEMENT,3389,0,0,"Cancelled cheque, bank statement"
+CERTIFICATE,Certificate,BIRTH_CERTIFICATE|IMMUN_CERTIFICATE|HOSPITAL_REGISTRATION_CERTIFICATE,249,1,41,"Birth, immunisation, medical, fitness, death and registration certificates"
+MEDICOLEGAL,Medicolegal document,FIR_COPY|DETAILED_INCIDENT_NARRATION|ALCOHOL_HISTORY,189,4,42,"FIR, MLC intimation, police intimation, incident narration, alcohol history"
+TC_DOCS,TC docs (meaning UNVERIFIED),TC_DOCS,152253,0,0,"152,253 documents from account metadata and calendar events; meaning not yet confirmed with the Pulse team"
+IMPLANT_RECORD,Implant or lens sticker record,LENS_STICKER,0,1,71,Implant and lens sticker sheets
+BLANK,Blank or struck-through page,BLANK,101,1,20,"Unfilled, struck-through or near-empty page; keep the form type as a separate field when known"
+MULTIPLE,Several documents in one file,MULTIPLE,118,0,0,A file that bundles different document classes
+OTHER,Other,OTHER|UNKNOWN,134768,1,0,Anything that fits no class; watched for new classes
