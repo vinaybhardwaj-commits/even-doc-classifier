@@ -17,3 +17,6 @@
   - External lab and clinic letterheads went to OUTSIDE_REPORT.
 - **Excluded for identifiers or personal names:** 6 titles (6 pages).
 - Titles with <3 pages were assigned only where an existing rule matched.
+
+## Rulings
+- 9 Dec 2026, Dr Vinay Bhardwaj: advice on discharge is part of every discharge summary; a summary without advice is incomplete, and advice on its own is not a document. ADVICE_ON_DISCHARGE is merged into DISCHARGE_SUMMARY. "Leave against medical advice" titles moved to DISCHARGE_AGAINST_MEDICAL_ADVICE (DAMA/LAMA).
