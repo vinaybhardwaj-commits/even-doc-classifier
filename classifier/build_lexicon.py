@@ -8,7 +8,9 @@ L1 = [  # code, name, absorbs (MedicalDocumentType values), description
  ("INVOICE","Invoice or bill","INVOICE","Pharmacy, lab, consultation or hospital bill, estimate, receipt, credit note"),
  ("LAB_REPORT","Laboratory report","LAB_REPORT|LAB_REPORTS|LAB_REPORTS_INTRO_CONSULTATION","Pathology and laboratory results"),
  ("RADIOLOGY_REPORT","Radiology report","RADIOLOGY_REPORT|RADIOLOGY_REPORTS","Written report of X-ray, USG, CT, MRI"),
- ("IMAGING","Image (radiology, clinical or other)","RADIOLOGY_IMAGES|DIAGNOSTIC_IMAGE|MEDICAL_IMAGE|MISC_IMAGES","Films, scan images, clinical photographs, unlabelled images"),
+ ("RADIOLOGY_IMAGE","Radiology or scan image","RADIOLOGY_IMAGES|DIAGNOSTIC_IMAGE","X-ray, CT, MRI films, ultrasound or echo image printouts, DICOM screenshots, scans photographed off a screen; images without a written report"),
+ ("CLINICAL_PHOTO","Clinical photograph","MEDICAL_IMAGE","Photograph of a patient or body part for clinical purposes: wound, rash, swelling, injury, patient in bed"),
+ ("NON_MEDICAL","Non-medical upload","","Personal or family photo, chat or app screenshot, unrelated document, photo of a screen or object with no clinical content; should not sit in a patient file"),
  ("DIAGNOSTIC_REPORT","Other diagnostic report","DIAGNOSTIC_REPORT|CARDIOLOGY|BIOMETRY_OR_SCAN_REPORT","ECG, echo, PFT, endoscopy, biometry and other non-lab, non-radiology tests"),
  ("PROCEDURE_RECORD","Procedure, surgery or anaesthesia record","PROCEDURE_REPORT","OT notes, anaesthesia records, procedure reports, surgical checklists"),
  ("DISCHARGE_SUMMARY","Discharge summary","DISCHARGE_SUMMARY","Discharge summary including advice on discharge (ruling 9 Dec 2026: a summary without advice is incomplete)"),
@@ -25,7 +27,7 @@ L1 = [  # code, name, absorbs (MedicalDocumentType values), description
  ("IMPLANT_RECORD","Implant or lens sticker record","LENS_STICKER","Implant and lens sticker sheets"),
  ("BLANK","Blank or struck-through page","BLANK","Unfilled, struck-through or near-empty page; keep the form type as a separate field when known"),
  ("MULTIPLE","Several documents in one file","MULTIPLE","A file that bundles different document classes"),
- ("OTHER","Other","OTHER|UNKNOWN","Anything that fits no class; watched for new classes"),
+ ("OTHER","Other","OTHER|UNKNOWN|MISC_IMAGES","Medical document that fits no class; watched for new classes"),
 ]
 counts = {  # all_documents classification types (db13, 9 Dec 2026)
  "PRESCRIPTION":1093420,"INVOICE":594704,"LAB_REPORT":338078,"TC_DOCS":152253,"OTHER":134768,"RADIOLOGY_REPORT":94469,"LAB_REPORTS_INTRO_CONSULTATION":61347,

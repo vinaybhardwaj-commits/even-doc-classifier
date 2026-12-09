@@ -3,7 +3,9 @@ PRESCRIPTION,Prescription,PRESCRIPTION|EXTERNAL_PRESCRIPTION,1093427,4,2524,"Doc
 INVOICE,Invoice or bill,INVOICE,594704,6,952,"Pharmacy, lab, consultation or hospital bill, estimate, receipt, credit note"
 LAB_REPORT,Laboratory report,LAB_REPORT|LAB_REPORTS|LAB_REPORTS_INTRO_CONSULTATION,399447,10,1752,Pathology and laboratory results
 RADIOLOGY_REPORT,Radiology report,RADIOLOGY_REPORT|RADIOLOGY_REPORTS,94478,6,518,"Written report of X-ray, USG, CT, MRI"
-IMAGING,"Image (radiology, clinical or other)",RADIOLOGY_IMAGES|DIAGNOSTIC_IMAGE|MEDICAL_IMAGE|MISC_IMAGES,54237,0,0,"Films, scan images, clinical photographs, unlabelled images"
+RADIOLOGY_IMAGE,Radiology or scan image,RADIOLOGY_IMAGES|DIAGNOSTIC_IMAGE,52967,0,0,"X-ray, CT, MRI films, ultrasound or echo image printouts, DICOM screenshots, scans photographed off a screen; images without a written report"
+CLINICAL_PHOTO,Clinical photograph,MEDICAL_IMAGE,113,0,0,"Photograph of a patient or body part for clinical purposes: wound, rash, swelling, injury, patient in bed"
+NON_MEDICAL,Non-medical upload,,0,0,0,"Personal or family photo, chat or app screenshot, unrelated document, photo of a screen or object with no clinical content; should not sit in a patient file"
 DIAGNOSTIC_REPORT,Other diagnostic report,DIAGNOSTIC_REPORT|CARDIOLOGY|BIOMETRY_OR_SCAN_REPORT,55251,13,1371,"ECG, echo, PFT, endoscopy, biometry and other non-lab, non-radiology tests"
 PROCEDURE_RECORD,"Procedure, surgery or anaesthesia record",PROCEDURE_REPORT,3,11,2708,"OT notes, anaesthesia records, procedure reports, surgical checklists"
 DISCHARGE_SUMMARY,Discharge summary,DISCHARGE_SUMMARY,15422,4,2578,Discharge summary including advice on discharge (ruling 9 Dec 2026: a summary without advice is incomplete)
@@ -20,4 +22,4 @@ TC_DOCS,TC docs (meaning UNVERIFIED),TC_DOCS,152253,0,0,"152,253 documents from 
 IMPLANT_RECORD,Implant or lens sticker record,LENS_STICKER,0,1,71,Implant and lens sticker sheets
 BLANK,Blank or struck-through page,BLANK,101,1,20,"Unfilled, struck-through or near-empty page; keep the form type as a separate field when known"
 MULTIPLE,Several documents in one file,MULTIPLE,118,0,0,A file that bundles different document classes
-OTHER,Other,OTHER|UNKNOWN,134768,1,0,Anything that fits no class; watched for new classes
+OTHER,Other,OTHER|UNKNOWN|MISC_IMAGES,135925,1,0,Medical document that fits no class; watched for new classes
