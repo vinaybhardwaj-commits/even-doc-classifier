@@ -41,7 +41,7 @@ def make_caller(backend, vocab="forms"):
     if backend == "gemini":
         from google import genai
         from google.genai import types
-        c = genai.Client(vertexai=True, project="clinical-infra", location="asia-south1")
+        c = genai.Client(vertexai=True, project="clinical-infra", location="asia-south1", http_options=types.HttpOptions(timeout=90_000))
         def call(png, fmt="png"):
             r = c.models.generate_content(model=MODELS["gemini"], contents=[types.Part.from_bytes(data=png, mime_type=f"image/{fmt}"), prompt],
                 config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0))
@@ -75,6 +75,7 @@ def main():
     print(f"{a.backend}: {len(ids)} to do, {len(done)} done", flush=True)
     def one(pid):
         fn = files[pid]; raw = open(os.path.join(a.pngdir, fn), "rb").read()
+        if not raw: return {"id": pid, "backend": a.backend, "error": "empty file (render failed)"}
         fmt = "jpeg" if fn.endswith(".jpg") else "png"
         png = raw if fmt == "jpeg" else shrink(raw)
         for k in range(4):
@@ -85,8 +86,10 @@ def main():
             except Exception as e:
                 err = str(e)[:160]; time.sleep(4 * (k + 1))
         return {"id": pid, "backend": a.backend, "error": err}
+    from concurrent.futures import as_completed
     with ThreadPoolExecutor(a.workers) as ex, open(a.out, "a") as f:
-        for i, r in enumerate(ex.map(one, ids), 1):
+        for i, fu in enumerate(as_completed([ex.submit(one, x) for x in ids]), 1):
+            r = fu.result()
             f.write(json.dumps(r) + "\n"); f.flush()
             if i % 100 == 0: print(f"{a.backend} {i}/{len(ids)}", flush=True)
     print("DONE", a.backend, flush=True)
