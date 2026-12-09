@@ -39,7 +39,7 @@ by = collections.defaultdict(list)
 for r in c.train_rows(): by[r["label"]].append(r)
 rnd = random.Random(11); jobs = []
 for code, rs in by.items():
-    if len(rs) < 3: continue
+    if len(rs) < 1: continue
     rnd.shuffle(rs); jobs += [(code, r) for r in rs[:5]]
 with ThreadPoolExecutor(8) as ex: res = list(ex.map(describe, jobs))
 desc = collections.defaultdict(list)

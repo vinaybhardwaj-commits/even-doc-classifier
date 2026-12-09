@@ -1,13 +1,15 @@
 """Shared helpers for classifier v2: data paths, split, taxonomy, Vertex client."""
 import json, csv, io, os, collections, random
 H = os.path.expanduser("~/mrd")
+TAXONOMY = os.environ.get("MRD_TAXONOMY", f"{H}/kit/doc_type_taxonomy.csv")
+GUIDE_PATH = os.environ.get("MRD_GUIDE", os.path.expanduser("~/code/even-mrd/taxonomy/form_guide.json"))
 EXCLUDE = {"MRD_SCANNED_PAGE", "NON_PATIENT_ARTIFACT", "OTHER", "MISCELLANEOUS_RECORD", "BLANK_TEMPLATE", "UNMATCHED"}
-# group values that are catch-all buckets, not patients ("2026" holds 6k+ files); same-group exclusion applies to real patient groups only
-BUCKET_GROUPS = {"2026", "?"}
+# group = patient UHID (label.py); "?" = no UHID in path, not a patient
+BUCKET_GROUPS = {"?"}
 BUCKET, PROJECT, LOC = "clinical-infra-mrd-drive-mirror", "clinical-infra", "asia-south1"
 
 def taxonomy():
-    return list(csv.DictReader(open(f"{H}/kit/doc_type_taxonomy.csv")))
+    return list(csv.DictReader(open(TAXONOMY)))
 
 def codes():
     return [t["canonical_code"] for t in taxonomy() if t["canonical_code"] not in ("MRD_SCANNED_PAGE", "NON_PATIENT_ARTIFACT")]
@@ -16,7 +18,9 @@ def labels():
     return [json.loads(l) for l in open(f"{H}/dataset/labels.jsonl")]
 
 def test_rows():
-    return [json.loads(l) for l in open(f"{H}/dataset/pred_gemini-3.5-flash.jsonl")]
+    """v1 test rows (675, 669 unique shas) with group refreshed from the regenerated labels.jsonl (v1 file carries the old buggy group)."""
+    g = {r["sha256"]: r["group"] for r in labels()}
+    return [{**t, "group": g.get(t["sha256"], t["group"])} for t in (json.loads(l) for l in open(f"{H}/dataset/pred_gemini-3.5-flash.jsonl"))]
 
 def train_rows():
     test = test_rows(); ts = {t["sha256"] for t in test}; tg = {t["group"] for t in test} - BUCKET_GROUPS

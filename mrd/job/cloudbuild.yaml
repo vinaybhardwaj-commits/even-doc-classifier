@@ -1,0 +1,4 @@
+steps:
+- name: gcr.io/cloud-builders/docker
+  args: ["build", "-f", "mrd/job/Dockerfile", "-t", "asia-south1-docker.pkg.dev/clinical-infra/mrd/classify-v2:latest", "."]
+images: ["asia-south1-docker.pkg.dev/clinical-infra/mrd/classify-v2:latest"]

@@ -7,7 +7,7 @@ from google.genai import types
 import v2_common as c
 CHUNK = 8
 MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite")
-GUIDE = json.load(open(os.path.expanduser("~/code/even-mrd/taxonomy/form_guide.json")))
+GUIDE = json.load(open(c.GUIDE_PATH))
 CODES = c.codes()
 disp = {t["canonical_code"]: t["display_name"] for t in c.taxonomy()}
 MENU = "\n".join(f"{k}: {disp[k]}" + (f" -- {GUIDE[k]}" if k in GUIDE else "") for k in CODES)
@@ -23,9 +23,9 @@ def prompt(n):
 bucket, client = c.clients()
 sem = {m: threading.Semaphore(8) for m in MODELS}
 
-def read(model, pdf, n):
+def read(model, pdf, n, tries=5):
     err = ""
-    for a in range(5):
+    for a in range(tries):
         try:
             with sem[model]:
                 r = client.models.generate_content(model=model, contents=[types.Part.from_bytes(data=pdf, mime_type="application/pdf"), prompt(n)],
@@ -37,7 +37,7 @@ def read(model, pdf, n):
             err = f"bad page count {len(arr)}/{n}"
         except Exception as e:
             err = repr(e)[:160]
-        time.sleep(3 * (a + 1) ** 2)
+        time.sleep(min(60, 3 * (a + 1) ** 2))
     return None, err
 
 def do_chunk(args):
