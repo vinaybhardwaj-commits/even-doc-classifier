@@ -333,8 +333,6 @@ def test_dev_trust_off_in_prod_deploy():
 
 
 # ---- round 2 (c840367): new code from the fixes ------------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="FINDING major (regression): app.js builds an inline onclick= handler; the new CSP (no "
-                                       "'unsafe-inline'/'unsafe-hashes') blocks it, so the reviewer Results button does nothing (app.js:41)")
 def test_no_inline_event_handlers_under_strict_csp():
     for f in ("upload/static/app.js", "upload/static/index.html"):
         src = open(os.path.join(ROOT, f)).read()
@@ -356,19 +354,14 @@ def test_failed_token_does_not_burn_the_nonce(e):
     assert o.identity(e.fg.token(VENDOR, nonce=nn), ck)["email"] == VENDOR
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING minor: used-nonce table is per instance (in memory); with max-instances 3 a captured "
-                                       "(token, nonce cookie) pair can still be replayed once on each other instance (auth.py:_spend_nonce)")
 def test_nonce_replay_across_instances(e):
     n = e.nonce(); ck = e.c.cookies.get(A.NONCE_COOKIE); tok = e.fg.token(VENDOR, nonce=n)
     assert ok(e.post(tok))
-    other = A.GoogleOAuth(e.fg.client_id, e.oauth.jwt_secret, fetch_jwks=e.fg.jwks, clock=lambda: e.now[0])   # second Cloud Run instance
+    other = A.GoogleOAuth(e.fg.client_id, e.oauth.jwt_secret, fetch_jwks=e.fg.jwks, clock=lambda: e.now[0], store=e.store)   # second Cloud Run instance, same bucket
     with pytest.raises(ValueError):
         other.identity(tok, ck)
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING minor: the 60 s throttle is skipped when the forced fetch FAILS (_keys_at not updated), "
-                                       "so during a Google slowdown each unknown-kid request makes a serial fetch under the lock that every "
-                                       "sign-in waits on (auth.py:_jwks)")
 def test_unknown_kid_spam_throttled_even_when_fetch_fails():
     calls = []
     fg = FakeGoogle()
@@ -387,8 +380,6 @@ def test_unknown_kid_spam_throttled_even_when_fetch_fails():
     assert len(calls) <= 3, len(calls)
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING minor: if the revocation write fails, /auth/logout returns 500 and does not clear the "
-                                       "browser cookie either (app.py logout)")
 def test_logout_still_clears_cookie_when_revocation_write_fails(e):
     assert ok(e.post(e.fg.token(VENDOR, nonce=e.nonce())))
     def boom(*a, **k):

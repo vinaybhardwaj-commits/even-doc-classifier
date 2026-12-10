@@ -38,7 +38,8 @@ async function refresh(){
   $('mine').innerHTML=batches.map(b=>`<tr><td>${esc(b.opened_at.replace('T',' ').slice(0,16))}</td><td>${b.files_total}</td><td>${b.received}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td>${b.duplicate}</td></tr>`).join('')||'<tr><td colspan=6>No batches yet.</td></tr>';
   if(me.role==='reviewer'||me.role==='admin'){ $('review').classList.remove('hide');
     const a=await api('/api/batches?mine=0');
-    $('all').innerHTML=a.batches.map(b=>`<tr><td>${esc(b.batch_id)}</td><td>${esc(b.operator)}</td><td>${b.files_total}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td><button class="sec" onclick="docs('${esc(b.batch_id)}')">Results</button></td></tr>`).join(''); } }
+    $('all').innerHTML=a.batches.map(b=>`<tr><td>${esc(b.batch_id)}</td><td>${esc(b.operator)}</td><td>${b.files_total}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td><button class="sec" data-bid="${esc(b.batch_id)}">Results</button></td></tr>`).join(''); } }
+$('all').addEventListener('click',ev=>{ const b=ev.target.closest('button[data-bid]'); if(b) docs(b.dataset.bid).catch(e=>say(e.message)); });
 async function docs(id){ const r=await api('/api/review/batches/'+id+'/documents');
   $('docs').innerHTML='<h2>Batch '+esc(id)+'</h2><table><tr><th>Document</th><th>Pages</th><th>Type</th><th>Patient ID found</th><th>Admission</th><th>Flags</th></tr>'+
   r.documents.map(d=>`<tr><td>${esc(d.doc_id.slice(0,12))}…</td><td>${esc(d.pages.join('-'))}</td><td>${esc(d.lexicon_class)} / ${esc(d.form_code)}</td><td>${d.uhid_found?'yes':'no'}</td><td>${d.admission_matched?'matched':d.admission_found?'found':'no'}</td><td>${esc(d.flags.join(', '))}</td></tr>`).join('')+'</table>'; }

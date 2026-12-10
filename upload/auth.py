@@ -6,6 +6,7 @@ short-lived signed cookie). Kept from the ETA/e-IRIS design: hd=even.in only for
 from env (Secret Manager on Cloud Run). Fail closed everywhere. No PyJWT: HS256 via hmac, RS256 via cryptography."""
 import base64, datetime as dt, hashlib, hmac, json, logging, os, re, secrets, threading, time
 from fastapi import HTTPException, Request
+from common.store import PreconditionFailed
 
 log = logging.getLogger("mrd.auth")
 ROLES = ("scanner", "reviewer", "admin")
@@ -124,10 +125,11 @@ def _email(v):
 
 
 class GoogleOAuth:
-    def __init__(self, client_id="", jwt_secret="", fetch_jwks=None, clock=time.time):
+    def __init__(self, client_id="", jwt_secret="", fetch_jwks=None, clock=time.time, store=None):
         self.client_id, self.jwt_secret = (client_id or "").strip(), (jwt_secret or "").strip()
         self._fetch, self.clock = fetch_jwks or _default_fetch_jwks, clock
         self._keys, self._keys_at = {}, -1e18
+        self.store = store                            # shared bucket: create-only used-nonce markers (set by create_app if not given)
         self._lock = threading.Lock()                 # single-flight JWKS fetch; also guards the used-nonce table
         self._used = {}                               # nonce -> expiry (single use, per instance; the cookie is cleared on use as well)
 
@@ -145,7 +147,13 @@ class GoogleOAuth:
         with self._lock:
             age = self.clock() - self._keys_at
             if not self._keys or age > 3600 or (force and age >= JWKS_MIN_REFRESH):
-                self._keys, self._keys_at = self._fetch(), self.clock()
+                at, self._keys_at = self._keys_at, self.clock()      # stamp first: a failed fetch is throttled like a good one
+                try:
+                    self._keys = self._fetch()
+                except Exception:
+                    if not self._keys:
+                        self._keys_at = at                          # nothing cached to serve: let the next request try again
+                    raise
             return self._keys
 
     def _spend_nonce(self, nonce):
@@ -157,7 +165,16 @@ class GoogleOAuth:
             if nonce in self._used:
                 return False
             self._used[nonce] = now + NONCE_TTL + SKEW
+        if self.store is None:
             return True
+        try:                                                   # create-only marker: exactly one instance wins
+            self.store.put_json(USED_NONCE_PREFIX + hashlib.sha256(nonce.encode()).hexdigest() + ".json", {"at": int(now)}, if_generation=0)
+            return True
+        except PreconditionFailed:
+            return False
+        except Exception:
+            log.warning("used-nonce marker write failed")      # fail closed
+            return False
 
     # ---- per-page nonce: random value handed to GIS, bound to a signed HttpOnly cookie --------------------------------------------------
     def _nonce_sig(self, nonce, exp):
@@ -275,6 +292,7 @@ REFUSALS = {
 
 
 REVOKED_PREFIX = "state/revoked-sessions/"
+USED_NONCE_PREFIX = "state/used-nonces/"
 
 
 class Revocations:

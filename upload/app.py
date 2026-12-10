@@ -23,6 +23,8 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
     store = store or GcsStore(os.environ.get("INBOX_BUCKET", "clinical-infra-mrd-inbox"))
     oauth = oauth or GoogleOAuth.from_env()
     dev = dev_trust if dev_trust is not None else os.environ.get("DEV_TRUST_IAP_EMAIL") == "1"
+    if getattr(oauth, "store", None) is None:
+        oauth.store = store
     auth = Auth(Allowlist(store), oauth, dev)
     trigger = trigger or trigger_intake
     app = FastAPI(title="mrd-upload", docs_url=None, redoc_url=None)
@@ -130,10 +132,15 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
     @app.post("/auth/logout")
     def logout(request: Request):
         c = oauth.read_session(request.cookies.get(A.SESSION_COOKIE, ""))
+        err = None
         if c and c.get("jti"):
-            auth.revocations.revoke(c["jti"], c.get("exp"))          # the copied cookie dies too, not just this browser's copy
-        r = JSONResponse({"ok": True}, headers=NOCACHE)
-        r.delete_cookie(A.SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+            try:
+                auth.revocations.revoke(c["jti"], c.get("exp"))      # the copied cookie dies too, not just this browser's copy
+            except Exception:
+                log.exception("session revocation write failed")
+                err = "Signed out here, but the server could not record it. Please tell the records team."
+        r = JSONResponse({"ok": err is None, **({"error": err} if err else {})}, status_code=200 if err is None else 500, headers=NOCACHE)
+        r.delete_cookie(A.SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")      # always clear this browser's cookie
         return r
 
     @app.get("/api/me")
