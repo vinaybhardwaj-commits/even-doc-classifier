@@ -20,3 +20,8 @@ data/ was already in .gitignore. No patient data in commits.
 4. `page < 1` raises ValueError.
 5. blank_job: last row per page wins; `load_last()` added.
 Tests: 11 pass. Model stage still not run (no AWS profile here).
+
+## Model stage, 10 Dec 2026 (run on the Mini, Bedrock Sonnet 5.5, ap-south-1)
+Cache check before the run: calls 2-5 read 1,049 cached tokens and wrote 0.
+200 answer-key pages, 20 gold blank or struck-through: tp 12, fp 2, fn 8, tn 178. Precision 0.86, recall 0.60. 109 model calls; 14 pages stayed unresolved after the model and count as not blank.
+Next: send unresolved pages and pages the model calls struck-through-but-not-blank to Opus, and validate the pixel thresholds on held-out pages (thresholds were tuned on these 200).
