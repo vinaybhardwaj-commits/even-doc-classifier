@@ -218,13 +218,13 @@ def test_panel_eval_replay():
             f.write(json.dumps({"id": "p2", "form_code": "MAR" if m in ("gflash", "kimi", "qwen3vl", "opus", "sonnet", "gemma3") else "FACESHEET"}) + "\n")
     cfg = json.loads(json.dumps(CFG)); cfg["call"]["retries"] = 1
     kd = {r["id"]: r["form_code"] for r in map(json.loads, open(key))}
-    rows = sorted(panel_eval.replay_cls(panel_eval.load_saved(d)[0], kd, cfg, CAT))
+    rows = sorted(panel_eval.replay_cls(panel_eval.load_saved(d, CFG['models'])[0], kd, cfg, CAT))
     assert rows == [("panel_cheap", True), ("panel_full", False)]  # p2: 6 of 9 say MAR, key says FACESHEET
     # blank replay
     for m in BL:
         with open(os.path.join(d, f"{m}.jsonl"), "w") as f: f.write(json.dumps({"id": "p1", "blank": True, "struck": False}) + "\n")
     kb = {"p1": "BLANK_OR_STRUCK_THROUGH"}
-    assert panel_eval.replay_blank(panel_eval.load_saved(d)[1], kb, cfg, CAT) == [("panel_blank_vote", True)]
+    assert panel_eval.replay_blank(panel_eval.load_saved(d, CFG['models'])[1], kb, cfg, CAT) == [("panel_blank_vote", True)]
 
 
 # ---- fix round 1
@@ -305,7 +305,7 @@ def test_referee_and_votes_use_their_roles():
 
 
 def test_agreement_mode_matches_score_cls():  # refuter 2
-    d = tempfile.mkdtemp(); names = ["a", "b", "c", "d", "e"]
+    d = tempfile.mkdtemp(); names = ["gflash", "kimi", "qwen3vl", "gemma3", "opus"]
     key = {}
     for i in range(10): key[f"p{i}"] = "MAR"
     for n_i, m in enumerate(names):
@@ -320,7 +320,7 @@ def test_agreement_mode_matches_score_cls():  # refuter 2
                 else: c = "MAR"
                 f.write(json.dumps({"id": f"p{i}", "form_code": c}) + "\n")
     cfg = json.loads(json.dumps(CFG))
-    cls, blank = panel_eval.load_saved(d)
+    cls, blank = panel_eval.load_saved(d, CFG['models'])
     assert blank == {} and set(cls) == set(names)
     ns, table = panel_eval.agreement_table(cls, key, cfg, min_pages=10)
     # 100%: p0-4 + p9 = 6 pages, all right. 80%: + p5 = 7, all right. 60%: + p6, p7 = 9; p7 wrong -> 8 right. p8: share 0.2, never
@@ -331,9 +331,9 @@ def test_load_saved_detects_row_shapes_and_skips_errors():
     d = tempfile.mkdtemp()
     open(os.path.join(d, "cls_x.jsonl"), "w").write(json.dumps({"id": "a", "form_code": "MAR"}) + "\n" + json.dumps({"id": "b", "error": "e"}) + "\n")
     open(os.path.join(d, "y.jsonl"), "w").write(json.dumps({"id": "a", "blank": True, "struck": False}) + "\n")
-    open(os.path.join(d, "z.jsonl"), "w").write(json.dumps({"id": "a", "form_code": "FACESHEET"}) + "\n")  # classification rows without the cls_ prefix
-    cls, blank = panel_eval.load_saved(d)
-    assert set(cls) == {"x", "z"} and set(cls["x"]) == {"a"} and set(blank) == {"y"}
+    open(os.path.join(d, "kimi.jsonl"), "w").write(json.dumps({"id": "a", "form_code": "FACESHEET"}) + "\n")  # classification rows without the cls_ prefix
+    cls, blank = panel_eval.load_saved(d, {"x": 1, "y": 1, "kimi": 1})
+    assert set(cls) == {"x", "kimi"} and set(cls["x"]) == {"a"} and set(blank) == {"y"}
 
 
 def test_title_map_shared_with_v3_tier():  # refuter 7
@@ -350,3 +350,47 @@ def test_title_map_shared_with_v3_tier():  # refuter 7
 
 def test_default_panel_lock_and_cfg_threshold_present():
     assert CFG["classify"]["cheap_min_valid"] == 6
+
+
+def test_key_file_and_unknown_files_never_load_as_models():  # refuter round 2
+    d = tempfile.mkdtemp(); keyf = os.path.join(d, "gold2_opus.jsonl")
+    for i in ("p1", "p2"): open(keyf, "a").write(json.dumps({"id": i, "form_code": "MAR"}) + "\n")
+    open(os.path.join(d, "cls_kimi.jsonl"), "w").write(json.dumps({"id": "p1", "form_code": "MAR"}) + "\n")
+    open(os.path.join(d, "cls_opus.jsonl"), "w").write(json.dumps({"id": "p1", "form_code": "MAR"}) + "\n")
+    open(os.path.join(d, "notes.jsonl"), "w").write(json.dumps({"id": "p1", "form_code": "MAR"}) + "\n")
+    cls, _ = panel_eval.load_saved(d, CFG["models"], exclude=[keyf]); assert set(cls) == {"kimi", "opus"}
+    # even a key that is named like a model is skipped when passed as exclude
+    os.rename(keyf, os.path.join(d, "gemma3.jsonl"))
+    cls, _ = panel_eval.load_saved(d, CFG["models"], exclude=[os.path.join(d, "gemma3.jsonl")]); assert "gemma3" not in cls
+
+
+def test_key_map_and_new_codes_in_agreement_and_cli():
+    assert panel_eval.parse_key_map("A=B,C=D") == {"A": "B", "C": "D"} and panel_eval.parse_key_map("") == {}
+    assert panel_eval.parse_new_codes("N1, N2") == {"N1", "N2"}
+    d = tempfile.mkdtemp()
+    old = os.path.join(d, "old.csv"); open(old, "w").write("form_code,form_name\nMAR,x\nFACESHEET,y\n")
+    assert panel_eval.parse_new_codes(old, {"MAR", "FACESHEET", "NEW_A"}) == {"NEW_A"}
+    lst = os.path.join(d, "new.txt"); open(lst, "w").write("NEW_A\nNEW_B\n"); assert panel_eval.parse_new_codes(lst) == {"NEW_A", "NEW_B"}
+    # 10 pages, 3 models; key says MAR except p0 (advice on discharge, key merged) and p1 (key could not name the new form)
+    key = {f"p{i}": "MAR" for i in range(10)}; key["p0"] = "ADVICE_ON_DISCHARGE"; key["p1"] = "FACESHEET"
+    for m in ("kimi", "opus", "sonnet"):
+        with open(os.path.join(d, f"cls_{m}.jsonl"), "w") as f:
+            for i in range(10):
+                c = "DISCHARGE_SUMMARY" if i == 0 else "NEW_A" if i == 1 else "MAR"
+                f.write(json.dumps({"id": f"p{i}", "form_code": c}) + "\n")
+    kf = os.path.join(d, "gold2_opus.jsonl")
+    with open(kf, "w") as f:
+        for i, c in key.items(): f.write(json.dumps({"id": i, "form_code": c}) + "\n")
+    cfg = json.loads(json.dumps(CFG)); cls, _ = panel_eval.load_saved(d, cfg["models"], exclude=[kf])
+    k = panel_eval.load_key(kf, panel_eval.parse_key_map("ADVICE_ON_DISCHARGE=DISCHARGE_SUMMARY"))
+    _, t = panel_eval.agreement_table(cls, k, cfg, min_pages=10)
+    assert t[0] == (1.0, 10, 9, 10)  # p1 wrong without new-code acceptance
+    _, t = panel_eval.agreement_table(cls, k, cfg, min_pages=10, new_codes={"NEW_A"})
+    assert t[0] == (1.0, 10, 10, 10)
+    # without the key map the merged page counts wrong
+    k0 = panel_eval.load_key(kf, {}); _, t = panel_eval.agreement_table(cls, k0, cfg, min_pages=10, new_codes={"NEW_A"}); assert t[0][2] == 9
+    # CLI end to end (default key map, new codes from a list), key file sits in the same dir
+    import io, contextlib
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out): panel_eval.main(["agreement", d, kf, "--accept-new-codes", "NEW_A", "--min-pages", "10"])
+    assert "agreement over 3 models" in out.getvalue() and "100%" in out.getvalue()
