@@ -1,0 +1,30 @@
+{
+  "call": {"timeout_s": 90, "retries": 3, "backoff_s": 3, "workers": 9,
+           "max_tokens": {"default": 120, "kimi": 400, "classify": 300, "referee": 500},
+           "aws_profile": "bedrock", "session_name": "page-classifier"},
+  "models": {
+    "sonnet":   {"provider": "bedrock", "model_id": "global.anthropic.claude-sonnet-5-5", "region": "ap-south-1", "cache_point": true,  "temperature": null},
+    "opus":     {"provider": "bedrock", "model_id": "global.anthropic.claude-opus-5-5",   "region": "ap-south-1", "cache_point": true,  "temperature": null},
+    "qwen3vl":  {"provider": "bedrock", "model_id": "qwen.qwen3-vl-235b-a22b",            "region": "ap-south-1", "cache_point": false, "temperature": 0},
+    "novapro":  {"provider": "bedrock", "model_id": "apac.amazon.nova-pro-v1:0",          "region": "ap-south-1", "cache_point": false, "temperature": 0},
+    "kimi":     {"provider": "bedrock", "model_id": "moonshotai.kimi-k2.5",               "region": "ap-south-1", "cache_point": false, "temperature": 0},
+    "gemma3":   {"provider": "bedrock", "model_id": "google.gemma-3-27b-it",              "region": "ap-south-1", "cache_point": false, "temperature": 0},
+    "mistral3": {"provider": "bedrock", "model_id": "mistral.mistral-large-3-675b-instruct", "region": "ap-south-1", "cache_point": false, "temperature": 0},
+    "gflash":   {"provider": "vertex",  "model_id": "gemini-3.5-flash",      "region": "asia-south1", "project": "clinical-infra", "cache_point": false, "temperature": 0},
+    "glite":    {"provider": "vertex",  "model_id": "gemini-3.5-flash-lite", "region": "asia-south1", "project": "clinical-infra", "cache_point": false, "temperature": 0}
+  },
+  "classify": {
+    "cheap_models": ["gflash", "kimi", "qwen3vl", "gemma3", "mistral3", "novapro", "glite"],
+    "full_extra_models": ["sonnet", "opus"],
+    "cheap_agree": 0.8,
+    "cheap_min_valid": 4,
+    "full_agree": 0.6,
+    "referee_model": "opus",
+    "merge": {"ADVICE_ON_DISCHARGE": "DISCHARGE_SUMMARY"}
+  },
+  "blank": {
+    "vote_models": ["gflash", "kimi", "qwen3vl", "gemma3", "mistral3", "novapro", "glite"],
+    "min_votes": 4,
+    "min_valid": 4
+  }
+}
