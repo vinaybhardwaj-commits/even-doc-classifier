@@ -1,0 +1,47 @@
+"""Vendored from even-doc-classifier (commit in ./COMMIT): v3 title rule (classifier/v3_tier.py),
+catalogue prompt (classifier/v3_readers.py catalogue_prompt) and class merge map (classifier/v3_final.py).
+Adapted only to take paths relative to this directory and to avoid running at import time."""
+import csv, os, re
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CAT = os.path.join(HERE, "form_catalogue.csv")
+MERGE = {"ADVICE_ON_DISCHARGE": "DISCHARGE_SUMMARY"}
+NON = {"BLANK_OR_STRUCK_THROUGH", "SEPARATOR_OR_NON_RECORD"}
+
+
+def norm(t):
+    return re.sub(r"\s+", " ", (t or "").strip()).upper()
+
+
+def load_catalogue():
+    return {r["form_code"]: r for r in csv.DictReader(open(CAT, encoding="utf-8"))}
+
+
+def title_map(cat=None):
+    cat = cat or load_catalogue()
+    m = {}
+    for r in cat.values():
+        for v in r["title_variants"].split(" | "):
+            if v.strip():
+                m[norm(v)] = r["form_code"]
+    return m
+
+
+def title_rule(printed_title, tmap):
+    """Tier 1: printed title found in the catalogue -> form code, else None."""
+    f = tmap.get(norm(printed_title))
+    return None if (not f or f == "NOT_A_FORM_TITLE") else MERGE.get(f, f)
+
+
+def catalogue_prompt():
+    rows = [r for r in load_catalogue().values() if r["form_code"] != "NOT_A_FORM_TITLE"]
+    lines = []
+    for r in rows:
+        cue = f" Untitled look: {r['untitled_cues']}" if r.get("untitled_cues") else ""
+        lines.append(f"{r['form_code']}: {r['form_name']} [{r['family']}].{cue}")
+    text = ("You classify single scanned pages from the inpatient paper records of an Indian hospital (Even Hospital, Bengaluru). "
+            "Pick the ONE form code that best describes this page. Use the printed form title when present; otherwise layout and content. "
+            "Use BLANK_OR_STRUCK_THROUGH for an unfilled or struck-through form page, SEPARATOR_OR_NON_RECORD for scanner separators or non-records.\n"
+            "Form catalogue:\n" + "\n".join(lines) +
+            '\nAnswer with JSON only: {"form_code": "<code>", "printed_title": "<form title as printed, or empty>"}. Never output patient names, numbers or identifiers.')
+    return text, {r["form_code"] for r in rows}

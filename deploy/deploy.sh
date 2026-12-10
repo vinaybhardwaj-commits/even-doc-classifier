@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Build with Cloud Build, push to Artifact Registry repo "mrd", deploy service mrd-upload and job mrd-intake.
+# Temporary (no Owner): invoker IAM required (--no-allow-unauthenticated); runs as the default compute service account.
+set -euo pipefail
+PROJECT=clinical-infra; REGION=asia-south1; REPO=mrd
+GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID (OAuth web client id)}"
+TAG="${TAG:-$(git rev-parse --short HEAD)}"
+REG="$REGION-docker.pkg.dev/$PROJECT/$REPO"
+cd "$(dirname "$0")/.."
+gcloud artifacts repositories describe "$REPO" --location "$REGION" --project "$PROJECT" >/dev/null 2>&1 || \
+  gcloud artifacts repositories create "$REPO" --repository-format docker --location "$REGION" --project "$PROJECT"
+build() {  # $1 = dockerfile dir, $2 = image name
+  local cfg; cfg=$(mktemp)
+  printf 'steps:\n- name: gcr.io/cloud-builders/docker\n  args: ["build","-f","%s/Dockerfile","-t","%s","."]\nimages: ["%s"]\n' "$1" "$REG/$2:$TAG" "$REG/$2:$TAG" > "$cfg"
+  gcloud builds submit . --config "$cfg" --project "$PROJECT" --region "$REGION"; rm -f "$cfg"
+}
+build upload mrd-upload
+build intake mrd-intake
+gcloud run deploy mrd-upload --image "$REG/mrd-upload:$TAG" --project "$PROJECT" --region "$REGION" \
+  --min-instances 0 --max-instances 3 --memory 1Gi --no-allow-unauthenticated \
+  --set-env-vars "GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID,INBOX_BUCKET=clinical-infra-mrd-inbox,GCP_PROJECT=$PROJECT,REGION=$REGION,INTAKE_JOB=mrd-intake"
+gcloud run jobs deploy mrd-intake --image "$REG/mrd-intake:$TAG" --project "$PROJECT" --region "$REGION" \
+  --memory 4Gi --cpu 2 --task-timeout 3600s --max-retries 0 --set-env-vars "INBOX_BUCKET=clinical-infra-mrd-inbox"
+echo "deployed $TAG. Service URL:"; gcloud run services describe mrd-upload --project "$PROJECT" --region "$REGION" --format 'value(status.url)'
