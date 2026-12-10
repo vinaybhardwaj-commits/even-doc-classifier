@@ -93,3 +93,37 @@ def test_blank_job_local_fake(tmp_path):
     calls.clear()
     assert blank_job.run(items, str(out), fetch=fetch, client=Fake()) == 1   # resume: only the error row retried
     assert calls == ["c" * 64]
+
+
+def test_no_temperature_param():
+    f = Fake(); blank.model_check(b"jpg", f)
+    assert "temperature" not in f.calls[0]["inferenceConfig"]
+
+
+def test_page_below_one_rejected():
+    import pytest
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            blank.render_gray(pdf(filled), bad)
+        with pytest.raises(ValueError):
+            blank.render_jpeg(pdf(filled), bad)
+
+
+def struck(p):
+    filled(p); p.draw_line((60, 130), (540, 790), width=2.5)
+
+
+def test_heavy_strike_through_routes_to_model():
+    f = Fake('{"blank": true, "struck_through": true}')
+    assert blank.classify_page(pdf(filled), client=f)["source"] == "pixel"   # no stroke: filled, no call
+    assert not f.calls
+    out = blank.classify_page(pdf(struck), client=f)
+    assert out["pixel"] == "unsure" and out["source"] == "model" and len(f.calls) == 1
+    assert out["blank"] is True
+
+
+def test_load_last_wins(tmp_path):
+    p = tmp_path / "o.jsonl"
+    p.write_text(json.dumps({"sha256": "x", "page": 1, "source": "error"}) + "\n"
+                 + json.dumps({"sha256": "x", "page": 1, "source": "model", "blank": True}) + "\n")
+    assert blank_job.load_last(str(p))[("x", 1)]["source"] == "model"

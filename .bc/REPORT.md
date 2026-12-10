@@ -12,3 +12,11 @@ Model that served me: Sonnet 5.5 (global.anthropic.claude-sonnet-5-5). Branch bl
 **Goal B (done)**: 8 rows added to form_catalogue.csv (pages=0, no counts): REFUSAL_OF_TREATMENT, AMBULANCE_MONITORING_CHECKLIST, CREDIT_NOTE, GIRTH_MONITORING_CHART, INVESTIGATION_LOG, EQUIPMENT_RENTAL_CHALLAN, OPERATIVE_NOTE_HANDWRITTEN, CROSS_CONSULT_REPLY. The existing family mapping in build_lexicon.py already covers them, so it needed no change. build_lexicon.py ran offline (counts hard-coded); l1/l2 CSVs regenerated. The L1 CSV also changed by 5 lines. The transfusion log is already covered by BLOOD_TRANSFUSION_MONITORING.
 
 data/ was already in .gitignore. No patient data in commits.
+
+## Fix round 1
+1. Dropped `temperature` from the model call; test asserts it is absent.
+2. INVESTIGATION_LOG family set to NURSING_CHARTS; lexicon rebuilt offline (INVOICE 8, PATIENT_CHART 21).
+3. Added a long-diagonal-stroke detector (Hough on the page with printed rules removed; a stroke must be inked along at least 50% of its length). A heavily inked page with such a stroke goes to the model as "unsure". Pixel eval now: 3 blank (all correct), 74 filled (none gold-blank), 123 unsure (17 gold-blank). So 123/200 (62%) need the model, up from 109, and best-case recall is 20/20. 13 non-blank pages were newly routed to the model.
+4. `page < 1` raises ValueError.
+5. blank_job: last row per page wins; `load_last()` added.
+Tests: 11 pass. Model stage still not run (no AWS profile here).

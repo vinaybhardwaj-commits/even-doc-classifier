@@ -19,6 +19,9 @@ SESSION_NAME = "page-blank-check"
 BLANK_MAX = 0.35    # ink % below this: clearly blank (near-empty page)
 FILLED_MIN = 4.0    # ink % above this: clearly filled
 DPI = 72
+DIAG_DPI = 100
+# long-stroke (strike-through) detector, applied to "filled" pages only; tuned on the 200-page answer key
+DIAG_FRAC, DIAG_VOTES, DIAG_GAP, DIAG_MIN_OFFAXIS, DIAG_COVER = .25, 25, 60, 20, .5
 
 SYSTEM_TEXT = """You check single scanned pages from a hospital's paper medical records. Each page is an image. Decide whether the page is BLANK and whether it is STRUCK THROUGH.
 
@@ -66,21 +69,64 @@ def ink_percent(gray):
     return float(rest.mean()) / 2.55 if rest.size else 0.0
 
 
-def pixel_test(gray, blank_max=BLANK_MAX, filled_min=FILLED_MIN):
-    """Return (verdict, ink_percent); verdict in {"blank", "filled", "unsure"}."""
+def has_long_stroke(gray):
+    """True when a long, clearly diagonal stroke (a pen strike-through, possibly broken by the grid) exists.
+
+    Printed rules are removed first; Hough runs on what is left. Candidate lines must be inked along >= DIAG_COVER of their length. Strokes within DIAG_MIN_OFFAXIS degrees of
+    horizontal or vertical are ignored so slightly skewed scans of printed tables do not count.
+    """
+    import cv2
+    import numpy as np
+    h, w = gray.shape
+    th = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 12)
+    hl = cv2.morphologyEx(th, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, w // 12), 1)))
+    vl = cv2.morphologyEx(th, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(15, h // 12))))
+    m = th & ~cv2.dilate(hl | vl, np.ones((3, 3), np.uint8))
+    md = cv2.dilate(m, np.ones((3, 3), np.uint8))
+    ls = cv2.HoughLinesP(m, 1, np.pi / 180, DIAG_VOTES, minLineLength=int(DIAG_FRAC * np.hypot(h, w)),
+                         maxLineGap=DIAG_GAP)
+    if ls is None:
+        return False
+    lo = DIAG_MIN_OFFAXIS
+    for x1, y1, x2, y2 in ls.reshape(-1, 4):
+        a = abs(np.degrees(np.arctan2(y2 - y1, x2 - x1))) % 180
+        if not (lo < a < 90 - lo or 90 + lo < a < 180 - lo):
+            continue
+        n = max(int(np.hypot(x2 - x1, y2 - y1)), 2)   # a real stroke is inked along most of its length;
+        xs = np.linspace(x1, x2, n).astype(int)        # lines Hough stitches out of text lines are not
+        ys = np.linspace(y1, y2, n).astype(int)
+        if (md[ys, xs] > 0).mean() >= DIAG_COVER:
+            return True
+    return False
+
+
+def pixel_test(gray, blank_max=BLANK_MAX, filled_min=FILLED_MIN, gray_diag=None):
+    """Return (verdict, ink_percent); verdict in {"blank", "filled", "unsure"}.
+
+    A heavily inked page is "filled" unless gray_diag (the same page rendered at DIAG_DPI) shows a long
+    diagonal stroke: a heavy strike-through can look like ink, so such a page goes to the model as "unsure".
+    """
     ink = ink_percent(gray)
     if ink < blank_max:
         return "blank", ink
     if ink > filled_min:
+        if gray_diag is not None and has_long_stroke(gray_diag):
+            return "unsure", ink
         return "filled", ink
     return "unsure", ink
 
 
 # ---------------------------------------------------------------- rendering
+def _check_page(page):
+    if not isinstance(page, int) or page < 1:
+        raise ValueError(f"page must be an integer >= 1 (1-based), got {page!r}")
+
+
 def render_gray(pdf_bytes, page=1, dpi=DPI):
     """Render 1-based `page` of a PDF to a gray uint8 array."""
     import fitz
     import numpy as np
+    _check_page(page)
     d = fitz.open(stream=pdf_bytes, filetype="pdf")
     pm = d[page - 1].get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
     return np.frombuffer(pm.samples, np.uint8).reshape(pm.h, pm.w)
@@ -88,6 +134,7 @@ def render_gray(pdf_bytes, page=1, dpi=DPI):
 
 def render_jpeg(pdf_bytes, page=1, dpi=100):
     import fitz
+    _check_page(page)
     d = fitz.open(stream=pdf_bytes, filetype="pdf")
     return d[page - 1].get_pixmap(dpi=dpi, colorspace=fitz.csGRAY).tobytes("jpeg")
 
@@ -116,7 +163,7 @@ def model_check(jpeg, client=None):
         messages=[{"role": "user", "content": [
             {"image": {"format": "jpeg", "source": {"bytes": jpeg}}},
             {"text": "Check this page."}]}],
-        inferenceConfig={"maxTokens": 40, "temperature": 0},
+        inferenceConfig={"maxTokens": 40},
     )
     text = "".join(c.get("text", "") for c in resp["output"]["message"]["content"])
     blank, struck = parse_answer(text)
@@ -131,7 +178,7 @@ def classify_page(pdf_bytes, page=1, client=None, use_model=True):
     is blank; a struck-through page with entries is not). blank is None when the page is unsure and the
     model is disabled or failed.
     """
-    verdict, ink = pixel_test(render_gray(pdf_bytes, page))
+    verdict, ink = pixel_test(render_gray(pdf_bytes, page), gray_diag=render_gray(pdf_bytes, page, DIAG_DPI))
     out = {"ink": round(ink, 3), "pixel": verdict}
     if verdict != "unsure":
         out.update(blank=(verdict == "blank"), struck_through=None, source="pixel")

@@ -1,7 +1,8 @@
 """Batch blank-page check: for each {sha256, page} render the page from the mirror bucket and run blank.py.
 
 Input: JSONL of {"sha256": ..., "page": N}. Output: JSONL, one row per input page, with blank,
-struck_through, source (pixel|model|unsure|error) and ink. Resumable: rows already in the output are skipped.
+struck_through, source (pixel|model|unsure|error) and ink. Resumable: pages with a non-error row are skipped;
+errored pages are retried and the retry is appended, so the LAST row per (sha256, page) wins (use load_last).
 The bucket reader is injectable (`fetch`) so tests run without GCP.
 
   python classifier/blank_job.py pages.jsonl out.jsonl [--no-model]
@@ -19,13 +20,19 @@ def gcs_fetch(sha256):
     return b.blob(f"objects/{sha256}.pdf").download_as_bytes()
 
 
+def load_last(path):
+    """Read an output file; for a retried page the last row wins."""
+    last = {}
+    for l in open(path):
+        r = json.loads(l)
+        last[(r["sha256"], r["page"])] = r
+    return last
+
+
 def run(items, out_path, fetch=gcs_fetch, client=None, use_model=True, classify=blank.classify_page):
     done = set()
     if os.path.exists(out_path):
-        for l in open(out_path):
-            r = json.loads(l)
-            if r.get("source") != "error":
-                done.add((r["sha256"], r["page"]))
+        done = {k for k, r in load_last(out_path).items() if r.get("source") != "error"}
     cache = {}
     n = 0
     with open(out_path, "a") as fh:
