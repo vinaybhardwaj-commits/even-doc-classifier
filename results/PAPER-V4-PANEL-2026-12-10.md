@@ -41,3 +41,19 @@ Open: INVESTIGATION_LOG took 251 pages in one run; spot-check it before relying 
 **Blank flags.** 7 non-Claude models voted on all 6,402 untitled pages; a page is flagged when 4 or more say blank or struck through. 801 pages flagged (12.5%). Of the 680 pages v3 called blank, 501 are flagged and 179 are not (partly filled); 300 pages v3 gave a form are now flagged blank. Title-rule pages are not yet checked.
 
 **Discharge completeness (ruling 9 Dec: every discharge summary must contain advice).** Gemini flash read all 1,216 discharge-summary pages in 993 scanned files: 833 pages carry advice. 237 files (23.9%) have no discharge-summary page with advice; 21 of these have no page that looks like a discharge summary body at all. Upper bound: advice printed on a page filed under another form is not counted. File ids: gs://clinical-infra-mrd-drive-mirror/work/v4/discharge_without_advice.jsonl.
+
+## Discharge advice: patient-level confirmation (10 Dec 2026)
+
+Rule (V, 9 Dec): every discharge summary must carry advice on discharge.
+The vendor scans one document per PDF, so advice is often filed as a separate document for the same patient.
+
+| Step | Files |
+|---|---|
+| Discharge summaries with no advice on any DS page in their own file | 237 (of 993) |
+| Cleared: advice found on another page of the same file | 5 |
+| Cleared: advice found in another document of the same patient (2,696 sibling pages read, Gemini flash) | 226 |
+| **Confirmed missing advice** | **6 files, 4 patients** |
+
+Where the sibling advice sat: a separate discharge-summary document (225), Pulse prescription printout (16), discharge handover form (12), untitled handwritten note (10), DAMA form (4).
+IDs only: `gs://clinical-infra-mrd-drive-mirror/work/v4/discharge_without_advice_confirmed.jsonl`.
+Scripts: `classifier/panel/discharge_check.py`, `discharge_confirm.py`, `discharge_siblings.py`.
