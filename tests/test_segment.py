@@ -49,3 +49,28 @@ def _first_title(code):
     for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), "..", "taxonomy", "form_catalogue.csv"), encoding="utf-8")):
         if r["form_code"] == code:
             return r["title_variants"].split("|")[0].strip()
+
+import pytest
+
+def test_blank_class_without_flag_attaches():
+    assert rng(segment([P(1, "A"), P(2, "BLANK"), P(3, "A")])) == [(1, 3, "A")]
+
+def test_blank_class_leading():
+    assert rng(segment([P(1, "BLANK"), P(2, "A")])) == [(1, 2, "A")]
+
+def test_duplicate_pages_rejected():
+    with pytest.raises(ValueError):
+        segment([P(1, "A"), P(1, "B")])
+
+def test_missing_page_rejected():
+    with pytest.raises(ValueError):
+        segment([{"cls": "A"}])
+
+def test_none_cls_pages():
+    assert rng(segment([P(1, None), P(2, None), P(3, "A")])) == [(1, 2, None), (3, 3, "A")]
+
+def test_repeat_title_l1_vocabulary():
+    # L1 class LAB_REPORT vs catalogue form LAB_BIOCHEMISTRY (pulse class LAB_REPORTS)
+    t = _first_title("LAB_BIOCHEMISTRY")
+    s = segment([P(1, "LAB_REPORT", t), P(2, "LAB_REPORT"), P(3, "LAB_REPORT", t)])
+    assert rng(s) == [(1, 2, "LAB_REPORT"), (3, 3, "LAB_REPORT")]

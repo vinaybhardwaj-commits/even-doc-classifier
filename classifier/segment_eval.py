@@ -20,8 +20,8 @@ def main():
     lab = collections.defaultdict(list)
     for l in open(f"{D}/multiple_labels.jsonl"):
         r = json.loads(l); lab[r["doc"]].append({"page": r["page"], "cls": r["final"], "printed_title": r.get("printed_title", ""), "blank": None})
-    keys = [json.loads(l) for l in open(a.key)]; keys = [k for k in keys if "documents" in k]
-    out = {"multiple": {}}
+    allk = [json.loads(l) for l in open(a.key)]; keys = [k for k in allk if "documents" in k]; excluded = len(allk) - len(keys)
+    out = {"multiple": {"key_rows_excluded_error": excluded}}
     for name, ts in (("titles_on", True), ("titles_off", False)):
         out["multiple"][name] = prf([(segment(lab[k["doc"]], title_split=ts), k["documents"]) for k in keys])
     out["multiple"]["key_docs_per_file_mean"] = round(sum(len(k["documents"]) for k in keys) / len(keys), 2)

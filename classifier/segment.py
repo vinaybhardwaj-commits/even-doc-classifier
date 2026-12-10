@@ -28,6 +28,38 @@ def load_titles(path=_CAT):
 
 
 _TITLES = None
+_GENERIC = {"PATIENT_CHART", "MISC_IMAGES", "OTHER", "MULTIPLE"}
+BLANK_CLASSES = {"BLANK"}
+
+
+def _pulse_map(path=_CAT):
+    with open(path, newline="", encoding="utf-8") as f:
+        return {r["form_code"]: r["pulse_class"] for r in csv.DictReader(f)}
+
+
+_PULSE = None
+
+
+def _kind(c):
+    return (c or "").upper().rstrip("S")
+
+
+def same_kind(form, cls):
+    """True if catalogue form `form` is the page class `cls`, either as an EHRC form_code or as its
+    pulse/L1 class (LAB_REPORTS ~ LAB_REPORT). Generic buckets (PATIENT_CHART etc.) never match by class."""
+    global _PULSE
+    if form is None or cls is None:
+        return False
+    if form == cls:
+        return True
+    if _PULSE is None:
+        _PULSE = _pulse_map()
+    pc = _PULSE.get(form)
+    return bool(pc) and pc not in _GENERIC and _kind(pc) == _kind(cls)
+
+
+def is_blank(p):
+    return bool(p.get("blank")) or page_cls(p) in BLANK_CLASSES
 
 
 def title_form(title, titles=None):
@@ -57,10 +89,16 @@ def page_cls(p):
 
 
 def segment(pages, titles=None, title_split=True):
+    for p in pages:
+        if not isinstance(p, dict) or not isinstance(p.get("page"), int) or isinstance(p.get("page"), bool):
+            raise ValueError(f"every page needs an integer 'page': {p!r:.80}")
+    nums = [p["page"] for p in pages]
+    if len(set(nums)) != len(nums):
+        raise ValueError("duplicate page numbers")
     pages = sorted(pages, key=lambda p: p["page"])
     segs, cur, lead = [], None, []   # lead: blank pages before the first document
     for p in pages:
-        c, blank = page_cls(p), bool(p.get("blank"))
+        c, blank = page_cls(p), is_blank(p)
         if blank:
             if cur: cur["end_page"] = p["page"]
             else: lead.append(p["page"])
@@ -69,7 +107,7 @@ def segment(pages, titles=None, title_split=True):
         reason = None
         if cur is None: reason = "first"
         elif c != cur["cls"]: reason = "class_change"
-        elif tf and tf == c: reason = "repeat_title"
+        elif tf and same_kind(tf, c): reason = "repeat_title"
         if reason:
             cur = {"start_page": p["page"], "end_page": p["page"], "cls": c, "reason": reason, "_form": tf}
             if reason == "first" and lead:

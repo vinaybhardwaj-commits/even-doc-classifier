@@ -66,11 +66,14 @@ def ehrc(a):
     random.Random(7).shuffle(ids)
     with open(a.out, "w") as o:
         for s in ids[:a.n]:
-            pg = sorted(g[s], key=lambda r: r["page"]); docs = []
+            pg = sorted(g[s], key=lambda r: r["page"]); docs = []; lead = []
             for r in pg:   # labels-only key: a run of one form code is a document, blanks attach
                 if r.get("blank") and docs: docs[-1]["end_page"] = r["page"]
+                elif r.get("blank"): lead.append(r["page"])
                 elif docs and docs[-1]["type"] == r["form_code"]: docs[-1]["end_page"] = r["page"]
-                else: docs.append({"start_page": r["page"], "end_page": r["page"], "type": r["form_code"]})
+                else:
+                    docs.append({"start_page": lead[0] if lead and not docs else r["page"], "end_page": r["page"], "type": r["form_code"]})
+            if not docs and lead: docs.append({"start_page": lead[0], "end_page": lead[-1], "type": None})
             o.write(json.dumps({"sha256": s, "n_pages": len(pg), "documents": docs}) + "\n")
 
 if __name__ == "__main__":
