@@ -1,7 +1,7 @@
 """Drive API sweeper: copies new files from Drive folders into GCS (objects/<sha256><ext>),
 same layout/manifest rows as mrd/mirror.py, and appends receipts to _RECEIPTS.csv in the inbox folder.
 Runs hourly on an always-on Mac (Python 3.9). Google libraries are imported lazily so tests can mock them."""
-import argparse, csv, datetime, fcntl, hashlib, io, json, mimetypes, os, sys, tempfile, threading, time
+import argparse, csv, datetime, fcntl, hashlib, io, json, mimetypes, os, queue, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.expanduser(os.environ.get("MRD_SWEEP_HOME", "~/.mrd-sweep"))
@@ -63,7 +63,21 @@ def _status(e):
 
 def is_precondition(e):
     s = _status(e)
-    return s == 412 or "conditionNotMet" in repr(e) or "412" in str(e)[:200]
+    if s is not None: return s == 412  # trust a known status; never match "412" in free text
+    return "conditionNotMet" in repr(e)
+
+
+def is_refresh_error(e):
+    return type(e).__name__ == "RefreshError"
+
+
+def _retriable(e):
+    s = _status(e)
+    if s == 429 or (s is not None and 500 <= s < 600): return True
+    if s == 403:  # Drive's normal throttle; permission 403s are not retried
+        txt = (str(getattr(e, "reason", "")) + repr(e)).lower()
+        return "ratelimit" in txt
+    return False
 
 
 def retry(fn, tries=5, base=1.0, sleep=time.sleep):
@@ -71,8 +85,7 @@ def retry(fn, tries=5, base=1.0, sleep=time.sleep):
         try:
             return fn()
         except Exception as e:
-            s = _status(e)
-            if i == tries - 1 or not (s == 429 or (s is not None and 500 <= s < 600)):
+            if i == tries - 1 or not _retriable(e):
                 raise
             sleep(base * (2 ** i))
 
@@ -93,57 +106,136 @@ def housekeeping(name):
     return name.startswith("_RECEIPTS") or name.startswith("README - ") or name.startswith(".")
 
 
+class WalkState:
+    """Dedup across the whole root: folders (cycles) and files (multi-parent / shortcut to a file seen already)."""
+    def __init__(self, root_id):
+        self.lock = threading.Lock(); self.folders = set([root_id]); self.files = set()
+
+    def new_folder(self, fid):
+        with self.lock:
+            if fid in self.folders: return False
+            self.folders.add(fid); return True
+
+    def new_file(self, fid):
+        with self.lock:
+            if fid in self.files: return False
+            self.files.add(fid); return True
+
+
+def version_key(md5, mtime, size):
+    return md5 or "%s|%s" % (mtime, size)
+
+
+def make_entry(f, rel, **extra):
+    e = {"rel": rel, "drive_id": f["id"], "name": f.get("name", ""), "mime": f.get("mimeType"),
+         "size": int(f.get("size") or 0), "md5": f.get("md5Checksum"), "mtime": f.get("modifiedTime")}
+    e["ver"] = version_key(e["md5"], e["mtime"], e["size"])
+    e.update(extra); return e
+
+
+def expand(svc, folder_id, prefix, state):
+    """List one folder. Returns (entries, subfolders[(id, prefix)])."""
+    entries, subs = [], []
+    for f in _list(svc, folder_id):
+        name = f.get("name", "")
+        if housekeeping(name): continue
+        rel = prefix + name
+        if f.get("mimeType") == SHORTCUT:
+            tid = (f.get("shortcutDetails") or {}).get("targetId")
+            try:
+                if not tid: raise ValueError("shortcut without target")
+                f = retry(lambda: svc.files().get(fileId=tid, supportsAllDrives=True,
+                          fields="id,name,mimeType,size,md5Checksum,modifiedTime,parents").execute())
+            except Exception as ex:
+                if is_refresh_error(ex): raise
+                entries.append(make_entry(dict(f, size=0, md5Checksum=None), rel, fail="broken_shortcut"))
+                continue
+        if f.get("mimeType") == FOLDER:
+            if state.new_folder(f["id"]): subs.append((f["id"], rel + "/"))
+            continue
+        if not state.new_file(f["id"]): continue
+        e = make_entry(f, rel)
+        e["name"] = name
+        if (f.get("mimeType") or "").startswith(GOOGLE_NATIVE_PREFIX): e["skip"] = "google_native"
+        elif e["size"] > MAX_BYTES: e["skip"] = "too_large"
+        entries.append(e)
+    return entries, subs
+
+
 def walk(svc, root_id):
-    """Yield dicts: rel, drive_id, name, mime, size, md5, mtime, and optional skip reason."""
-    seen = set([root_id])
-    stack = [(root_id, "")]
+    """Sequential walk (generator). sweep_root uses the parallel walker built on the same expand()."""
+    state = WalkState(root_id); stack = [(root_id, "")]
     while stack:
         fid, prefix = stack.pop()
-        for f in _list(svc, fid):
-            name = f.get("name", "")
-            if housekeeping(name): continue
-            rel = prefix + name
-            if f.get("mimeType") == SHORTCUT:
-                tid = (f.get("shortcutDetails") or {}).get("targetId")
-                if not tid: continue
-                try:
-                    f = retry(lambda: svc.files().get(fileId=tid, supportsAllDrives=True,
-                              fields="id,name,mimeType,size,md5Checksum,modifiedTime,parents").execute())
-                except Exception:
-                    continue
-            if f.get("mimeType") == FOLDER:
-                if f["id"] in seen: continue
-                seen.add(f["id"])
-                stack.append((f["id"], rel + "/"))
-                continue
-            e = {"rel": rel, "drive_id": f["id"], "name": name, "mime": f.get("mimeType"),
-                 "size": int(f.get("size") or 0), "md5": f.get("md5Checksum"), "mtime": f.get("modifiedTime")}
-            if (f.get("mimeType") or "").startswith(GOOGLE_NATIVE_PREFIX): e["skip"] = "google_native"
-            elif e["size"] > MAX_BYTES: e["skip"] = "too_large"
-            yield e
+        entries, subs = expand(svc, fid, prefix, state)
+        stack.extend(subs)
+        for e in entries: yield e
 
 
-# ---------- manifest ----------
+# ---------- manifest / outbox ----------
+def _open_private(path):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    os.close(fd); os.chmod(path, 0o600)
+
+
+def _fix_partial_line(path):
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell() == 0: return
+        f.seek(-1, os.SEEK_END)
+        if f.read(1) == b"\n": return
+    with open(path, "ab") as f: f.write(b"\n")  # interrupted write: isolate the partial line
+
+
 class Manifest:
     def __init__(self, path):
-        self.path = path; self.done = set(); self.lock = threading.Lock()
-        if os.path.exists(path):
-            for line in open(path):
-                try:
-                    r = json.loads(line)
-                    if r.get("status") in ("uploaded", "exists", "skipped"):
-                        self.done.add((r.get("drive_id"), r.get("md5")))
-                except Exception:
-                    pass
+        self.path = path; self.done = set(); self.errored = set(); self.lock = threading.Lock()
+        _open_private(path); _fix_partial_line(path)
+        for line in open(path):
+            try:
+                r = json.loads(line)
+                k = (r.get("drive_id"), r.get("ver", r.get("md5")))
+                if r.get("status") in ("uploaded", "exists", "skipped"): self.done.add(k)
+                elif r.get("status") == "error": self.errored.add(k)
+            except Exception:
+                pass
 
-    def is_done(self, e):
-        return (e["drive_id"], e["md5"]) in self.done
+    @staticmethod
+    def key(e): return (e["drive_id"], e.get("ver", e.get("md5")))
+
+    def is_done(self, e): return self.key(e) in self.done
 
     def record(self, r):
+        """Returns True if this is the first failure for this file version (so a receipt row is warranted)."""
+        k = (r.get("drive_id"), r.get("ver", r.get("md5")))
         with self.lock:
+            first = True
+            if r.get("status") == "error":
+                first = k not in self.errored; self.errored.add(k)
             with open(self.path, "a") as f: f.write(json.dumps(r) + "\n")
-            if r.get("status") in ("uploaded", "exists", "skipped"):
-                self.done.add((r.get("drive_id"), r.get("md5")))
+            if r.get("status") in ("uploaded", "exists", "skipped"): self.done.add(k)
+            return first
+
+
+class Outbox:
+    """Receipt rows persisted until they are appended to _RECEIPTS.csv, so a failed append is retried next run."""
+    def __init__(self, path):
+        self.path = path; self.lock = threading.Lock(); _open_private(path)
+
+    def add(self, rows):
+        with self.lock, open(self.path, "a") as f:
+            for r in rows: f.write(json.dumps(r) + "\n")
+
+    def pending(self):
+        with self.lock:
+            out = []
+            for line in open(self.path):
+                try: out.append(json.loads(line))
+                except Exception: pass
+            return out
+
+    def clear(self):
+        with self.lock: open(self.path, "w").close()
 
 
 # ---------- copy ----------
@@ -157,19 +249,22 @@ def download_to(svc, drive_id, dest):
 
 
 def process(e, svc, bucket, tmpdir, download=download_to):
-    base = {"rel": e["rel"], "drive_id": e["drive_id"], "md5": e["md5"], "size": e["size"], "mtime": e["mtime"]}
+    base = {"rel": e["rel"], "drive_id": e["drive_id"], "md5": e["md5"], "ver": e["ver"], "size": e["size"], "mtime": e["mtime"]}
+    if e.get("fail"):
+        return dict(base, status="error", error=e["fail"])
     if e.get("skip"):
         return dict(base, status="skipped", reason=e["skip"])
     ext = os.path.splitext(e["name"])[1].lower()
     fd, tmp = tempfile.mkstemp(dir=tmpdir, prefix="dl_"); os.close(fd)
-    sha = None
     try:
         download(svc, e["drive_id"], tmp)
-        h = hashlib.sha256(); head = b""
+        h = hashlib.sha256(); m = hashlib.md5(); head = b""
         with open(tmp, "rb") as f:
             for chunk in iter(lambda: f.read(8 << 20), b""):
                 if not head: head = chunk[:256]
-                h.update(chunk)
+                h.update(chunk); m.update(chunk)
+        if e["md5"] and m.hexdigest() != e["md5"]:
+            return dict(base, status="error", error="md5_mismatch")
         sha = h.hexdigest(); kind = sniff(head)
         name = "objects/%s%s" % (sha, ext)
         blob = bucket.blob(name)
@@ -182,6 +277,7 @@ def process(e, svc, bucket, tmpdir, download=download_to):
             status = "exists"
         return dict(base, kind=kind, sha256=sha, object=name, status=status)
     except Exception as ex:
+        if is_refresh_error(ex): raise
         return dict(base, status="error", error=repr(ex)[:300])
     finally:
         try: os.unlink(tmp)
@@ -193,9 +289,9 @@ def receipt_result(r):
     return {"uploaded": "received", "exists": "already held", "skipped": "not accepted"}.get(r["status"], "failed, will retry")
 
 
-def receipt_rows(results):
+def receipt_row(r):
     now = datetime.datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
-    return [[now, r["rel"], "%.2f" % (r["size"] / 1048576.0), r.get("kind") or "n/a", receipt_result(r)] for r in results]
+    return [now, r["rel"], "%.2f" % (r["size"] / 1048576.0), r.get("kind") or "n/a", receipt_result(r)]
 
 
 def append_receipts(svc, folder_id, rows):
@@ -221,30 +317,87 @@ def append_receipts(svc, folder_id, rows):
 
 
 # ---------- run ----------
+WALKERS = 16
+
+
 def sweep_root(name, root_id, cfg, service_factory, bucket, dry_run=False, home=None, download=download_to, log=print):
     home = home or HOME
-    tmpdir = os.path.join(home, "tmp"); os.makedirs(tmpdir, exist_ok=True)
+    os.makedirs(home, mode=0o700, exist_ok=True); os.chmod(home, 0o700)
+    tmpdir = os.path.join(home, "tmp"); os.makedirs(tmpdir, mode=0o700, exist_ok=True)
+    for stale in os.listdir(tmpdir):  # PHI left by a killed run (the lock guarantees no other run is live)
+        if stale.startswith("dl_"):
+            try: os.unlink(os.path.join(tmpdir, stale))
+            except OSError: pass
+    workers = max(1, int(cfg.get("workers", 8)))
     man = Manifest(os.path.join(home, "%s.jsonl" % name))
+    with_receipts = (name == cfg.get("receipts_root")) and not dry_run
+    outbox = Outbox(os.path.join(home, "%s.receipts.jsonl" % name)) if with_receipts else None
     local = threading.local()
     def svc():
         if not hasattr(local, "s"): local.s = service_factory()
         return local.s
-    todo = [e for e in walk(svc(), root_id) if not man.is_done(e)]
-    log("%s: %d new/changed files" % (name, len(todo)))
-    if dry_run:
-        for e in todo: log("  would copy %s (%d bytes)%s" % (e["rel"], e["size"], " [skip: %s]" % e["skip"] if e.get("skip") else ""))
-        return []
+    svc()  # fail fast (clear error) if credentials cannot be built
+    state = WalkState(root_id)
+    pool = ThreadPoolExecutor(workers)
+    futs = []; fatal = []; dry = []
+    stats = {}; prog = {"n": 0, "bytes": 0}; plock = threading.Lock(); t0 = time.time()
+
     def work(e):
-        r = process(e, svc(), bucket, tmpdir, download); man.record(r); return r
-    with ThreadPoolExecutor(4) as ex:
-        results = list(ex.map(work, todo))
-    stats = {}
-    for r in results: stats[r["status"]] = stats.get(r["status"], 0) + 1
-    log("%s: %s" % (name, stats))
-    if os.path.exists(man.path):
-        retry(lambda: bucket.blob("manifest/sweep_%s.jsonl" % name).upload_from_filename(man.path, content_type="application/x-ndjson"))
-    if name == cfg.get("receipts_root") and results:
-        append_receipts(svc(), root_id, receipt_rows(results))
+        r = process(e, svc(), bucket, tmpdir, download)
+        first = man.record(r)
+        if outbox is not None and (r["status"] != "error" or first): outbox.add([receipt_row(r)])
+        with plock:
+            stats[r["status"]] = stats.get(r["status"], 0) + 1
+            prog["n"] += 1; prog["bytes"] += r["size"] if r["status"] in ("uploaded", "exists") else 0
+            if prog["n"] % 100 == 0:
+                el = max(time.time() - t0, 1e-6)
+                log("%s: %d files %s, %.2f MB/s" % (name, prog["n"], dict(stats), prog["bytes"] / 1e6 / el))
+        return r
+
+    q = queue.Queue(); q.put((root_id, ""))
+    def walker():
+        while True:
+            item = q.get()
+            if item is None: q.task_done(); return
+            fid, prefix = item
+            try:
+                entries, subs = expand(svc(), fid, prefix, state)
+                for s in subs: q.put(s)
+                for e in entries:
+                    if man.is_done(e): continue
+                    if dry_run: dry.append(e)
+                    else: futs.append(pool.submit(work, e))
+            except Exception as ex:
+                if is_refresh_error(ex): fatal.append(ex)
+                else:
+                    log("%s: listing failed for folder %s%s: %r" % (name, prefix, fid, ex))
+                    man.record({"rel": prefix, "drive_id": fid, "ver": None, "md5": None, "size": 0, "mtime": None,
+                                "status": "error", "error": "list: " + repr(ex)[:200]})
+            finally:
+                q.task_done()
+    ws = [threading.Thread(target=walker, daemon=True) for _ in range(WALKERS)]
+    for w in ws: w.start()
+    q.join()
+    for _ in ws: q.put(None)
+    for w in ws: w.join()
+    results = [f.result() for f in list(futs)] if not fatal else []
+    pool.shutdown(wait=True)
+    if fatal: raise fatal[0]
+    if dry_run:
+        for e in dry: log("  would copy %s (%d bytes)%s" % (e["rel"], e["size"], " [skip: %s]" % (e.get("skip") or e.get("fail")) if (e.get("skip") or e.get("fail")) else ""))
+        log("%s: %d would be copied" % (name, len(dry)))
+        return []
+    log("%s: done, %d processed %s" % (name, len(results), stats))
+    if bucket is not None:
+        try:
+            retry(lambda: bucket.blob("manifest/sweep_%s.jsonl" % name).upload_from_filename(man.path, content_type="application/x-ndjson"))
+        except Exception as ex:
+            log("%s: manifest upload failed (will retry next run): %r" % (name, ex))
+    if outbox is not None:
+        rows = outbox.pending()
+        if rows:
+            append_receipts(svc(), root_id, rows)  # raises on failure; rows stay in the outbox for the next run
+            outbox.clear()
     return results
 
 
@@ -282,10 +435,17 @@ def main(argv=None, service_factory=None, bucket=None):
             roots = {a.once_root: roots[a.once_root]}
         service_factory = service_factory or build_service
         if bucket is None and not a.dry_run: bucket = build_bucket(cfg)
+        rc = 0
         for n, rid in roots.items():
             print(time.strftime("%H:%M:%S"), "sweeping", n, flush=True)
-            sweep_root(n, rid, cfg, service_factory, bucket, dry_run=a.dry_run)
-        return 0
+            try:
+                sweep_root(n, rid, cfg, service_factory, bucket, dry_run=a.dry_run)
+            except Exception as e:
+                if is_refresh_error(e):
+                    print("ERROR: Google refused the refresh token (expired or revoked); rotate token.json per the runbook", file=sys.stderr)
+                    return 2
+                print("ERROR sweeping %s: %r (other roots continue)" % (n, e), file=sys.stderr); rc = 2
+        return rc
     except SweepError as e:
         print("ERROR:", e, file=sys.stderr); return 2
     finally:

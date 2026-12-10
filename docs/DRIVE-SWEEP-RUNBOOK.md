@@ -16,6 +16,10 @@ chmod 600 ~/.mrd-sweep/token.json ~/.mrd-sweep/config.json
 ```
 The sweeper refuses to run if token.json is group/world readable.
 
+`config.json` may also set `"workers": 8` (copy threads; default 8). Folders are listed by 16 threads and copying starts as files are found.
+The log shows progress every 100 files with counts and MB/s.
+Pending receipt rows are kept in `~/.mrd-sweep/inbox.receipts.jsonl` and retried each run if `_RECEIPTS.csv` cannot be updated.
+
 ## Test
 ```
 ~/.mrd-sweep/venv/bin/python mrd/drive_sweep.py --dry-run --once-root inbox

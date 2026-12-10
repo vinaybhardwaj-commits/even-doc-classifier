@@ -1,5 +1,5 @@
 import hashlib, json, os, types
-import sys
+import sys, threading
 import pytest
 from mrd import drive_sweep as ds
 
@@ -41,18 +41,19 @@ class FakeSvc:
 class Blob:
     def __init__(self, b, name): self.b, self.name = b, name
     def upload_from_filename(self, path, **kw):
-        if kw.get("if_generation_match") == 0 and self.name in self.b.objs and self.name.startswith("objects/"):
-            raise type("Conflict", (Exception,), {"code": 412})("conditionNotMet")
-        self.b.objs[self.name] = open(path, "rb").read()
+        with self.b.lock:
+            if kw.get("if_generation_match") == 0 and self.name in self.b.objs and self.name.startswith("objects/"):
+                raise type("Conflict", (Exception,), {"code": 412})("conditionNotMet")
+            self.b.objs[self.name] = open(path, "rb").read()
 
 
 class Bucket:
-    def __init__(self): self.objs = {}
+    def __init__(self): self.objs = {}; self.lock = threading.Lock()
     def blob(self, n): return Blob(self, n)
 
 
 def F(id, name, mime="application/pdf", size=10, md5=None, **kw):
-    d = {"id": id, "name": name, "mimeType": mime, "size": str(size), "md5Checksum": md5 or "m" + id, "modifiedTime": "2026-01-01T00:00:00Z"}
+    d = {"id": id, "name": name, "mimeType": mime, "size": str(size), "md5Checksum": md5 or hashlib.md5(b"%PDF-1.4 " + id.encode()).hexdigest(), "modifiedTime": "2026-01-01T00:00:00Z"}
     d.update(kw); return d
 
 
@@ -106,10 +107,12 @@ def test_incremental_skip_and_changed_md5(env):
 
 
 def test_412_is_exists(env):
-    CONTENT["a"] = CONTENT["b"] = b"%PDF same"
+    same = b"%PDF same"
+    CONTENT["a"] = CONTENT["b"] = same
+    env.tree["ROOT"][0]["md5Checksum"] = env.tree["sub"][0]["md5Checksum"] = hashlib.md5(same).hexdigest()
     res = {r["rel"]: r["status"] for r in run(env)}
-    assert res["scan1.pdf"] == "uploaded" and res["Sub/scan2.PDF"] == "exists"
     CONTENT.clear()
+    assert sorted([res["scan1.pdf"], res["Sub/scan2.PDF"]]) == ["exists", "uploaded"]  # which thread wins is a race
 
 
 def test_receipts_only_inbox(env):
@@ -165,3 +168,33 @@ def test_retry_backoff_on_429():
         if len(calls) < 3: raise E()
         return "ok"
     assert ds.retry(fn, sleep=lambda s: None) == "ok" and len(calls) == 3
+
+
+def test_workers_config_and_progress_every_100(tmp_path):
+    tree = {"ROOT": [F("f%03d" % i, "f%03d.pdf" % i) for i in range(205)]}
+    lines = []; seen = set(); lock = threading.Lock(); peak = [0]
+    svc = FakeSvc(tree, {})
+    def slow(s, i, d):
+        with lock: seen.add(threading.current_thread().name)
+        fake_download(s, i, d)
+    ds.sweep_root("rcr", "ROOT", {"workers": 3}, lambda: svc, Bucket(), home=str(tmp_path), download=slow, log=lines.append)
+    assert len(seen) <= 3
+    prog = [l for l in lines if "MB/s" in l]
+    assert len(prog) == 2 and "100 files" in prog[0] and "200 files" in prog[1]
+
+
+def test_copy_starts_before_walk_finishes(tmp_path):
+    """A file in the root is copied while a sibling folder listing is still blocked."""
+    gate = threading.Event(); copied = threading.Event()
+    tree = {"ROOT": [F("a", "a.pdf"), F("slow", "Slow", FOLDER)], "slow": [F("b", "b.pdf")]}
+    svc = FakeSvc(tree, {})
+    orig = svc.list
+    def list_(q, **kw):
+        if "'slow'" in q: assert copied.wait(5); 
+        return orig(q, **kw)
+    svc.list = list_
+    def dl_(s, i, d):
+        fake_download(s, i, d)
+        if i == "a": copied.set()
+    res = ds.sweep_root("rcr", "ROOT", {}, lambda: svc, Bucket(), home=str(tmp_path), download=dl_, log=lambda *a: None)
+    assert sorted(r["rel"] for r in res) == ["Slow/b.pdf", "a.pdf"]

@@ -1,5 +1,5 @@
 """Adversarial tests for mrd/drive_sweep.py (refuter). strict xfail = defect reproduced; plain test = property holds."""
-import fcntl, functools, json, os, stat, sys, threading, types
+import fcntl, functools, hashlib, json, os, stat, sys, threading, types
 import pytest
 from mrd import drive_sweep as ds
 
@@ -74,7 +74,7 @@ class Bucket:
 
 def F(id, name, mime="application/pdf", size=10, md5="auto", **kw):
     d = {"id": id, "name": name, "mimeType": mime, "size": str(size), "modifiedTime": "2026-01-01T00:00:00Z"}
-    if md5 == "auto": d["md5Checksum"] = "m" + id
+    if md5 == "auto": d["md5Checksum"] = hashlib.md5(b"%PDF-1.4 " + id.encode()).hexdigest()
     elif md5 is not None: d["md5Checksum"] = md5
     d.update(kw); return d
 
@@ -106,8 +106,6 @@ def mainenv(tmp_path, monkeypatch):
 
 
 # ---------------- BLOCKER ----------------
-@pytest.mark.xfail(strict=True, reason="BLOCKER: pre-existing _RECEIPTS.csv not created by app -> drive.file 403 on update "
-                   "-> uncaught, main crashes after inbox; rcr/shwetha never swept, receipts for this run lost")
 def test_foreign_receipts_file_does_not_stop_other_roots(mainenv):
     DOWNLOADS.clear()
     tree = {"IN": [F("a", "a.pdf"), F("rc", "_RECEIPTS.csv", "text/csv")], "RCR": [F("r", "r.pdf")]}
@@ -120,8 +118,6 @@ def test_foreign_receipts_file_does_not_stop_other_roots(mainenv):
     assert rc in (0, 2) and "r" in DOWNLOADS
 
 
-@pytest.mark.xfail(strict=True, reason="BLOCKER: non-412 error whose text contains '412' is treated as 'exists' -> object "
-                   "never written but manifest marks it done forever (silent loss)")
 def test_503_with_412_in_text_is_not_exists(tmp_path, monkeypatch):
     no_sleep(monkeypatch)
     err = type("ServiceUnavailable", (Exception,), {"code": 503})("503 POST .../upload?upload_id=ADPycd412xQ: backend error")
@@ -130,7 +126,6 @@ def test_503_with_412_in_text_is_not_exists(tmp_path, monkeypatch):
 
 
 # ---------------- MAJOR ----------------
-@pytest.mark.xfail(strict=True, reason="MAJOR: 403 rateLimitExceeded/userRateLimitExceeded (Drive's normal throttle) not retried")
 def test_403_rate_limit_is_retried():
     calls = []
     def fn():
@@ -149,8 +144,6 @@ def test_403_permission_not_retried():
     assert len(calls) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: one unreadable/rate-limited subfolder listing raises out of walk -> whole run "
-                   "aborts, nothing in any root copied, every hour")
 def test_subfolder_list_error_does_not_abort_root(tmp_path, monkeypatch):
     no_sleep(monkeypatch); DOWNLOADS.clear()
     svc = Svc({"ROOT": [F("a", "a.pdf"), F("bad", "Bad", FOLDER)]}, list_errors={"bad": HttpErr(404, "notFound")})
@@ -161,8 +154,6 @@ def test_subfolder_list_error_does_not_abort_root(tmp_path, monkeypatch):
     assert "a" in DOWNLOADS
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: revoked/expired refresh token -> RefreshError traceback (exit 1), not a clear "
-                   "SweepError + exit 2")
 def test_revoked_token_clear_error(mainenv):
     class RefreshError(Exception): pass
     def factory(): raise RefreshError("invalid_grant: Token has been expired or revoked.")
@@ -173,22 +164,17 @@ def test_revoked_token_clear_error(mainenv):
     assert rc == 2
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: shortcut whose target get() fails is silently dropped: no manifest row, no receipt")
 def test_broken_shortcut_is_recorded(tmp_path, monkeypatch):
     no_sleep(monkeypatch)
     svc = Svc({"ROOT": [F("sc", "scan.pdf", SC, shortcutDetails={"targetId": "t"})]}, get_errors={"t": HttpErr(404, "notFound")})
     assert [e["rel"] for e in ds.walk(svc, "ROOT")] == ["scan.pdf"]
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: downloaded bytes not checked against Drive md5Checksum; truncated/corrupt "
-                   "download is uploaded and marked done")
 def test_md5_mismatch_is_error(tmp_path):
     res = sweep(Svc({"ROOT": [F("a", "a.pdf", md5="0" * 32)]}), Bucket(), tmp_path)
     assert res[0]["status"] == "error"
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: receipts for a run are lost if append fails (manifest already says done; "
-                   "next run sends no receipt)")
 def test_receipts_retried_after_failure(tmp_path, monkeypatch):
     no_sleep(monkeypatch)
     tree = {"ROOT": [F("a", "a.pdf"), F("rc", "_RECEIPTS.csv", "text/csv")]}
@@ -201,7 +187,6 @@ def test_receipts_retried_after_failure(tmp_path, monkeypatch):
 
 
 # ---------------- MINOR ----------------
-@pytest.mark.xfail(strict=True, reason="MINOR: interrupted append leaves partial line; next row is glued onto it and lost")
 def test_partial_manifest_line_does_not_eat_next_row(tmp_path):
     p = str(tmp_path / "m.jsonl")
     with open(p, "w") as f: f.write('{"drive_id": "x", "md5": "1", "sta')
@@ -209,7 +194,6 @@ def test_partial_manifest_line_does_not_eat_next_row(tmp_path):
     assert ds.Manifest(p).is_done({"drive_id": "y", "md5": "2"})
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: file in two folders under one root is downloaded/processed twice in one run")
 def test_multi_parent_file_processed_once(tmp_path):
     DOWNLOADS.clear()
     f = F("a", "a.pdf")
@@ -218,7 +202,6 @@ def test_multi_parent_file_processed_once(tmp_path):
     assert DOWNLOADS.count("a") == 1
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: file without md5Checksum keyed (id, None): later content change never re-copied")
 def test_no_md5_change_reprocessed(tmp_path):
     f = F("a", "a.bin", "application/octet-stream", md5=None)
     svc = Svc({"ROOT": [f]})
@@ -227,8 +210,6 @@ def test_no_md5_change_reprocessed(tmp_path):
     assert len(sweep(svc, Bucket(), tmp_path)) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: ~/.mrd-sweep and <root>.jsonl (patient-named rel paths) created 0755/0644 when "
-                   "the runbook's chmod 700 is skipped; not enforced in code")
 def test_state_not_world_readable(tmp_path):
     home = tmp_path / "h"
     old = os.umask(0o022)
@@ -239,7 +220,6 @@ def test_state_not_world_readable(tmp_path):
     assert not (os.stat(home / "inbox.jsonl").st_mode & 0o077) or not (os.stat(home).st_mode & 0o077)
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: dl_* temp files (PHI) left by a killed run are never swept on start")
 def test_stale_tmp_cleaned(tmp_path):
     os.makedirs(tmp_path / "tmp"); (tmp_path / "tmp" / "dl_stale").write_bytes(b"%PDF phi")
     sweep(Svc({"ROOT": []}), Bucket(), tmp_path)
@@ -254,7 +234,7 @@ def test_pagination_followed(tmp_path):
 
 def test_zero_byte_file_uploaded_as_empty(tmp_path):
     def empty(svc, i, d): open(d, "wb").close()
-    res = sweep(Svc({"ROOT": [F("z", "z.pdf", size=0)]}), Bucket(), tmp_path, download=empty)
+    res = sweep(Svc({"ROOT": [F("z", "z.pdf", size=0, md5=hashlib.md5(b"").hexdigest())]}), Bucket(), tmp_path, download=empty)
     assert res[0]["status"] == "uploaded" and res[0]["kind"] == "empty"
 
 
