@@ -85,7 +85,8 @@ async function upload(f,row){ row.busy=true; const id=Math.random(); batch.rows[
     const reg=await api('/api/batches/'+batch.batch_id+'/files',{method:'POST',body:JSON.stringify({sha256:sha,name:f.name,bytes:f.size,content_type:ct})});
     if(reg.duplicate){row.pct(1);row.set('Already received','dup');row.busy=false;return;}
     row.set('Uploading'); await put(reg.session_uri,f,ct,p=>row.pct(0.1+p*0.9));
-    await api('/api/batches/'+batch.batch_id+'/files/'+sha+'/done',{method:'POST'}); row.pct(1);row.set('Received','ok');
+    const d=await api('/api/batches/'+batch.batch_id+'/files/'+sha+'/done',{method:'POST'}); row.pct(1);
+    if(d.status==='duplicate')row.set('Already received','dup'); else row.set('Received','ok');
   }catch(e){ row.set('Failed: '+e.message,'err'); row.retry(()=>upload(f,row)); } row.busy=false; }
 async function put(uri,f,ct,onp){ const total=f.size; let off=0, fails=0;
   while(off<total){ const end=Math.min(off+CHUNK,total);

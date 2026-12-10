@@ -7,6 +7,9 @@ GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID (OAuth web client id)
 TAG="${TAG:-$(git rev-parse --short HEAD)}"
 REG="$REGION-docker.pkg.dev/$PROJECT/$REPO"
 cd "$(dirname "$0")/.."
+# "^@^" makes gcloud split on "@" so SERVICE_ORIGINS may itself contain commas.
+SERVICE_ENV="^@^GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID@SERVICE_ORIGINS=${SERVICE_ORIGINS:-}@INBOX_BUCKET=clinical-infra-mrd-inbox@GCP_PROJECT=$PROJECT@REGION=$REGION@INTAKE_JOB=mrd-intake"
+if [ "${PRINT_ENV_ONLY:-}" = 1 ]; then echo "$SERVICE_ENV"; exit 0; fi   # used by tests/test_deploy.py
 gcloud artifacts repositories describe "$REPO" --location "$REGION" --project "$PROJECT" >/dev/null 2>&1 || \
   gcloud artifacts repositories create "$REPO" --repository-format docker --location "$REGION" --project "$PROJECT"
 build() {  # $1 = dockerfile dir, $2 = image name
@@ -18,9 +21,9 @@ build upload mrd-upload
 build intake mrd-intake
 gcloud run deploy mrd-upload --image "$REG/mrd-upload:$TAG" --project "$PROJECT" --region "$REGION" \
   --min-instances 0 --max-instances 3 --memory 1Gi --no-allow-unauthenticated \
-  --set-env-vars "GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID,SERVICE_ORIGINS=${SERVICE_ORIGINS:-},INBOX_BUCKET=clinical-infra-mrd-inbox,GCP_PROJECT=$PROJECT,REGION=$REGION,INTAKE_JOB=mrd-intake"
+  --set-env-vars "$SERVICE_ENV"
 gcloud run jobs deploy mrd-intake --image "$REG/mrd-intake:$TAG" --project "$PROJECT" --region "$REGION" \
   --memory 4Gi --cpu 2 --task-timeout 3600s --max-retries 0 --set-env-vars "INBOX_BUCKET=clinical-infra-mrd-inbox"
 URL=$(gcloud run services describe mrd-upload --project "$PROJECT" --region "$REGION" --format 'value(status.url)')
 echo "deployed $TAG. Service URL: $URL"
-[ -n "${SERVICE_ORIGINS:-}" ] || echo "NEXT: redeploy with SERVICE_ORIGINS=$URL,http://localhost:8080 (the service refuses uploads until it is set), then run bucket.sh with the same value."
+[ -n "${SERVICE_ORIGINS:-}" ] || echo "NEXT: redeploy with SERVICE_ORIGINS=$URL (the service refuses uploads until it is set), then run bucket.sh with the same value."

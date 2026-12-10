@@ -233,3 +233,18 @@ def test_r2_magic_checked_before_hash_and_attempts_recorded():       # N5, N4
     assert e.value.status == 400
     f = s.get_json(B.mkey(bid))["files"][0]
     assert [a["key"] for a in f["attempts"]] == [r["object"], r2["object"]] and f["incoming"] == r2["object"]
+
+
+def test_d1_loser_promotes_when_claim_holder_never_did():
+    s = MemoryStore(); u = {"email": "a@x.test", "site": "EHRC"}
+    b1, b2 = B.create_batch(s, u)["batch_id"], B.create_batch(s, u)["batch_id"]
+    data = b"%PDF-1.4 orphan"; sha = H(data)
+    s.put_json(f"inbox/claims/{sha}.json", {"batch_id": b1})            # b1 claimed, then crashed before promoting
+    s.fake_put(_reg(s, b2, data)["session_uri"], data)
+    assert B.file_done(s, b2, sha)["status"] == "received"
+    assert s.exists(f"inbox/objects/{sha}.pdf") and s.exists(f"work/queue/{b2}/{sha}.json")
+    # a genuine loser (object already present) still becomes a duplicate
+    s2 = MemoryStore(); c1, c2 = B.create_batch(s2, u)["batch_id"], B.create_batch(s2, u)["batch_id"]
+    r1, r2 = _reg(s2, c1, data), _reg(s2, c2, data)
+    s2.fake_put(r1["session_uri"], data); s2.fake_put(r2["session_uri"], data)
+    assert B.file_done(s2, c1, sha)["status"] == "received" and B.file_done(s2, c2, sha)["status"] == "duplicate"

@@ -2,7 +2,7 @@
 # Idempotent: create gs://clinical-infra-mrd-inbox. Needs storage.buckets.create (Editor has it). Does NOT touch IAM.
 set -euo pipefail
 PROJECT=clinical-infra; REGION=asia-south1; BUCKET=clinical-infra-mrd-inbox
-SERVICE_ORIGINS="${SERVICE_ORIGINS:?set SERVICE_ORIGINS: comma-separated origins allowed to PUT (service URL, and http://localhost:8080 for the gcloud proxy)}"
+SERVICE_ORIGINS="${SERVICE_ORIGINS:?set SERVICE_ORIGINS: comma-separated origins allowed to PUT (the service URL; production only, no localhost)}"
 ORIGINS_JSON=$(printf '%s' "$SERVICE_ORIGINS" | sed 's/[[:space:]]//g; s/,/","/g; s/^/"/; s/$/"/')
 if ! gcloud storage buckets describe "gs://$BUCKET" --project "$PROJECT" >/dev/null 2>&1; then
   gcloud storage buckets create "gs://$BUCKET" --project "$PROJECT" --location "$REGION" \

@@ -181,8 +181,11 @@ def file_done(store, bid, sha, queue_item=True):
         won = True
     except PreconditionFailed:
         won = (store.get_json(claim) or {}).get("batch_id") == bid      # a retry of our own earlier done
+    final = f"inbox/objects/{sha}.{f['ext']}"
     if won:
-        store.copy(inc, f"inbox/objects/{sha}.{f['ext']}")
+        store.copy(inc, final)
+    elif not any(store.exists(f"inbox/objects/{sha}.{e}") for e in set(TYPES.values())):
+        won = store.copy(inc, final)         # claim holder never promoted (crash): the loser does it; copy is create-only
     state = {}
 
     def fn(cur):
