@@ -401,3 +401,31 @@ def test_revocation_seen_by_other_instance_and_forged_jti_cannot_revoke(e):
     bare = TestClient(e.app, base_url=ORIGIN, headers={"X-Requested-With": "mrd"})
     bare.cookies.set(A.SESSION_COOKIE, "x.y.z"); bare.post("/auth/logout")
     assert len(e.store.list(A.REVOKED_PREFIX)) == before                                             # unsigned cookie writes nothing
+
+
+# ---- round 3 (e9bacb4): GCS used-nonce marker + delegated Results click -------------------------------------------------------------------
+def test_nonce_marker_write_failure_fails_closed(e):
+    n = e.nonce(); tok = e.fg.token(VENDOR, nonce=n)
+    real = e.store.put_json
+    def put(key, obj, if_generation=None):
+        if key.startswith(A.USED_NONCE_PREFIX):
+            raise RuntimeError("gcs down")
+        return real(key, obj, if_generation)
+    e.store.put_json = put
+    no_session(e.post(tok))
+
+
+def test_create_app_wires_shared_store_and_marker_hides_nonce(e):
+    assert e.oauth.store is e.store
+    n = e.nonce(); ck = e.c.cookies.get(A.NONCE_COOKIE); tok = e.fg.token(VENDOR, nonce=n)
+    assert ok(e.post(tok))
+    keys = e.store.list(A.USED_NONCE_PREFIX)
+    assert len(keys) == 1 and n not in keys[0]                                                       # hashed, never the raw nonce
+    e2 = Env(store=e.store); e2.oauth.store = e.store                                                 # fresh instance, same bucket
+    e2.c.cookies.set(A.NONCE_COOKIE, ck, path="/auth/google")
+    no_session(e2.post(tok))
+
+
+def test_results_button_delegated_and_escaped():
+    js = open(os.path.join(ROOT, "upload/static/app.js")).read()
+    assert 'data-bid="${esc(b.batch_id)}"' in js and "addEventListener('click'" in js and "closest('button[data-bid]')" in js
