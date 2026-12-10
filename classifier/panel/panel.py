@@ -33,7 +33,7 @@ def caller(name):
     rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
     anth = "anthropic" in BEDROCK[name]
     system = [{"text": PROMPT}] + ([{"cachePoint": {"type": "default"}}] if anth else [])
-    cfg = {"maxTokens": 400 if name in ("kimi",) else 120}
+    cfg = {"maxTokens": int(os.environ.get("PANEL_MAXTOK", "400" if name in ("kimi",) else "120"))}
     if not anth: cfg["temperature"] = 0
     def call(b):
         r = rt.converse(modelId=BEDROCK[name], system=system, messages=[{"role": "user", "content": [{"image": {"format": "jpeg", "source": {"bytes": b}}}, {"text": "Judge this page. JSON only."}]}], inferenceConfig=cfg)
