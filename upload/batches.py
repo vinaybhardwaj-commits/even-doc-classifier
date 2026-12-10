@@ -155,6 +155,36 @@ def register_file(store, bid, body, origin):
     return {"duplicate": False, "session_uri": uri, "object": state["key"]}
 
 
+def claim_and_promote(store, bid, sha, src, final):
+    """Exactly one batch wins per sha. The claim is a generation-matched record: create, or take over an unpromoted claim,
+    copy (create-only), then finalize with promoted=true using the generation we hold. Any concurrent takeover or finalize
+    changes the generation, so the slower side fails its compare-and-swap and is a duplicate."""
+    key = f"inbox/claims/{sha}.json"
+    try:
+        store.put_json(key, {"batch_id": bid, "promoted": False, "claimed_at": now()}, if_generation=0)
+    except PreconditionFailed:
+        pass
+    doc, gen = store.get_json_gen(key)
+    if doc["batch_id"] != bid:
+        if doc.get("promoted"):
+            return False
+        try:                                              # holder never finished (crash or slow): take over
+            store.put_json(key, {"batch_id": bid, "promoted": False, "claimed_at": now(), "took_over_from": doc["batch_id"]}, if_generation=gen)
+        except PreconditionFailed:
+            return False
+        doc, gen = store.get_json_gen(key)
+        if doc["batch_id"] != bid:
+            return False
+    elif doc.get("promoted"):
+        return True                                       # retry of a done that already won
+    store.copy(src, final)
+    try:
+        store.put_json(key, {**doc, "promoted": True, "promoted_at": now()}, if_generation=gen)
+    except PreconditionFailed:
+        return False                                      # taken over while we were copying
+    return True
+
+
 def file_done(store, bid, sha, queue_item=True):
     """Verify the uploaded bytes on the server (size, file signature, SHA-256 against the claimed id), then promote to inbox/objects/.
     Same-sha race across batches: the first to claim the sidecar wins; the loser is marked duplicate and is not queued."""
@@ -175,17 +205,7 @@ def file_done(store, bid, sha, queue_item=True):
         raise Reject(400, "This file is not a valid PDF, JPEG, PNG or TIFF.")
     if store.sha256_head(inc)[0] != sha:
         raise Reject(409, "The uploaded file does not match what was selected. Please retry this file.")
-    claim = f"inbox/claims/{sha}.json"
-    try:
-        store.put_json(claim, {"batch_id": bid, "claimed_at": now()}, if_generation=0)
-        won = True
-    except PreconditionFailed:
-        won = (store.get_json(claim) or {}).get("batch_id") == bid      # a retry of our own earlier done
-    final = f"inbox/objects/{sha}.{f['ext']}"
-    if won:
-        store.copy(inc, final)
-    elif not any(store.exists(f"inbox/objects/{sha}.{e}") for e in set(TYPES.values())):
-        won = store.copy(inc, final)         # claim holder never promoted (crash): the loser does it; copy is create-only
+    won = claim_and_promote(store, bid, sha, inc, f"inbox/objects/{sha}.{f['ext']}")
     state = {}
 
     def fn(cur):

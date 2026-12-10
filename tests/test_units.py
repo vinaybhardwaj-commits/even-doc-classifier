@@ -248,3 +248,62 @@ def test_d1_loser_promotes_when_claim_holder_never_did():
     r1, r2 = _reg(s2, c1, data), _reg(s2, c2, data)
     s2.fake_put(r1["session_uri"], data); s2.fake_put(r2["session_uri"], data)
     assert B.file_done(s2, c1, sha)["status"] == "received" and B.file_done(s2, c2, sha)["status"] == "duplicate"
+
+
+# --- refute round 4: claim takeover interleavings (deterministic, via hooks on the fake store) ---
+class HookStore(MemoryStore):
+    """Runs a one-shot callback just before / just after the next copy()."""
+    before = after = None
+
+    def copy(self, src, dst):
+        cb, self.before = self.before, None
+        if cb: cb()
+        r = super().copy(src, dst)
+        cb, self.after = self.after, None
+        if cb: cb()
+        return r
+
+
+def _two_batches(store, data):
+    u = {"email": "a@x.test", "site": "EHRC"}
+    a, b = B.create_batch(store, u)["batch_id"], B.create_batch(store, u)["batch_id"]
+    for bid in (a, b):
+        store.fake_put(_reg(store, bid, data)["session_uri"], data)
+    return a, b
+
+
+def _queued(store, sha):
+    return [k for k in store.list("work/queue/") if k.endswith(f"{sha}.json")]
+
+
+@pytest.mark.parametrize("hook", ["before", "after"])
+def test_e1_slow_holder_loses_to_takeover(hook):
+    s = HookStore(); data = b"%PDF-1.4 slow"; sha = H(data); a, b = _two_batches(s, data)
+    setattr(s, hook, lambda: results.update(b=B.file_done(s, b, sha)["status"]))   # B runs completely while A is mid-promotion
+    results = {}
+    # A must be the claim holder first: claim it, then continue via file_done (retry of own claim)
+    s.put_json(f"inbox/claims/{sha}.json", {"batch_id": a, "promoted": False})
+    results["a"] = B.file_done(s, a, sha)["status"]
+    assert results == {"a": "duplicate", "b": "received"}
+    assert _queued(s, sha) == [f"work/queue/{b}/{sha}.json"] and s.exists(f"inbox/objects/{sha}.pdf")
+    assert s.get_json(f"inbox/claims/{sha}.json")["batch_id"] == b
+
+
+def test_e1_crash_then_other_batch_takes_over_then_holder_retries():
+    s = HookStore(); data = b"%PDF-1.4 crash"; sha = H(data); a, b = _two_batches(s, data)
+    def boom(): raise RuntimeError("crash")
+    s.before = boom
+    with pytest.raises(RuntimeError): B.file_done(s, a, sha)            # A claimed, died before copying
+    assert s.get_json(f"inbox/claims/{sha}.json")["batch_id"] == a and not s.exists(f"inbox/objects/{sha}.pdf")
+    assert B.file_done(s, b, sha)["status"] == "received"               # B takes over and promotes
+    assert B.file_done(s, a, sha)["status"] == "duplicate"              # A's retry must not double-process
+    assert _queued(s, sha) == [f"work/queue/{b}/{sha}.json"]
+
+
+def test_e1_crash_then_holder_retries_first():
+    s = HookStore(); data = b"%PDF-1.4 crash2"; sha = H(data); a, b = _two_batches(s, data)
+    s.before = lambda: (_ for _ in ()).throw(RuntimeError("crash"))
+    with pytest.raises(RuntimeError): B.file_done(s, a, sha)
+    assert B.file_done(s, a, sha)["status"] == "received"
+    assert B.file_done(s, b, sha)["status"] == "duplicate"
+    assert _queued(s, sha) == [f"work/queue/{a}/{sha}.json"]
