@@ -88,7 +88,7 @@ def page_cls(p):
     return None
 
 
-def segment(pages, titles=None, title_split=True):
+def segment(pages, titles=None, title_split=False):
     for p in pages:
         if not isinstance(p, dict) or not isinstance(p.get("page"), int) or isinstance(p.get("page"), bool):
             raise ValueError(f"every page needs an integer 'page': {p!r:.80}")

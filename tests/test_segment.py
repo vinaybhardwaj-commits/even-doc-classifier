@@ -30,7 +30,7 @@ def test_empty():
 def test_repeat_title_second_consent():
     code = "CONSENT_PROCEDURE_TREATMENT"
     t = _first_title(code)
-    s = segment([P(1, code, t), P(2, code), P(3, code, t), P(4, code)])
+    s = segment([P(1, code, t), P(2, code), P(3, code, t), P(4, code)], title_split=True)
     assert rng(s) == [(1, 2, code), (3, 4, code)] and s[1]["reason"] == "repeat_title"
 
 def test_title_of_other_form_does_not_split_same_class():
@@ -72,5 +72,5 @@ def test_none_cls_pages():
 def test_repeat_title_l1_vocabulary():
     # L1 class LAB_REPORT vs catalogue form LAB_BIOCHEMISTRY (pulse class LAB_REPORTS)
     t = _first_title("LAB_BIOCHEMISTRY")
-    s = segment([P(1, "LAB_REPORT", t), P(2, "LAB_REPORT"), P(3, "LAB_REPORT", t)])
+    s = segment([P(1, "LAB_REPORT", t), P(2, "LAB_REPORT"), P(3, "LAB_REPORT", t)], title_split=True)
     assert rng(s) == [(1, 2, "LAB_REPORT"), (3, 3, "LAB_REPORT")]
