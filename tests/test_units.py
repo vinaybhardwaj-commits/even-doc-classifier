@@ -58,7 +58,7 @@ def test_duplicate_detection_inbox_mirror_and_same_batch():
     s = MemoryStore(); u = {"email": "a@x.test", "site": "EHRC"}
     m = B.create_batch(s, u); bid = m["batch_id"]
     f = lambda c: {"sha256": c * 64, "name": "s.pdf", "bytes": 5, "content_type": "application/pdf"}
-    s.put_bytes(f"inbox/objects/{'1'*64}.pdf", b"12345")
+    s.put_bytes(f"inbox/objects/{'1'*64}.pdf", b"12345"); s.put_json(f"inbox/claims/{'1'*64}.json", {"batch_id": "x", "promoted": True})
     s.other(B.MIRROR_BUCKET).put_bytes(f"objects/{'2'*64}.pdf", b"12345")
     assert B.register_file(s, bid, f("1"), "o")["duplicate"]
     assert B.register_file(s, bid, f("2"), "o")["duplicate"]
@@ -264,6 +264,10 @@ class HookStore(MemoryStore):
         return r
 
 
+def _age(store, sha, who=None):
+    k = f"inbox/claims/{sha}.json"; d = store.get_json(k); d["claimed_at"] = "2020-01-01T00:00:00Z"; store.put_json(k, d)
+
+
 def _two_batches(store, data):
     u = {"email": "a@x.test", "site": "EHRC"}
     a, b = B.create_batch(store, u)["batch_id"], B.create_batch(store, u)["batch_id"]
@@ -295,7 +299,10 @@ def test_e1_crash_then_other_batch_takes_over_then_holder_retries():
     s.before = boom
     with pytest.raises(RuntimeError): B.file_done(s, a, sha)            # A claimed, died before copying
     assert s.get_json(f"inbox/claims/{sha}.json")["batch_id"] == a and not s.exists(f"inbox/objects/{sha}.pdf")
-    assert B.file_done(s, b, sha)["status"] == "received"               # B takes over and promotes
+    with pytest.raises(B.Reject) as e: B.file_done(s, b, sha)           # A's claim is fresh: B must wait, not duplicate
+    assert e.value.status == 409 and s.get_json(B.mkey(b))["files"][0]["status"] == "uploading"
+    _age(s, sha)
+    assert B.file_done(s, b, sha)["status"] == "received"               # stale: B takes over and promotes
     assert B.file_done(s, a, sha)["status"] == "duplicate"              # A's retry must not double-process
     assert _queued(s, sha) == [f"work/queue/{b}/{sha}.json"]
 
@@ -307,3 +314,27 @@ def test_e1_crash_then_holder_retries_first():
     assert B.file_done(s, a, sha)["status"] == "received"
     assert B.file_done(s, b, sha)["status"] == "duplicate"
     assert _queued(s, sha) == [f"work/queue/{a}/{sha}.json"]
+
+
+def test_f1_taker_crashes_between_takeover_and_finalize():
+    s = HookStore(); data = b"%PDF-1.4 f1"; sha = H(data); a, b = _two_batches(s, data)
+    s.put_json(f"inbox/claims/{sha}.json", {"batch_id": a, "promoted": False, "claimed_at": "2020-01-01T00:00:00Z"})   # A: stale holder, mid-done
+    res = {}
+
+    def b_takes_over_then_dies():
+        s.before = lambda: (_ for _ in ()).throw(RuntimeError("crash"))                 # B dies at its own copy, after taking over
+        try: B.file_done(s, b, sha)
+        except RuntimeError: res["b"] = "crashed"
+    s.before = b_takes_over_then_dies
+    with pytest.raises(B.Reject) as e: B.file_done(s, a, sha)             # A's finalize loses the CAS to an unpromoted claim
+    assert res["b"] == "crashed" and e.value.status == 409
+    assert s.get_json(B.mkey(a))["files"][0]["status"] == "uploading"      # NOT duplicate: nothing is lost
+    assert s.get_json(f"inbox/claims/{sha}.json")["batch_id"] == b and not _queued(s, sha)
+    # a new batch registering is not told "duplicate" (claim unpromoted), even though the object may exist
+    c = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"]
+    assert not _reg(s, c, data)["duplicate"]
+    with pytest.raises(B.Reject): B.file_done(s, a, sha)                   # B's claim is fresh: A still waits
+    _age(s, sha)
+    assert B.file_done(s, a, sha)["status"] == "received"                  # stale: A takes over and finishes
+    assert _queued(s, sha) == [f"work/queue/{a}/{sha}.json"]
+    assert B.file_done(s, b, sha)["status"] == "duplicate" and _reg(s, B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"], data)["duplicate"]

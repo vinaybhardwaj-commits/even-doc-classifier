@@ -134,7 +134,7 @@ def register_file(store, bid, body, origin):
             state["dup_in_batch"] = True
             return m
         if not prior:
-            dup = any(store.exists(f"inbox/objects/{sha}.{e}") for e in set(TYPES.values())) or store.other(MIRROR_BUCKET).exists(f"objects/{sha}.pdf")
+            dup = (store.get_json(f"inbox/claims/{sha}.json") or {}).get("promoted") is True or store.other(MIRROR_BUCKET).exists(f"objects/{sha}.pdf")
             state["dup"] = dup
             prior = {"sha256": sha, "original_name": name, "bytes": size, "content_type": ct, "ext": ext,
                      "uploaded_at": now() if dup else None, "status": "duplicate" if dup else "uploading"}
@@ -155,11 +155,26 @@ def register_file(store, bid, body, origin):
     return {"duplicate": False, "session_uri": uri, "object": state["key"]}
 
 
+def claim_stale(doc, minutes=None):
+    """An unpromoted claim older than CLAIM_STALE_MINUTES (default 10) may be taken over. A claim with no timestamp counts as stale."""
+    minutes = float(os.environ.get("CLAIM_STALE_MINUTES", "10")) if minutes is None else minutes
+    try:
+        at = dt.datetime.strptime(doc["claimed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    except (KeyError, ValueError, TypeError):
+        return True
+    return (dt.datetime.now(dt.timezone.utc) - at).total_seconds() > minutes * 60
+
+
 def claim_and_promote(store, bid, sha, src, final):
-    """Exactly one batch wins per sha. The claim is a generation-matched record: create, or take over an unpromoted claim,
-    copy (create-only), then finalize with promoted=true using the generation we hold. Any concurrent takeover or finalize
-    changes the generation, so the slower side fails its compare-and-swap and is a duplicate."""
+    """Exactly one batch wins per sha. Returns "won", "duplicate" (another batch promoted it) or "busy" (another batch holds an
+    unpromoted claim that is not stale yet: the caller retries later, nothing is lost).
+    The claim is a generation-matched record: create, or take over a STALE unpromoted claim, copy (create-only), then finalize
+    promoted=true on the generation we hold. A concurrent takeover or finalize changes the generation, so the slower side fails its CAS."""
     key = f"inbox/claims/{sha}.json"
+
+    def other_outcome():
+        d, _ = store.get_json_gen(key)
+        return "duplicate" if d and d.get("promoted") else "busy"
     try:
         store.put_json(key, {"batch_id": bid, "promoted": False, "claimed_at": now()}, if_generation=0)
     except PreconditionFailed:
@@ -167,22 +182,24 @@ def claim_and_promote(store, bid, sha, src, final):
     doc, gen = store.get_json_gen(key)
     if doc["batch_id"] != bid:
         if doc.get("promoted"):
-            return False
-        try:                                              # holder never finished (crash or slow): take over
+            return "duplicate"
+        if not claim_stale(doc):
+            return "busy"
+        try:
             store.put_json(key, {"batch_id": bid, "promoted": False, "claimed_at": now(), "took_over_from": doc["batch_id"]}, if_generation=gen)
         except PreconditionFailed:
-            return False
+            return other_outcome()
         doc, gen = store.get_json_gen(key)
         if doc["batch_id"] != bid:
-            return False
+            return other_outcome()
     elif doc.get("promoted"):
-        return True                                       # retry of a done that already won
+        return "won"                                      # retry of a done that already won
     store.copy(src, final)
     try:
         store.put_json(key, {**doc, "promoted": True, "promoted_at": now()}, if_generation=gen)
     except PreconditionFailed:
-        return False                                      # taken over while we were copying
-    return True
+        return other_outcome()                            # taken over while we were copying
+    return "won"
 
 
 def file_done(store, bid, sha, queue_item=True):
@@ -205,7 +222,10 @@ def file_done(store, bid, sha, queue_item=True):
         raise Reject(400, "This file is not a valid PDF, JPEG, PNG or TIFF.")
     if store.sha256_head(inc)[0] != sha:
         raise Reject(409, "The uploaded file does not match what was selected. Please retry this file.")
-    won = claim_and_promote(store, bid, sha, inc, f"inbox/objects/{sha}.{f['ext']}")
+    outcome = claim_and_promote(store, bid, sha, inc, f"inbox/objects/{sha}.{f['ext']}")
+    if outcome == "busy":
+        raise Reject(409, "The same file is being finished by another upload. Please retry this file in a minute.")
+    won = outcome == "won"
     state = {}
 
     def fn(cur):
