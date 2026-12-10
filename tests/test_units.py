@@ -9,38 +9,45 @@ from tests.conftest import allow, H
 from fastapi import HTTPException
 
 
-class Req:
-    def __init__(self, h): self.headers = h
-
-
 def test_batch_id_format():
     assert re.match(r"^B\d{8}-[A-Z2-7]{6}$", B.new_batch_id())
     assert len({B.new_batch_id() for _ in range(50)}) == 50
 
 
-def test_auth_verifier_allowlist_and_ttl():
-    s = MemoryStore(); allow(s, [{"email": "A@x.test", "role": "scanner"}])
-    now = [0.0]; al = Allowlist(s, ttl=60, clock=lambda: now[0])
-    a = Auth(al, lambda t: {"good": "a@x.test", "stranger": "z@x.test"}[t])
-    assert a.user(Req({"x-id-token": "good"}))["role"] == "scanner"
-    with pytest.raises(HTTPException) as e: a.user(Req({"x-id-token": "stranger"}))
-    assert e.value.status_code == 403
-    with pytest.raises(HTTPException) as e: a.user(Req({"x-id-token": "bogus"}))
+class Req:
+    def __init__(self, h=None, cookies=None): self.headers, self.cookies = h or {}, cookies or {}
+
+
+def _auth(s, now=None, dev=False):
+    from upload.fake_google import FakeGoogle
+    o = FakeGoogle().oauth()
+    return Auth(Allowlist(s, ttl=60, clock=(lambda: now[0]) if now else __import__("time").time), o, dev), o
+
+
+def test_allowlist_ttl_and_session_lookup():
+    s = MemoryStore(); allow(s, [{"email": "A@x.test", "role": "scanner", "external": True}])
+    now = [0.0]; a, o = _auth(s, now)
+    ck = lambda e: {"mrd_session": o.sign_session(e, None)}
+    assert a.user(Req(cookies=ck("a@x.test")))["role"] == "scanner"
+    with pytest.raises(HTTPException) as e: a.user(Req(cookies=ck("z@x.test")))
     assert e.value.status_code == 401
-    with pytest.raises(HTTPException) as e: a.user(Req({}))
+    with pytest.raises(HTTPException) as e: a.user(Req(cookies={"mrd_session": "bogus"}))
     assert e.value.status_code == 401
-    allow(s, [{"email": "z@x.test", "role": "admin"}])
-    with pytest.raises(HTTPException): a.user(Req({"x-id-token": "stranger"}))   # cached
+    with pytest.raises(HTTPException) as e: a.user(Req())
+    assert e.value.status_code == 401
+    allow(s, [{"email": "z@x.test", "role": "admin", "external": True}])
+    with pytest.raises(HTTPException): a.user(Req(cookies=ck("z@x.test")))   # cached
     now[0] = 61
-    assert a.user(Req({"x-id-token": "stranger"}))["role"] == "admin"
+    assert a.user(Req(cookies=ck("z@x.test")))["role"] == "admin"
 
 
 def test_dev_trust_only_when_enabled():
     s = MemoryStore(); allow(s, [{"email": "a@x.test", "role": "scanner"}])
-    off = Auth(Allowlist(s), lambda t: (_ for _ in ()).throw(ValueError()), dev_trust=False)
+    off, _ = _auth(s)
     with pytest.raises(HTTPException) as e: off.user(Req({"x-dev-email": "a@x.test"}))
     assert e.value.status_code == 401
-    assert Auth(Allowlist(s), None, dev_trust=True).user(Req({"x-dev-email": "a@x.test"}))["email"] == "a@x.test"
+    on, _ = _auth(s, dev=True)
+    assert on.user(Req({"x-dev-email": "a@x.test"}))["email"] == "a@x.test"
 
 
 def test_type_and_size_rejection():
@@ -120,14 +127,9 @@ def test_r1_magic_bytes_checked():                                    # defect 8
     assert B.magic_ok("tif", b"II*\x00zz") and B.magic_ok("png", b"\x89PNG\r\n\x1a\n") and B.magic_ok("jpg", b"\xff\xd8\xff\xe0") and not B.magic_ok("pdf", b"GIF89a")
 
 
-def test_r1_session_is_create_only_and_bearer_ignored():              # defects 6, 3
+def test_r1_session_is_create_only():              # defects 6, 3
     s = MemoryStore(); s.put_bytes("k", b"x")
     with pytest.raises(Exception): s.resumable_session("k", "application/pdf", 1, "o")
-    s2 = MemoryStore(); allow(s2, [{"email": "a@x.test", "role": "scanner"}])
-    a = Auth(Allowlist(s2), lambda t: "a@x.test")
-    with pytest.raises(HTTPException) as e: a.user(Req({"authorization": "Bearer iam-token"}))   # IAM's header is not our token
-    assert e.value.status_code == 401
-    assert a.user(Req({"authorization": "Bearer iam-token", "x-id-token": "t"}))["email"] == "a@x.test"
 
 
 def test_r1_listing_uses_index_not_full_scan_and_sorts_newest_first():  # defect 10

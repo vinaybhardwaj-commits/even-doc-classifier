@@ -1,25 +1,32 @@
 """mrd-upload: FastAPI service. Logs carry batch ids, sha256 ids and counts only."""
-import os, logging
+import os, hmac, logging
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import JSONResponse, FileResponse, Response
+from fastapi.responses import JSONResponse, FileResponse, Response, HTMLResponse
 from common.store import GcsStore, MemoryStore
 from . import batches as B
-from .auth import Auth, Allowlist, google_verifier
+from . import auth as A
+from .auth import Auth, Allowlist, GoogleOAuth
 from .jobtrigger import trigger_intake
 
 log = logging.getLogger("mrd.upload")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_id=None, service_origins=None):
+def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_origins=None):
     store = store or GcsStore(os.environ.get("INBOX_BUCKET", "clinical-infra-mrd-inbox"))
-    client_id = client_id if client_id is not None else os.environ.get("GOOGLE_CLIENT_ID", "")
-    verifier = verifier or google_verifier(client_id)
+    oauth = oauth or GoogleOAuth.from_env()
     dev = dev_trust if dev_trust is not None else os.environ.get("DEV_TRUST_IAP_EMAIL") == "1"
-    auth = Auth(Allowlist(store), verifier, dev)
+    auth = Auth(Allowlist(store), oauth, dev)
     trigger = trigger or trigger_intake
     app = FastAPI(title="mrd-upload", docs_url=None, redoc_url=None)
     app.state.store, app.state.auth = store, auth
+
+    @app.middleware("http")
+    async def csrf(request, call_next):
+        # SameSite=Lax already stops cross-site POSTs; the custom header is the second lock (a cross-origin form cannot set it).
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-requested-with") != "mrd":
+            return JSONResponse({"error": "Missing X-Requested-With header."}, status_code=403)
+        return await call_next(request)
 
     @app.exception_handler(B.Reject)
     async def _rej(_, e):
@@ -57,9 +64,55 @@ def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_i
     def index():
         return FileResponse(os.path.join(HERE, "static", "index.html"))
 
-    @app.get("/config.js")
-    def config_js():
-        return Response(f"window.GOOGLE_CLIENT_ID={client_id!r};", media_type="application/javascript")
+    NOCACHE = {"Cache-Control": "no-store"}
+
+    @app.get("/auth/status")
+    def auth_status():
+        return {"configured": oauth.configured()}
+
+    def fail(reason):
+        log.warning("sign-in refused reason=%s", reason)
+        r = HTMLResponse(A.landing("/?auth_error=" + reason), headers=NOCACHE)
+        r.delete_cookie(A.STATE_COOKIE, path=A.STATE_PATH, secure=True, httponly=True, samesite="lax")
+        return r
+
+    @app.get("/auth/google/start")
+    def google_start(request: Request, who: str = "vendor"):
+        if not oauth.configured():
+            return fail("config")
+        state = A.new_state()
+        r = Response(status_code=302, headers={"Location": oauth.auth_url(state, staff=(who == "staff")), **NOCACHE})
+        r.set_cookie(A.STATE_COOKIE, state, max_age=A.STATE_TTL, path=A.STATE_PATH, httponly=True, secure=True, samesite="lax")
+        return r
+
+    @app.get("/auth/google/callback")
+    def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+        expected = request.cookies.get(A.STATE_COOKIE, "")
+        if not oauth.configured():
+            return fail("config")
+        if not (state and expected and hmac.compare_digest(state.encode(), expected.encode())):
+            return fail("state")                                  # state is compared exactly; the cookie is cleared by fail()/below
+        if error or not code:
+            return fail("denied")
+        try:
+            g = oauth.identity(code)
+        except Exception as e:
+            log.warning("id token rejected: %s", type(e).__name__)
+            return fail("verify")
+        why = A.decide(g["email"], g["email_verified"], g["hd"], auth.allowlist.lookup(g["email"]))
+        if why:
+            return fail(why)
+        r = HTMLResponse(A.landing("/"), headers=NOCACHE)
+        r.delete_cookie(A.STATE_COOKIE, path=A.STATE_PATH, secure=True, httponly=True, samesite="lax")
+        r.set_cookie(A.SESSION_COOKIE, oauth.sign_session(g["email"], g["hd"]), max_age=A.SESSION_TTL, path="/", httponly=True, secure=True, samesite="lax")
+        log.info("sign-in ok")
+        return r
+
+    @app.post("/auth/logout")
+    def logout():
+        r = JSONResponse({"ok": True}, headers=NOCACHE)
+        r.delete_cookie(A.SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+        return r
 
     @app.get("/api/me")
     def api_me(request: Request):

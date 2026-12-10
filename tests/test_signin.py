@@ -1,0 +1,258 @@
+"""Server-side Google sign-in: ETA section 6.4 cases translated, plus vendor/external, CSRF and session rules. No network: FakeGoogle is the JWKS and token endpoint."""
+import time
+from urllib.parse import urlparse, parse_qs
+import pytest
+from fastapi.testclient import TestClient
+from common.store import MemoryStore
+from upload.app import create_app
+from upload.fake_google import FakeGoogle
+from upload import auth as A
+from tests.conftest import allow, hdr
+
+STAFF, VENDOR = "staff@even.in", "vendor@gmail.test"
+USERS = [{"email": STAFF, "role": "scanner", "site": "EHRC"},
+         {"email": VENDOR, "role": "scanner", "site": "EHRC", "external": True},
+         {"email": "plain@gmail.test", "role": "scanner", "site": "EHRC"},                    # on the list but NOT external
+         {"email": "off@gmail.test", "role": "scanner", "site": "EHRC", "external": True, "active": False}]
+
+
+@pytest.fixture
+def env():
+    store, fg = MemoryStore(), FakeGoogle()
+    allow(store, USERS)
+    now = [time.time()]
+    oauth = fg.oauth(clock=lambda: now[0])
+    app = create_app(store=store, oauth=oauth, trigger=lambda b: True, dev_trust=False, service_origins=["https://svc.example.test"])
+    app.state.auth.allowlist.clock = lambda: now[0]
+    c = TestClient(app, base_url="https://svc.example.test", headers={"X-Requested-With": "mrd"}, follow_redirects=False)
+    return c, fg, store, now, app
+
+
+def with_cookie(c, value):
+    c.cookies.clear(); c.cookies.set(A.SESSION_COOKIE, value)
+    return c.get("/api/me")
+
+
+def start(c, who="vendor"):
+    r = c.get(f"/auth/google/start?who={who}")
+    assert r.status_code == 302
+    q = parse_qs(urlparse(r.headers["location"]).query)
+    return r, q, q["state"][0]
+
+
+def sign_in(c, fg, email, hd=None, **tok):
+    _, _, state = start(c)
+    code = fg.code_for(email=email, hd=hd, **tok)
+    return c.get(f"/auth/google/callback?code={code}&state={state}")
+
+
+def signed_in(r):
+    return A.SESSION_COOKIE + "=" in r.headers.get("set-cookie", "") and "Max-Age=0" not in r.headers.get("set-cookie", "").split(A.SESSION_COOKIE)[-1][:200]
+
+
+def refused(r, reason):
+    assert r.status_code == 200 and f"auth_error={reason}" in r.text
+    assert not any(h.startswith(A.SESSION_COOKIE + "=") and "Max-Age=0" not in h for h in r.headers.get_list("set-cookie"))
+
+
+# ---- start ---------------------------------------------------------------------------------------------------------------------------
+def test_start_sets_state_cookie_and_google_url(env):
+    c, *_ = env
+    r, q, state = start(c, "staff")
+    assert len(state) == 32 and int(state, 16) >= 0                                         # 16 random bytes, hex
+    ck = r.headers["set-cookie"]
+    assert f"{A.STATE_COOKIE}={state}" in ck and "HttpOnly" in ck and "Secure" in ck and "SameSite=lax" in ck and "Path=/auth/google" in ck and "Max-Age=600" in ck
+    assert q["hd"] == ["even.in"] and q["scope"] == ["openid email profile"] and q["prompt"] == ["select_account"] and q["access_type"] == ["online"]
+    assert q["redirect_uri"] == [A.DEFAULT_REDIRECT_URI] and q["client_id"] == [FakeGoogle().client_id] and q["response_type"] == ["code"]
+
+
+def test_vendor_start_omits_hd_and_states_differ(env):
+    c, *_ = env
+    _, q1, s1 = start(c, "vendor"); _, q2, s2 = start(c, "vendor")
+    assert "hd" not in q1 and s1 != s2
+
+
+def test_redirect_uri_env_override_and_never_from_host(env, monkeypatch):
+    c, fg, *_ = env
+    r = c.get("/auth/google/start?who=staff", headers={"Host": "evil.example"})
+    assert parse_qs(urlparse(r.headers["location"]).query)["redirect_uri"] == [A.DEFAULT_REDIRECT_URI]
+    monkeypatch.setenv("GOOGLE_OAUTH_REDIRECT_URI", "https://other.example/auth/google/callback")
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "cid"); monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_SECRET", "s"); monkeypatch.setenv("MRD_JWT_SECRET", "j")
+    assert A.GoogleOAuth.from_env().redirect_uri == "https://other.example/auth/google/callback"
+
+
+# ---- callback: allowed ---------------------------------------------------------------------------------------------------------------
+def test_staff_with_hd_signs_in_and_cookie_attributes(env):
+    c, fg, *_ = env
+    r = sign_in(c, fg, STAFF, hd="even.in")
+    ck = [h for h in r.headers.get_list("set-cookie") if h.startswith(A.SESSION_COOKIE)][0]
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"] and 'location.replace("/")' in r.text
+    assert "HttpOnly" in ck and "Secure" in ck and "SameSite=lax" in ck and "Path=/" in ck and f"Max-Age={12*3600}" in ck
+    assert any(h.startswith(A.STATE_COOKIE + "=") and "Max-Age=0" in h for h in r.headers.get_list("set-cookie"))      # state cleared
+    assert c.get("/api/me").json()["email"] == STAFF
+
+
+def test_external_vendor_on_allowlist_allowed(env):
+    c, fg, *_ = env
+    assert signed_in(sign_in(c, fg, VENDOR))
+    assert c.get("/api/me").json() == {"email": VENDOR, "role": "scanner", "site": "EHRC"}
+
+
+# ---- callback: refused (ETA 6.4) -----------------------------------------------------------------------------------------------------
+def test_vendor_without_external_flag_refused(env):
+    refused(sign_in(env[0], env[1], "plain@gmail.test"), "not_external")
+
+
+def test_even_email_without_hd_refused(env):
+    refused(sign_in(env[0], env[1], STAFF, hd=None), "not_workspace")
+
+
+def test_hd_even_with_another_domain_refused(env):
+    c, fg, store, *_ = env
+    allow(store, USERS + [{"email": "x@other.test", "role": "scanner", "site": "EHRC"}])
+    refused(sign_in(c, fg, "x@other.test", hd="even.in"), "not_external")        # hd alone never grants access
+
+
+def test_unverified_email_refused(env):
+    refused(sign_in(env[0], env[1], VENDOR, verified=False), "unverified_email")
+
+
+def test_not_listed_and_inactive_refused(env):
+    refused(sign_in(env[0], env[1], "stranger@gmail.test"), "not_listed")
+    refused(sign_in(env[0], env[1], "off@gmail.test"), "inactive")
+
+
+def test_wrong_audience_expired_issuer_alg_refused(env):
+    c, fg, *_ = env
+    refused(sign_in(c, fg, VENDOR, aud="eta-prod-client.apps.example"), "verify")          # e.g. ETA's own token
+    refused(sign_in(c, fg, VENDOR, exp_in=-10), "verify")
+    refused(sign_in(c, fg, VENDOR, iss="https://evil.example"), "verify")
+    refused(sign_in(c, fg, VENDOR, alg="HS256"), "verify")
+    other = FakeGoogle(); refused(sign_in(c, fg, VENDOR, key=other.key), "verify")          # signed by a key Google does not publish
+
+
+def test_unknown_code_refused(env):
+    c, *_ = env
+    _, _, state = start(c)
+    refused(c.get(f"/auth/google/callback?code=nope&state={state}"), "verify")
+
+
+def test_state_mismatch_missing_cookie_missing_state(env):
+    c, fg, *_ = env
+    _, _, state = start(c)
+    code = fg.code_for(email=VENDOR)
+    refused(c.get(f"/auth/google/callback?code={code}&state={'0' * 32}"), "state")
+    c.cookies.clear()
+    refused(c.get(f"/auth/google/callback?code={code}&state={state}"), "state")             # no state cookie
+    start(c)
+    refused(c.get(f"/auth/google/callback?code={code}"), "state")                          # no state param
+    assert c.get("/api/me").status_code == 401
+
+
+def test_state_is_single_use_and_cleared_first(env):
+    c, fg, *_ = env
+    _, _, state = start(c)
+    r = c.get(f"/auth/google/callback?code=bad&state={state}")                              # fails verification...
+    assert any(h.startswith(A.STATE_COOKIE + "=") and "Max-Age=0" in h for h in r.headers.get_list("set-cookie"))   # ...but the state is cleared
+    c.cookies.clear()
+
+
+def test_google_error_param_refused(env):
+    c, *_ = env
+    _, _, state = start(c)
+    refused(c.get(f"/auth/google/callback?error=access_denied&state={state}"), "denied")
+
+
+# ---- fail closed -----------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("missing", ["client_id", "client_secret", "jwt_secret"])
+def test_missing_config_fails_closed(missing):
+    fg = FakeGoogle()
+    kw = dict(client_id=fg.client_id, client_secret="s", jwt_secret="j"); kw[missing] = ""
+    o = A.GoogleOAuth(kw["client_id"], kw["client_secret"], kw["jwt_secret"], exchange=fg.exchange, fetch_jwks=fg.jwks)
+    store = MemoryStore(); allow(store, USERS)
+    c = TestClient(create_app(store=store, oauth=o, dev_trust=False, service_origins=["https://s"]), base_url="https://svc.example.test", headers={"X-Requested-With": "mrd"}, follow_redirects=False)
+    assert c.get("/auth/status").json() == {"configured": False}
+    refused(c.get("/auth/google/start?who=staff"), "config")
+    assert not any(h.startswith(A.STATE_COOKIE + "=") and "Max-Age=0" not in h for h in c.get("/auth/google/start").headers.get_list("set-cookie"))   # no state minted
+    refused(c.get("/auth/google/callback?code=x&state=y"), "config")
+    # even a perfectly valid token for a listed user mints nothing; a session signed with an empty secret verifies as nothing
+    assert with_cookie(c, A.sign_hs256({"email": VENDOR, "aud": "mrd-upload", "exp": time.time() + 99}, "")).status_code == 401
+
+
+def test_no_dev_fallback_unless_flag(env):
+    c, *_ = env
+    assert c.get("/api/me", headers={"X-Dev-Email": VENDOR}).status_code == 401
+
+
+# ---- session -----------------------------------------------------------------------------------------------------------------------------
+def test_session_wrong_audience_expiry_signature(env):
+    c, fg, store, now, app = env
+    o, secret = app.state.auth.oauth, "test-jwt-secret"
+    good = {"email": VENDOR, "aud": "mrd-upload", "exp": now[0] + 100}
+    assert with_cookie(c, A.sign_hs256(good, secret)).status_code == 200
+    for bad in ({**good, "aud": "counsel"}, {**good, "exp": now[0] - 1}):
+        c.cookies.clear(); assert with_cookie(c, A.sign_hs256(bad, secret)).status_code == 401
+    c.cookies.clear(); assert with_cookie(c, A.sign_hs256(good, "other-secret")).status_code == 401
+    c.cookies.clear(); assert c.get("/api/me", headers={"Authorization": "Bearer " + A.sign_hs256(good, secret)}).status_code == 401   # only the cookie counts
+
+
+def test_session_expires_after_12h(env):
+    c, fg, store, now, _ = env
+    sign_in(c, fg, VENDOR)
+    assert c.get("/api/me").status_code == 200
+    now[0] += 12 * 3600 + 1
+    assert c.get("/api/me").status_code == 401
+
+
+def test_deactivating_or_removing_entry_ends_session_next_request(env):
+    c, fg, store, now, _ = env
+    sign_in(c, fg, VENDOR)
+    assert c.get("/api/me").status_code == 200
+    allow(store, [dict(u, active=False) if u["email"] == VENDOR else u for u in USERS]); now[0] += 61         # allowlist reload is 60 s
+    r = c.get("/api/me"); assert r.status_code == 401 and "Max-Age=0" in r.headers["set-cookie"]
+    c.cookies.clear(); allow(store, USERS); now[0] += 61
+    sign_in(c, fg, VENDOR); assert c.get("/api/me").status_code == 200
+    allow(store, [u for u in USERS if u["email"] != VENDOR]); now[0] += 61
+    assert c.get("/api/me").status_code == 401
+
+
+def test_dropping_external_flag_ends_session(env):
+    c, fg, store, now, _ = env
+    sign_in(c, fg, VENDOR)
+    allow(store, [dict(u, external=False) if u["email"] == VENDOR else u for u in USERS]); now[0] += 61
+    assert c.get("/api/me").status_code == 401
+
+
+def test_staff_session_without_hd_in_cookie_refused(env):
+    c, _, store, now, app = env
+    ck = A.sign_hs256({"email": STAFF, "aud": "mrd-upload", "exp": now[0] + 100}, "test-jwt-secret")           # no hd claim
+    assert with_cookie(c, ck).status_code == 401
+
+
+def test_logout_clears_cookie(env):
+    c, fg, *_ = env
+    sign_in(c, fg, VENDOR)
+    r = c.post("/auth/logout")
+    assert r.status_code == 200 and "Max-Age=0" in r.headers["set-cookie"]
+    assert c.get("/api/me").status_code == 401
+
+
+# ---- CSRF ------------------------------------------------------------------------------------------------------------------------------------
+def test_post_without_requested_with_is_403(env):
+    c, fg, *_ = env
+    sign_in(c, fg, VENDOR)
+    bare = TestClient(c.app, base_url="https://svc.example.test"); bare.cookies.update(c.cookies)          # same session cookie, no X-Requested-With
+    assert bare.post("/api/batches", json={}).status_code == 403
+    assert bare.post("/auth/logout").status_code == 403
+    assert bare.put("/__x", content=b"").status_code == 403
+    assert bare.get("/api/me").status_code == 200                                              # GET is unaffected
+    assert c.post("/api/batches", json={}).status_code == 200
+    assert bare.post("/api/batches", json={}, headers={"X-Requested-With": "XMLHttpRequest"}).status_code == 403
+
+
+def test_old_gis_path_is_gone(env):
+    c, fg, *_ = env
+    assert c.get("/config.js").status_code == 404
+    assert c.get("/api/me", headers={"X-Id-Token": fg.token(VENDOR)}).status_code == 401
+    page = c.get("/").text
+    assert "gsi/client" not in page and "X-Id-Token" not in page and "config.js" not in page

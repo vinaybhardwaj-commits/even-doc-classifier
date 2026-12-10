@@ -3,12 +3,15 @@
 # Temporary (no Owner): invoker IAM required (--no-allow-unauthenticated); runs as the default compute service account.
 set -euo pipefail
 PROJECT=clinical-infra; REGION=asia-south1; REPO=mrd
-GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID (OAuth web client id)}"
+GOOGLE_OAUTH_CLIENT_ID="${GOOGLE_OAUTH_CLIENT_ID:?set GOOGLE_OAUTH_CLIENT_ID (OAuth web client id)}"
 TAG="${TAG:-$(git rev-parse --short HEAD)}"
 REG="$REGION-docker.pkg.dev/$PROJECT/$REPO"
 cd "$(dirname "$0")/.."
 # "^@^" makes gcloud split on "@" so SERVICE_ORIGINS may itself contain commas.
-SERVICE_ENV="^@^GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID@SERVICE_ORIGINS=${SERVICE_ORIGINS:-}@INBOX_BUCKET=clinical-infra-mrd-inbox@GCP_PROJECT=$PROJECT@REGION=$REGION@INTAKE_JOB=mrd-intake"
+SERVICE_ENV="^@^GOOGLE_OAUTH_CLIENT_ID=$GOOGLE_OAUTH_CLIENT_ID@SERVICE_ORIGINS=${SERVICE_ORIGINS:-}@INBOX_BUCKET=clinical-infra-mrd-inbox@GCP_PROJECT=$PROJECT@REGION=$REGION@INTAKE_JOB=mrd-intake"
+# Secrets come from Secret Manager (never from this script or the shell): V creates them first, see docs/UPLOAD-TOOL-RUNBOOK.md.
+SERVICE_SECRETS="GOOGLE_OAUTH_CLIENT_SECRET=mrd-google-oauth-client-secret:latest,MRD_JWT_SECRET=mrd-jwt-secret:latest"
+if [ "${PRINT_SECRETS_ONLY:-}" = 1 ]; then echo "$SERVICE_SECRETS"; exit 0; fi   # used by tests/test_deploy.py
 if [ "${PRINT_ENV_ONLY:-}" = 1 ]; then echo "$SERVICE_ENV"; exit 0; fi   # used by tests/test_deploy.py
 gcloud artifacts repositories describe "$REPO" --location "$REGION" --project "$PROJECT" >/dev/null 2>&1 || \
   gcloud artifacts repositories create "$REPO" --repository-format docker --location "$REGION" --project "$PROJECT"
@@ -21,7 +24,7 @@ build upload mrd-upload
 build intake mrd-intake
 gcloud run deploy mrd-upload --image "$REG/mrd-upload:$TAG" --project "$PROJECT" --region "$REGION" \
   --min-instances 0 --max-instances 3 --memory 1Gi --no-allow-unauthenticated \
-  --set-env-vars "$SERVICE_ENV"
+  --set-env-vars "$SERVICE_ENV" --set-secrets "$SERVICE_SECRETS"
 gcloud run jobs deploy mrd-intake --image "$REG/mrd-intake:$TAG" --project "$PROJECT" --region "$REGION" \
   --memory 4Gi --cpu 2 --task-timeout 3600s --max-retries 0 --set-env-vars "INBOX_BUCKET=clinical-infra-mrd-inbox"
 URL=$(gcloud run services describe mrd-upload --project "$PROJECT" --region "$REGION" --format 'value(status.url)')
