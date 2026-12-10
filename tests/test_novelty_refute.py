@@ -168,3 +168,29 @@ def test_main_writes_only_out_dir(tmp_path, monkeypatch):
 def test_default_out_dir_outside_repo():
     src = open(propose.__file__).read()
     assert '~/mrd_dev/novdev' in src and not os.path.realpath(os.path.expanduser("~/mrd_dev")).startswith(os.path.realpath(ROOT))
+
+
+# ---------------------------------------------------------------- re-review of fe6dfe2 (token-level title match)
+@pytest.mark.parametrize("t", ["CONS", "ADVI"])
+@pytest.mark.xfail(strict=True, reason="4-char prefix rule: a lone stub matches CONSENT / ADVICE keys at score 1.0")
+def test_four_letter_stub_does_not_match(t):
+    assert flag.title_match(t, TITLES)[1] is None
+
+
+@pytest.mark.parametrize("t", ["CONSENT FOR HAEMODIALYSIS", "HIV CONSENT FORM", "DIALYSIS CONSENT FORM", "NURSING CHECKLIST",
+                               "PAIN CHART", "ICU CHART", "GLUCOSE CHART", "DIET CHART", "EVEN HOSPITAL", "PAGE 2 OF 3", "FORM NO 12"])
+def test_token_match_no_new_overmatch(t):
+    assert flag.title_match(t, TITLES)[1] is None
+
+
+def test_max_tokens_returns_error_with_usage_and_no_retry():
+    m = TruncMock()
+    p, u = propose.propose(m, [(b"x", "png")], {}, sleep=lambda s: None)
+    assert p["decision"] == "error" and "max_tokens" in p["reason"] and len(m.calls) == 1 and u["outputTokens"] == 2500
+
+
+@pytest.mark.parametrize("t,code", [("FOLLOWUP ADVICE", None), ("NORMALDISCHARGE", None), ("PAN CRD", None)])
+@pytest.mark.xfail(strict=True, reason="regression vs 6b00b41: merged tokens / typo in a <=3-char token lose short-title matches")
+def test_short_title_single_typo_still_matches(t, code):
+    want = {"FOLLOWUP ADVICE": "FOLLOW UP ADVICE", "NORMALDISCHARGE": "NORMAL DISCHARGE", "PAN CRD": "PAN CARD"}[t]
+    assert flag.title_match(t, TITLES)[1] == TITLES[want]
