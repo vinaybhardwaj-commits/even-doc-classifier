@@ -260,3 +260,114 @@ def test_shortcut_folder_cycle_terminates():
     svc = Svc({"ROOT": [F("s", "S", FOLDER)], "s": [F("sc", "loop", SC, shortcutDetails={"targetId": "ROOT"})]},
               meta={"ROOT": F("ROOT", "root", FOLDER)})
     assert list(ds.walk(svc, "ROOT")) == []
+
+
+# ================= round 2: parallel walk + copy-while-listing (16e1b37) =================
+import random, time as _time
+
+
+class SlowSvc(Svc):
+    """Random latency on every list/get so walker and copy threads interleave."""
+    def list(self, q, **kw):
+        _time.sleep(random.random() * 0.003); return Svc.list(self, q, **kw)
+    def get(self, fileId, **kw):
+        _time.sleep(random.random() * 0.003); return Svc.get(self, fileId, **kw)
+
+
+def _big_tree():
+    tree, meta, ids = {"ROOT": []}, {}, set()
+    for i in range(40):
+        fid = "d%d" % i
+        tree["ROOT" if i < 8 else "d%d" % (i % 8)].append(F(fid, "D%d" % i, FOLDER))
+        tree.setdefault(fid, [])
+        for j in range(12):
+            x = "f%d_%d" % (i, j); ids.add(x); tree[fid].append(F(x, x + ".pdf"))
+    tree["d39"].append(dict(F("f0_0", "f0_0.pdf")))                              # multi-parent file
+    tree["d38"].append(F("scf", "lnk", SC, shortcutDetails={"targetId": "d5"}))  # shortcut to folder in tree
+    tree["d37"].append(F("scx", "lnk.pdf", SC, shortcutDetails={"targetId": "f1_1"}))  # shortcut to file in tree
+    tree["d36"].append(F("loop", "up", SC, shortcutDetails={"targetId": "ROOT"}))      # cycle
+    meta.update({"d5": F("d5", "D5", FOLDER), "f1_1": F("f1_1", "f1_1.pdf"), "ROOT": F("ROOT", "r", FOLDER)})
+    return tree, meta, ids
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_parallel_walk_every_file_exactly_once(tmp_path, seed):
+    random.seed(seed); DOWNLOADS.clear()
+    tree, meta, ids = _big_tree()
+    res = sweep(SlowSvc(tree, meta), Bucket(), tmp_path / str(seed), name="rcr")
+    assert sorted(DOWNLOADS) == sorted(ids) and len(res) == len(ids)
+    assert {r["status"] for r in res} == {"uploaded"}
+    assert sweep(SlowSvc(tree, meta), Bucket(), tmp_path / str(seed), name="rcr") == []   # incremental: nothing re-done
+
+
+def test_page2_list_failure_loses_nothing_permanently(tmp_path, monkeypatch):
+    no_sleep(monkeypatch); DOWNLOADS.clear()
+    svc = Svc({}); svc.pages["ROOT"] = [[F("a", "a.pdf")], [F("b", "b.pdf")]]
+    orig = svc.list
+    def flaky(q, pageToken=None, **kw):
+        if pageToken == "1" and flaky.fail: return Exec(HttpErr(404, "notFound"))
+        return orig(q, pageToken=pageToken, **kw)
+    flaky.fail = True; svc.list = flaky
+    sweep(svc, Bucket(), tmp_path, name="rcr")
+    flaky.fail = False
+    sweep(svc, Bucket(), tmp_path, name="rcr")
+    assert sorted(DOWNLOADS) == ["a", "b"]
+
+
+def test_refresh_error_in_copy_worker_exits_2(mainenv):
+    class RefreshError(Exception): pass
+    def boom(svc, i, d): raise RefreshError("invalid_grant")
+    svc = Svc({"IN": [F("a", "a.pdf")], "RCR": [F("r", "r.pdf")]})
+    import functools as _ft
+    ds_sweep = ds.sweep_root.func if isinstance(ds.sweep_root, _ft.partial) else ds.sweep_root
+    mp = pytest.MonkeyPatch(); mp.setattr(ds, "sweep_root", _ft.partial(ds_sweep, download=boom, log=lambda *a: None))
+    try:
+        assert ds.main([], service_factory=lambda: svc, bucket=Bucket()) == 2
+    finally:
+        mp.undo()
+
+
+def test_foreign_receipts_rows_kept_in_outbox(tmp_path, monkeypatch):
+    no_sleep(monkeypatch)
+    svc = Svc({"ROOT": [F("a", "a.pdf"), F("rc", "_RECEIPTS.csv", "text/csv")]}, update_error=HttpErr(403, "insufficientFilePermissions"))
+    for _ in range(2):
+        with pytest.raises(HttpErr): sweep(svc, Bucket(), tmp_path)
+    rows = ds.Outbox(str(tmp_path / "inbox.receipts.jsonl")).pending()
+    assert len(rows) == 1 and rows[0][1] == "a.pdf"
+    assert oct(os.stat(tmp_path / "inbox.receipts.jsonl").st_mode & 0o777) == "0o600"
+
+
+@pytest.mark.xfail(strict=True, reason="MINOR: root folder unreachable (404/403/network) -> logged, but sweep_root returns "
+                   "normally and main exits 0; launchd/monitoring sees success")
+def test_root_listing_failure_nonzero_exit(mainenv):
+    svc = Svc({"RCR": []}, list_errors={"IN": HttpErr(404, "notFound")})
+    assert ds.main([], service_factory=lambda: svc, bucket=Bucket()) != 0
+
+
+@pytest.mark.xfail(strict=True, reason="MINOR: crash after _RECEIPTS.csv update but before outbox.clear() -> rows appended "
+                   "twice next run (duplicates, not loss)")
+def test_receipts_not_duplicated_after_crash_before_clear(tmp_path, monkeypatch):
+    svc = Svc({"ROOT": [F("a", "a.pdf"), F("rc", "_RECEIPTS.csv", "text/csv")]})
+    def die(self): raise KeyboardInterrupt
+    monkeypatch.setattr(ds.Outbox, "clear", die)
+    with pytest.raises(KeyboardInterrupt): sweep(svc, Bucket(), tmp_path)
+    monkeypatch.undo()
+    sweep(svc, Bucket(), tmp_path)
+    assert svc.updated == ["rc"]
+
+
+def test_real_google_error_classification():
+    errors = pytest.importorskip("googleapiclient.errors"); httplib2 = pytest.importorskip("httplib2")
+    from google.auth.exceptions import RefreshError
+    def he(status, reason, msg):
+        body = json.dumps({"error": {"code": status, "message": msg, "errors": [{"reason": reason, "message": msg}]}}).encode()
+        return errors.HttpError(httplib2.Response({"status": status}), body)
+    assert ds._retriable(he(403, "userRateLimitExceeded", "User Rate Limit Exceeded"))
+    assert ds._retriable(he(403, "rateLimitExceeded", "Rate Limit Exceeded"))
+    assert not ds._retriable(he(403, "insufficientFilePermissions", "The user does not have sufficient permissions"))
+    assert not ds._retriable(he(404, "notFound", "File not found"))
+    assert ds.is_precondition(he(412, "conditionNotMet", "Precondition Failed"))
+    assert ds.is_refresh_error(RefreshError("invalid_grant"))
+    gexc = pytest.importorskip("google.api_core.exceptions")
+    assert ds.is_precondition(gexc.PreconditionFailed("x"))
+    assert not ds.is_precondition(gexc.ServiceUnavailable("upload_id=ab412cd"))
