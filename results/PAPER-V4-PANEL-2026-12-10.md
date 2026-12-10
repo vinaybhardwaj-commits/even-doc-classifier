@@ -31,3 +31,13 @@ Level-1 shifts across all 43,601 pages: PATIENT_CHART +310, BLANK -215, CLINICAL
 Cost (tokens measured per page x list prices): about $270. Verified prices (Gemini flash/flash-lite, Kimi, Qwen3-VL, Gemma 3, Mistral Large 3): about $156. Unverified prices (Nova Pro, Sonnet 5.5, Opus 5.5): about $112.
 
 Open: INVESTIGATION_LOG took 251 pages in one run; spot-check it before relying on it. Blank flags for these pages come from the blank vote, still to be run.
+
+## Checks, 10 Dec afternoon
+
+**Held-out accuracy.** Opus 5.5 labelled 200 fresh untitled pages blind (none in the old answer key). v4 agrees on 92.0% of forms (93.5% at level-1 class). By path: cheap tier 90.9% (n=99, independent: Opus did not vote there), full panel 93.1% (n=29), Opus vote 93.1% (n=72, not independent). Estimated whole-corpus accuracy: about 96% (37,199 title-rule pages at 97%, 6,402 untitled at about 91-92%).
+
+**Investigation log spot-check.** Opus audited 60 of the 263 pages filed as INVESTIGATION_LOG: 60 correct (grids of tests sent and results, mostly few entries with unused rows struck).
+
+**Blank flags.** 7 non-Claude models voted on all 6,402 untitled pages; a page is flagged when 4 or more say blank or struck through. 801 pages flagged (12.5%). Of the 680 pages v3 called blank, 501 are flagged and 179 are not (partly filled); 300 pages v3 gave a form are now flagged blank. Title-rule pages are not yet checked.
+
+**Discharge completeness (ruling 9 Dec: every discharge summary must contain advice).** Gemini flash read all 1,216 discharge-summary pages in 993 scanned files: 833 pages carry advice. 237 files (23.9%) have no discharge-summary page with advice; 21 of these have no page that looks like a discharge summary body at all. Upper bound: advice printed on a page filed under another form is not counted. File ids: gs://clinical-infra-mrd-drive-mirror/work/v4/discharge_without_advice.jsonl.
