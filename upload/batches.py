@@ -10,9 +10,12 @@ BATCH_RE = re.compile(r"^B\d{8}-[A-Z2-7]{6}$")
 MIRROR_BUCKET = "clinical-infra-mrd-drive-mirror"
 
 
+BUSY_MSG = "The same file is being finished by another upload. Please try again in 10 minutes."
+
+
 class Reject(Exception):
-    def __init__(self, status, msg):
-        self.status, self.msg = status, msg
+    def __init__(self, status, msg, busy=False):
+        self.status, self.msg, self.busy = status, msg, busy
 
 
 def now():
@@ -224,7 +227,7 @@ def file_done(store, bid, sha, queue_item=True):
         raise Reject(409, "The uploaded file does not match what was selected. Please retry this file.")
     outcome = claim_and_promote(store, bid, sha, inc, f"inbox/objects/{sha}.{f['ext']}")
     if outcome == "busy":
-        raise Reject(409, "The same file is being finished by another upload. Please retry this file in a minute.")
+        raise Reject(409, BUSY_MSG, busy=True)
     won = outcome == "won"
     state = {}
 

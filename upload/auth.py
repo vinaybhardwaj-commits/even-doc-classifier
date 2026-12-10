@@ -4,7 +4,7 @@ Translated from the ETA/e-IRIS design. Lessons kept: hd=even.in only for staff; 
 random state in a Lax cookie that covers the callback, compared exactly and cleared first; the callback answers 200 HTML that sets the
 session cookie (a 302 would be fine for Lax, but this matches ETA and survives a Strict change); own cookie, own secret, own audience;
 secrets only from env (Secret Manager on Cloud Run). Fail closed everywhere. No PyJWT: HS256 via hmac, RS256 via cryptography."""
-import base64, hashlib, hmac, html, json, logging, os, secrets, time
+import base64, datetime as dt, hashlib, hmac, html, json, logging, os, re, secrets, time
 from fastapi import HTTPException, Request
 
 log = logging.getLogger("mrd.auth")
@@ -16,7 +16,9 @@ SESSION_COOKIE = "mrd_session"
 STATE_COOKIE = "mrd_oauth_state"
 STATE_PATH = "/auth/google"          # covers /auth/google/callback
 SESSION_AUDIENCE = "mrd-upload"
-SESSION_TTL = 12 * 3600
+SESSION_TTL = 8 * 3600
+SKEW = 60                            # seconds of clock skew tolerated on iat / Google's exp
+MIN_JWT_SECRET = 32                  # bytes
 STATE_TTL = 600
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
@@ -31,7 +33,13 @@ def _b64e(b):
 
 
 def _b64d(s):
-    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    """Strict base64url (no padding, no stray characters, canonical): a signature with junk appended must not decode to the same bytes."""
+    if not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9_-]*", s):
+        raise ValueError("base64url")
+    out = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    if _b64e(out) != s:
+        raise ValueError("base64url not canonical")
+    return out
 
 
 def _json_part(s):
@@ -39,6 +47,8 @@ def _json_part(s):
 
 
 def sign_hs256(claims, secret):
+    if len((secret or "").encode()) < MIN_JWT_SECRET:
+        raise ValueError("JWT secret missing or shorter than 32 bytes")
     head = _b64e(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     body = _b64e(json.dumps(claims, separators=(",", ":")).encode())
     sig = hmac.new(secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
@@ -47,7 +57,7 @@ def sign_hs256(claims, secret):
 
 def verify_hs256(token, secret, audience, now):
     """Claims dict, or None for anything wrong (bad signature, wrong alg/audience, expired, no secret)."""
-    if not secret or not token or token.count(".") != 2:
+    if len((secret or "").encode()) < MIN_JWT_SECRET or not token or token.count(".") != 2:
         return None
     try:
         head_s, body_s, sig_s = token.split(".")
@@ -58,6 +68,8 @@ def verify_hs256(token, secret, audience, now):
             return None
         c = _json_part(body_s)
         if c.get("aud") != audience or not isinstance(c.get("exp"), (int, float)) or c["exp"] <= now:
+            return None
+        if not isinstance(c.get("iat"), (int, float)) or c["iat"] > now + SKEW:
             return None
         return c
     except Exception:
@@ -88,8 +100,10 @@ def verify_google_id_token(token, jwks, client_id, now):
     aud = c.get("aud")
     if not (aud == client_id or (isinstance(aud, list) and client_id in aud)):
         raise ValueError("audience")
-    if not isinstance(c.get("exp"), (int, float)) or c["exp"] <= now:
+    if not isinstance(c.get("exp"), (int, float)) or c["exp"] + SKEW <= now:
         raise ValueError("expired")
+    if not isinstance(c.get("iat"), (int, float)) or c["iat"] > now + SKEW:
+        raise ValueError("iat")
     if not c.get("sub"):
         raise ValueError("sub")
     return c
@@ -101,6 +115,11 @@ def _default_fetch_jwks():
     r = requests.get(GOOGLE_CERTS, timeout=10)
     r.raise_for_status()
     return {k["kid"]: k for k in r.json()["keys"]}
+
+
+def _email(v):
+    v = str(v or "").strip()
+    return v.lower() if v.isascii() else v      # non-ASCII stays as-is so decide() can refuse it
 
 
 class GoogleOAuth:
@@ -116,7 +135,7 @@ class GoogleOAuth:
         return cls(e("GOOGLE_OAUTH_CLIENT_ID", ""), e("GOOGLE_OAUTH_CLIENT_SECRET", ""), e("MRD_JWT_SECRET", ""), e("GOOGLE_OAUTH_REDIRECT_URI", ""), **kw)
 
     def configured(self):
-        return bool(self.client_id and self.client_secret and self.jwt_secret)
+        return bool(self.client_id and self.client_secret and len(self.jwt_secret.encode()) >= MIN_JWT_SECRET)
 
     def auth_url(self, state, staff):
         from urllib.parse import urlencode
@@ -147,7 +166,7 @@ class GoogleOAuth:
             if str(e) != "kid":
                 raise
             c = verify_google_id_token(tok, self._jwks(force=True), self.client_id, self.clock())   # key rotation
-        return {"email": str(c.get("email") or "").strip().lower(), "email_verified": c.get("email_verified") is True,
+        return {"email": _email(c.get("email")), "email_verified": c.get("email_verified") is True,
                 "hd": c.get("hd") if isinstance(c.get("hd"), str) else None}
 
     def sign_session(self, email, hd):
@@ -178,15 +197,30 @@ class Allowlist:
         return self.users().get((email or "").strip().lower())
 
 
-def decide(email, email_verified, hd, entry):
-    """None if allowed, else a reason code. Used at sign-in (with the live Google claims) and on every request (with the session's hd)."""
-    email = (email or "").strip().lower()
+def _valid_after(v):
+    """Epoch seconds of an entry's sessions_valid_after (ISO 8601; naive = UTC). Anything unparseable raises: fail closed."""
+    d = dt.datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def decide(email, email_verified, hd, entry, iat=None):
+    """None if allowed, else a reason code. Used at sign-in (with the live Google claims) and on every request (with the session's hd and iat)."""
+    email = (email or "").strip()
     if not email or not email_verified:
         return "unverified_email"
+    if not email.isascii():                     # checked BEFORE lowercasing: U+212A (Kelvin sign) lowercases to "k"; never accept look-alikes
+        return "bad_email"
+    email = email.lower()
     if entry is None:
         return "not_listed"
-    if entry.get("active") is False:
+    if entry.get("active", True) is not True:   # "false", 0, null all mean off
         return "inactive"
+    if iat is not None and entry.get("sessions_valid_after") not in (None, ""):
+        try:
+            if iat < _valid_after(entry["sessions_valid_after"]):
+                return "revoked"
+        except Exception:
+            return "revoked"
     if email.endswith("@" + EVEN_DOMAIN):
         if hd != EVEN_DOMAIN:
             return "not_workspace"
@@ -200,6 +234,8 @@ REFUSALS = {
     "inactive": "This Google account is not on the approved list. Please ask the Even records team to add it.",
     "not_workspace": "This Google account is not on the approved list. Please ask the Even records team to add it.",
     "not_external": "This Google account is not on the approved list. Please ask the Even records team to add it.",
+    "bad_email": "This Google account is not on the approved list. Please ask the Even records team to add it.",
+    "revoked": "You were signed out. Please sign in again.",
     "unverified_email": "Google did not confirm this email address. Try another account.",
     "config": "Sign-in is not switched on yet.",
     "state": "That sign-in attempt expired. Please try again.",
@@ -228,7 +264,7 @@ class Auth:
         if self.dev_trust and request.headers.get("x-dev-email"):
             email, hd, verified = request.headers["x-dev-email"], None, True
             entry = self.allowlist.lookup(email)
-            if entry is None or entry.get("active") is False:
+            if entry is None or entry.get("active", True) is not True:
                 raise HTTPException(403, REFUSALS["not_listed"])      # dev path skips the domain rule only
         else:
             c = self.oauth.read_session(request.cookies.get(SESSION_COOKIE, ""))
@@ -237,7 +273,7 @@ class Auth:
             email, hd, verified = c["email"], c.get("hd"), True
             entry = self.allowlist.lookup(email)
             # Re-applied on every request: removing/deactivating an entry, or dropping its external flag, ends the session.
-            why = decide(email, verified, hd, entry)
+            why = decide(email, verified, hd, entry, iat=c.get("iat"))
             if why:
                 raise HTTPException(401, REFUSALS.get(why, REFUSALS["not_listed"]),
                                     headers={"Set-Cookie": f"{SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax"})

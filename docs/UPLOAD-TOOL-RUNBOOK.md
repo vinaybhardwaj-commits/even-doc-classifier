@@ -27,10 +27,10 @@ Edit and re-upload `config/allowlist.json` (service reloads it within 60 s):
     # a vendor's Google account (any non-even.in address) must carry "external": true, e.g. {"email":"person@gmail.com","role":"scanner","site":"EHRC","external":true}
     # to switch someone off without deleting the row: "active": false
     gcloud storage cp allowlist.json gs://clinical-infra-mrd-inbox/config/allowlist.json
-Versioning is on, so earlier lists are kept. Remove someone by deleting their entry or setting `"active": false` (the old object version stays). Every API request re-reads the list (cached 60 s), so removal ends their session within about a minute.
+Versioning is on, so earlier lists are kept. Remove someone by deleting their entry or setting `"active": false` (must be the JSON boolean `false`; anything but `true` counts as off). To force everyone on an entry to sign in again, set `"sessions_valid_after": "<ISO time>"` on it (sessions issued before that time are refused; sign-out alone does not invalidate a copied cookie). Every API request re-reads the list (cached 60 s), so removal ends their session within about a minute.
 
 ## Sign-in rules
-Server-side Google OIDC (code flow) with a signed `mrd_session` cookie (HS256, audience `mrd-upload`, 12 h, `MRD_JWT_SECRET`). Rules, applied at sign-in and again on every request: email verified; an `@even.in` address must also carry Google's `hd=even.in` claim (the "Even staff" button asks Google for it; a consumer account using an even.in address is refused); any other address must be on the allowlist with `"external": true`; everyone must be on the allowlist and not `active:false`. Posts from the page carry `X-Requested-With: mrd` (anything else gets 403). `DEV_TRUST_IAP_EMAIL=1` (local tests only) still trusts an `X-Dev-Email` header.
+Server-side Google OIDC (code flow) with a signed `mrd_session` cookie (HS256, audience `mrd-upload`, 8 h, `MRD_JWT_SECRET`). Rules, applied at sign-in and again on every request: email verified; an `@even.in` address must also carry Google's `hd=even.in` claim (the "Even staff" button asks Google for it; a consumer account using an even.in address is refused); any other address must be on the allowlist with `"external": true`; everyone must be on the allowlist and not `active:false`. Posts from the page carry `X-Requested-With: mrd` (anything else gets 403). `DEV_TRUST_IAP_EMAIL=1` (local tests only) still trusts an `X-Dev-Email` header.
 
 ## Rerun a batch
     gcloud run jobs execute mrd-intake --region asia-south1 --args=<BATCH_ID> --wait

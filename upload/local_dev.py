@@ -18,7 +18,7 @@ def _exchange(code):
     return fg.token(email, hd=hd[0] if hd else None)
 
 
-oauth = fg.oauth(jwt_secret="local-dev-jwt-secret", client_secret="local-dev-secret")
+oauth = fg.oauth(jwt_secret="local-dev-jwt-secret-not-for-production-0123456789", client_secret="local-dev-secret")
 oauth._exchange = _exchange
 oauth.redirect_uri = "http://127.0.0.1:8099/auth/google/callback"
 app = create_app(store=store, oauth=oauth, trigger=lambda b: False, dev_trust=True, service_origins=["http://127.0.0.1:8099"])

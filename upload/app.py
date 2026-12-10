@@ -30,7 +30,7 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
 
     @app.exception_handler(B.Reject)
     async def _rej(_, e):
-        return JSONResponse({"error": e.msg}, status_code=e.status)
+        return JSONResponse({"error": e.msg, **({"busy": True} if e.busy else {})}, status_code=e.status)
 
     def me(request):
         return auth.user(request)
@@ -135,7 +135,8 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
     @app.get("/api/batches/{bid}")
     def api_get(request: Request, bid: str):
         _, m = mine_batch(request, bid)
-        return {**B.summarise(m), "files": [{k: f.get(k) for k in ("sha256", "original_name", "bytes", "status")} for f in m["files"]]}
+        return {**B.summarise(m), "files": [{**{k: f.get(k) for k in ("sha256", "original_name", "bytes", "status")},
+                                                          **({"note": B.BUSY_MSG} if f["status"] == "uploading" and m["closed_at"] else {})} for f in m["files"]]}
 
     @app.post("/api/batches/{bid}/files")
     async def api_file(request: Request, bid: str):

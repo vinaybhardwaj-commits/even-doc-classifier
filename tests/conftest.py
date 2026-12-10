@@ -48,7 +48,7 @@ def client(store, triggered, fg):
 
 
 from upload.auth import GoogleOAuth
-_SIGNER = GoogleOAuth("test-client.apps.example", "test-secret", "test-jwt-secret")
+_SIGNER = GoogleOAuth("test-client.apps.example", "test-secret", "test-jwt-secret-0123456789-abcdefghijklmnop")
 
 
 def hdr(email, hd=None, **kw):

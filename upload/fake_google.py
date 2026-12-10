@@ -40,5 +40,5 @@ class FakeGoogle:
     def exchange(self, code):
         return self.codes.pop(code)          # a code works once; unknown code -> KeyError -> sign-in refused
 
-    def oauth(self, client_secret="test-secret", jwt_secret="test-jwt-secret", **kw):
+    def oauth(self, client_secret="test-secret", jwt_secret="test-jwt-secret-0123456789-abcdefghijklmnop", **kw):
         return A.GoogleOAuth(self.client_id, client_secret, jwt_secret, exchange=self.exchange, fetch_jwks=self.jwks, **kw)
