@@ -122,7 +122,9 @@ def test_external_with_external_flag_allowed(env):
 
 def test_audience_may_be_a_list_containing_client_id(env):
     c, fg, *_ = env
-    assert signed_in(sign_in(c, fg, VENDOR, aud=[fg.client_id, "other"]))
+    assert signed_in(sign_in(c, fg, VENDOR, aud=[fg.client_id, "other"], azp=fg.client_id))
+    refused(sign_in(c, fg, VENDOR, aud=[fg.client_id, "other"]), "verify")                    # no azp
+    refused(sign_in(c, fg, VENDOR, aud=[fg.client_id, "other"], azp="other"), "verify")
 
 
 # ---- refused: token verification -------------------------------------------------------------------------------------------------------
@@ -156,10 +158,13 @@ def test_unknown_kid_refreshes_jwks_once(env):
     assert signed_in(sign_in(c, fg, VENDOR))                                                # cached
     assert len(calls) == 1
     fg.kid = "k2"                                                                           # Google rotates: new kid, new key in the JWKS
+    refused(sign_in(c, fg, VENDOR), "verify")                                               # forced refreshes are throttled to one per 60 s
+    assert len(calls) == 1
+    now[0] += 61
     assert signed_in(sign_in(c, fg, VENDOR))
     assert len(calls) == 2                                                                  # unknown kid -> one forced refresh
     refused(sign_in(c, fg, VENDOR, kid="never-published"), "verify")
-    assert len(calls) == 3                                                                  # refreshed once, still unknown -> refused
+    assert len(calls) == 2                                                                  # throttled again
 
 
 def test_jwks_cache_expires_after_an_hour(env):
@@ -220,10 +225,23 @@ def test_nonce_is_single_use(env):
     _, n = config(c); tok = fg.token(VENDOR, nonce=n)
     ck = c.cookies.get(A.NONCE_COOKIE)
     assert signed_in(post(c, tok))
-    c.cookies.clear(); c.cookies.set(A.NONCE_COOKIE, ck, path="/auth/google")                # a replay that kept the old cookie still works only until it expires...
-    assert signed_in(post(c, tok))                                                          # (stateless server: single-use is per browser, bounded by the 10 min TTL)
+    c.cookies.clear(); c.cookies.set(A.NONCE_COOKIE, ck, path="/auth/google")                # a replay that kept the old cookie
+    refused(post(c, tok), "verify")                                                          # the server remembers the spent nonce
     r = sign_in(c, fg, "stranger@gmail.test")                                               # a refusal clears the cookie
     assert any(h.startswith(A.NONCE_COOKIE + "=") and "Max-Age=0" in h for h in r.headers.get_list("set-cookie"))
+
+
+def test_logout_revokes_session_server_side_across_instances(env):
+    c, fg, store, now, app = env
+    sign_in(c, fg, VENDOR); tok = c.cookies.get(A.SESSION_COOKIE)
+    assert c.get("/api/me").status_code == 200
+    c.post("/auth/logout")
+    assert with_cookie(c, tok).status_code == 401                                          # a copied cookie is dead
+    assert any(k.startswith(A.REVOKED_PREFIX) for k in store.list(A.REVOKED_PREFIX))
+    other = create_app(store=store, oauth=fg.oauth(clock=lambda: now[0]), dev_trust=False, service_origins=[ORIGIN])   # another instance, same bucket
+    oc = TestClient(other, base_url=ORIGIN, headers={"X-Requested-With": "mrd"}); oc.cookies.set(A.SESSION_COOKIE, tok)
+    assert oc.get("/api/me").status_code == 401
+    c.cookies.clear(); assert signed_in(sign_in(c, fg, VENDOR)) and c.get("/api/me").status_code == 200       # signing in again works
 
 
 # ---- refused: CSRF / origin -------------------------------------------------------------------------------------------------------------
@@ -340,7 +358,7 @@ def test_code_flow_is_gone_and_no_client_secret_anywhere(env, monkeypatch):
 # ---- page + headers ----------------------------------------------------------------------------------------------------------------------
 def test_page_uses_gis_and_posts_credential(env):
     c, *_ = env
-    page = c.get("/").text
+    page = c.get("/").text + c.get("/static/app.js").text
     assert "https://accounts.google.com/gsi/client" in page and "renderButton" in page and "/auth/google/idtoken" in page
     assert "ux_mode:'popup'" in page and "hd:'even.in'" in page and "nonce:cfg.nonce" in page and "JSON.stringify({credential:resp.credential})" in page
     assert "'X-Requested-With':'mrd'" in page and "/auth/google/start" not in page and "auth_error" not in page
@@ -459,6 +477,15 @@ def test_g1_busy_message_flag_note_and_page_retry(env):
     assert dev.post(f"/api/batches/{b}/close", headers={"X-Dev-Email": op}).json()["needs_attention"] == 1
     f = dev.get(f"/api/batches/{b}", headers={"X-Dev-Email": op}).json()["files"][0]
     assert f["status"] == "uploading" and "try again in 10 minutes" in f["note"]
-    page = dev.get("/").text
+    page = dev.get("/").text + dev.get("/static/app.js").text
     assert "e.busy" in page and "finish(f,row,sha)" in page and "Busy: try again in 10 minutes" in page
     assert "retry(()=>{row.busy=true;finish(f,row,sha);})" in page      # busy retry calls /done only, never re-uploads
+
+
+def test_no_inline_script_and_no_unsafe_inline_in_script_src(env):
+    import re
+    c, *_ = env
+    page = c.get("/").text
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", page) and not re.search(r"\son[a-z]+=", page)
+    assert c.get("/static/app.js").status_code == 200
+    assert "'unsafe-inline'" not in c.get("/").headers["content-security-policy"].split("script-src")[1].split(";")[0]

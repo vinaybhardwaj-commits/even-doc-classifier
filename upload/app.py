@@ -1,5 +1,7 @@
 """mrd-upload: FastAPI service. Logs carry batch ids, sha256 ids and counts only."""
 import os, logging
+from fastapi.concurrency import run_in_threadpool
+from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, Response, HTMLResponse
 from common.store import GcsStore, MemoryStore
@@ -11,7 +13,7 @@ from .jobtrigger import trigger_intake
 log = logging.getLogger("mrd.upload")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # GIS needs exactly its script, style, frame and connect paths under accounts.google.com/gsi/; the page PUTs files straight to GCS.
-CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client; "
+CSP = ("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; "
        "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; "
        "connect-src 'self' https://accounts.google.com/gsi/ https://storage.googleapis.com; img-src 'self' data:; "
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
@@ -72,6 +74,8 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
     def healthz():
         return {"ok": True}
 
+    app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+
     @app.get("/")
     def index():
         return FileResponse(os.path.join(HERE, "static", "index.html"))
@@ -110,11 +114,11 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
             cred = body.get("credential") if isinstance(body, dict) else None
             if not isinstance(cred, str) or not cred:
                 raise ValueError("credential")
-            g = oauth.identity(cred, request.cookies.get(A.NONCE_COOKIE, ""))
+            g = await run_in_threadpool(oauth.identity, cred, request.cookies.get(A.NONCE_COOKIE, ""))     # JWKS fetch blocks: keep it off the event loop
         except Exception as e:
             log.warning("id token rejected: %s", str(e) if isinstance(e, ValueError) else type(e).__name__)
             return refuse("verify")
-        why = A.decide(g["email"], g["email_verified"], g["hd"], auth.allowlist.lookup(g["email"]))
+        why = A.decide(g["email"], g["email_verified"], g["hd"], await run_in_threadpool(auth.allowlist.lookup, g["email"]))   # may read GCS
         if why:
             return refuse(why)
         r = JSONResponse({"ok": True}, headers=NOCACHE)
@@ -124,7 +128,10 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
         return r
 
     @app.post("/auth/logout")
-    def logout():
+    def logout(request: Request):
+        c = oauth.read_session(request.cookies.get(A.SESSION_COOKIE, ""))
+        if c and c.get("jti"):
+            auth.revocations.revoke(c["jti"], c.get("exp"))          # the copied cookie dies too, not just this browser's copy
         r = JSONResponse({"ok": True}, headers=NOCACHE)
         r.delete_cookie(A.SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
         return r

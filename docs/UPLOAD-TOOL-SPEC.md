@@ -31,7 +31,7 @@ Triggered by the service after `close` (Cloud Run Jobs execute API with the batc
 6. Update the batch manifest statuses and a batch summary `filed/summaries/<batch>.json` (counts only).
 
 ### C. `config/` and `deploy/`
-- `deploy/deploy.sh`: builds with Cloud Build, pushes to Artifact Registry repo `mrd`, deploys `mrd-upload` (asia-south1, min 0, max 3, memory 1Gi, `--no-allow-unauthenticated`) and the job `mrd-intake` (memory 4Gi, cpu 2, timeout 3600 s). Bucket creation `clinical-infra-mrd-inbox` (asia-south1, uniform access, public access prevention enforced, versioning on, CORS for the service origin on PUT) is a separate idempotent `deploy/bucket.sh`.
+- `deploy/deploy.sh`: builds with Cloud Build, pushes to Artifact Registry repo `mrd`, deploys `mrd-upload` (asia-south1, min 0, max 3, memory 1Gi, `--allow-unauthenticated`, runs as `mrd-upload@`) and the job `mrd-intake` (memory 4Gi, cpu 2, timeout 3600 s). Bucket creation `clinical-infra-mrd-inbox` (asia-south1, uniform access, public access prevention enforced, versioning on, CORS for the service origin on PUT) is a separate idempotent `deploy/bucket.sh`.
 - Go-live items that need Owner (do NOT attempt): make the service reachable by allowlisted vendor accounts (public invoker + app-level auth, or IAP), switch runtime SA to `mrd-upload@`/`mrd-filer@`, create Firestore and copy `filed/records` into `record_scans`, even-prod grants G1/G2.
 
 ## Tests (must pass before handing back)

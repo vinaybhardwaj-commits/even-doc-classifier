@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build with Cloud Build, push to Artifact Registry repo "mrd", deploy service mrd-upload and job mrd-intake.
-# Temporary (no Owner): invoker IAM required (--no-allow-unauthenticated). The service runs as mrd-upload@ (must exist, with Secret Accessor on mrd-jwt-secret and bucket access).
+# Temporary (no Owner): public invoker (--allow-unauthenticated); the app does its own sign-in. The service runs as mrd-upload@ (must exist, with Secret Accessor on mrd-jwt-secret and bucket access).
 set -euo pipefail
 PROJECT=clinical-infra; REGION=asia-south1; REPO=mrd
 GOOGLE_OAUTH_CLIENT_ID="${GOOGLE_OAUTH_CLIENT_ID:?set GOOGLE_OAUTH_CLIENT_ID (OAuth web client id)}"
@@ -23,7 +23,7 @@ build() {  # $1 = dockerfile dir, $2 = image name
 build upload mrd-upload
 build intake mrd-intake
 gcloud run deploy mrd-upload --image "$REG/mrd-upload:$TAG" --project "$PROJECT" --region "$REGION" \
-  --min-instances 0 --max-instances 3 --memory 1Gi --no-allow-unauthenticated \
+  --min-instances 0 --max-instances 3 --memory 1Gi --allow-unauthenticated \
   --service-account mrd-upload@clinical-infra.iam.gserviceaccount.com \
   --set-env-vars "$SERVICE_ENV" --set-secrets "$SERVICE_SECRETS"
 gcloud run jobs deploy mrd-intake --image "$REG/mrd-intake:$TAG" --project "$PROJECT" --region "$REGION" \

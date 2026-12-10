@@ -103,7 +103,6 @@ def test_aud_variants(e):
         no_session(e.post(e.raw(lambda c: {**c, "aud": aud})))
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING minor: aud list accepted without azp==client_id (auth.py:98)")
 def test_multi_aud_token_for_another_client_is_refused(e):
     no_session(e.post(e.raw(lambda c: {**c, "aud": ["other.apps.example", e.fg.client_id], "azp": "other.apps.example"})))
 
@@ -145,11 +144,13 @@ def test_jwks_garbage_fails_closed():
 def test_kid_rotation_refreshes_once(e):
     assert ok(e.post(e.fg.token(VENDOR, nonce=e.nonce())))
     new = FakeGoogle(kid="k2"); e.fg.key, e.fg.kid = new.key, "k2"
+    assert not ok(e.post(e.fg.token(VENDOR, nonce=e.nonce())))               # inside the 60 s throttle: refused, no extra fetch
+    assert len(e.fetches) == 1
+    e.now[0] += 61
     assert ok(e.post(e.fg.token(VENDOR, nonce=e.nonce())))
     assert len(e.fetches) == 2
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING major: every unknown kid forces a fresh JWKS fetch, unthrottled (auth.py:171-174)")
 def test_unknown_kid_spam_does_not_force_a_fetch_each_time(e):
     e.post(e.fg.token(VENDOR, nonce=e.nonce()))
     for i in range(20):
@@ -157,8 +158,6 @@ def test_unknown_kid_spam_does_not_force_a_fetch_each_time(e):
     assert len(e.fetches) <= 3, len(e.fetches)
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING major: JWKS fetch (blocking requests.get, 10 s timeout) runs on the event loop "
-                                       "inside async google_idtoken (app.py:113)")
 def test_jwks_fetch_not_on_event_loop(e):
     e.post(e.fg.token(VENDOR, nonce=e.nonce()))
     assert e.fetches and e.on_loop is False
@@ -181,8 +180,6 @@ def test_nonce_from_one_page_not_usable_with_another_pages_cookie(e):
     no_session(e.post(e.fg.token(VENDOR, nonce=n1)))
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING minor: nonce is not single-use server-side; a captured (token, nonce cookie) pair "
-                                       "replays until the cookie's 10 min exp (auth.py:152-177)")
 def test_replayed_token_and_nonce_cookie_refused(e):
     n = e.nonce(); ck = e.c.cookies.get(A.NONCE_COOKIE); tok = e.fg.token(VENDOR, nonce=n)
     assert ok(e.post(tok))
@@ -243,8 +240,6 @@ def test_logout_clears_cookie_and_sessions_valid_after_revokes(e):
     assert e.c.get("/api/me").status_code == 401
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING minor: logout is client-side only; a copied session cookie stays valid up to 8 h "
-                                       "unless an admin sets sessions_valid_after (app.py:126-130)")
 def test_logout_invalidates_server_side(e):
     assert ok(e.post(e.fg.token(VENDOR, nonce=e.nonce())))
     tok = e.c.cookies.get(A.SESSION_COOKIE); e.c.post("/auth/logout")
@@ -306,7 +301,6 @@ def test_csp_allows_gis_and_nothing_broader(e):
     assert d["frame-ancestors"] == "'none'" and d["object-src"] == "'none'"
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING minor: script-src keeps 'unsafe-inline' (inline page script), so CSP gives no XSS backstop (app.py:14)")
 def test_csp_script_src_has_no_unsafe_inline():
     assert "'unsafe-inline'" not in CSP.split("script-src", 1)[1].split(";")[0]
 

@@ -21,11 +21,13 @@ class FakeGoogle:
         enc = lambda i: _b64(i.to_bytes((i.bit_length() + 7) // 8, "big"))
         return {self.kid: {"kty": "RSA", "kid": self.kid, "alg": "RS256", "use": "sig", "n": enc(n.n), "e": enc(n.e)}}
 
-    def token(self, email, hd=None, verified=True, aud=None, iss="https://accounts.google.com", exp_in=3600, alg="RS256", key=None, nonce=None, kid=None):
+    def token(self, email, hd=None, verified=True, aud=None, iss="https://accounts.google.com", exp_in=3600, alg="RS256", key=None, nonce=None, kid=None, azp=None):
         now = int(time.time())
         claims = {"iss": iss, "aud": aud or self.client_id, "sub": "1234", "email": email, "email_verified": verified, "iat": now, "exp": now + exp_in}
         if hd:
             claims["hd"] = hd
+        if azp is not None:
+            claims["azp"] = azp
         if nonce is not None:
             claims["nonce"] = nonce
         head = _b64(json.dumps({"alg": alg, "kid": kid or self.kid, "typ": "JWT"}).encode())

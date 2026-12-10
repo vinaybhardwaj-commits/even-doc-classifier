@@ -14,7 +14,7 @@ All state is GCS JSON/JSONL in `gs://clinical-infra-mrd-inbox`. No patient data 
 3. Deploy: `GOOGLE_OAUTH_CLIENT_ID=<id> deploy/deploy.sh` (runs the service as `mrd-upload@`; `--set-secrets` passes only `MRD_JWT_SECRET`).
 4. `SERVICE_ORIGINS=<https://...run.app> deploy/bucket.sh` (idempotent: bucket, versioning, public access prevention, CORS for PUT).
 5. Upload the allowlist (below), then open the service URL in a browser and use the "Sign in with Google" button. NOTE: browser sign-in needs the service reachable without an IAM invoker header (see the Owner items below); while it is IAM-only, `gcloud run services proxy mrd-upload --region asia-south1` serves it on localhost:8080, which is not a registered JavaScript origin, so sign-in does not work through the proxy.
-Temporary until Owner acts: the service needs an IAM invoker (not public). Go-live items for Owner: public invoker plus app auth, or IAP; runtime SA `mrd-filer@` for the job; Firestore and copying `filed/records` into `record_scans`; even-prod grants G1/G2.
+The service is deployed with a public invoker (`--allow-unauthenticated`); the app does its own Google sign-in. Go-live items for Owner: runtime SA `mrd-filer@` for the job; Firestore and copying `filed/records` into `record_scans`; even-prod grants G1/G2.
 
 ## Add an operator
 Edit and re-upload `config/allowlist.json` (service reloads it within 60 s):
