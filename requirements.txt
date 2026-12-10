@@ -1,0 +1,7 @@
+pymupdf
+opencv-python-headless
+numpy
+boto3
+google-genai
+google-cloud-storage
+pytest
