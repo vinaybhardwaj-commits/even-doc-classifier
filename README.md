@@ -7,7 +7,7 @@ Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may s
 ## Lexicon
 | File | What |
 | --- | --- |
-| `taxonomy/even_document_lexicon_l1.csv` | 22 Even-wide classes, folded from monorepo `medicalpb.MedicalDocumentType` (38 values), with Firestore counts |
+| `taxonomy/even_document_lexicon_l1.csv` | 24 Even-wide classes (v1.1: IMAGING split into RADIOLOGY_IMAGE, CLINICAL_PHOTO, NON_MEDICAL), folded from monorepo `medicalpb.MedicalDocumentType` (38 values), with Firestore counts |
 | `taxonomy/even_document_lexicon_l2_ehrc_paper.csv` | EHRC printed paper forms mapped to level 1 |
 | `taxonomy/form_catalogue.csv` | 134 EHRC paper forms with title variants and untitled-page cues |
 | `classifier/build_lexicon.py` | Rebuilds the two lexicon CSVs |
@@ -19,8 +19,10 @@ Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may s
 | `classifier/v3_adjudicate.py` | Opus referee when the two readers disagree (paper) |
 | `classifier/v3_tier.py`, `v3_render.py`, `v3_final.py`, `v3_score.py` | Paper run: printed-title rule, render, assemble, score against the answer key |
 | `classifier/u_sample.py`, `u_score.py`, `u_adjudicate.py` | Uploads: sample Firestore documents, score against stored types, blind Opus referee |
+| `classifier/poc_sample.py`, `poc_score.py` | 10k proof of concept on TC_DOCS, OTHER and MULTIPLE |
 
 ## Results so far (9 Dec 2026)
+- 10k proof of concept on TC_DOCS / OTHER / MULTIPLE ([results/POC-10K-2026-12-09.md](results/POC-10K-2026-12-09.md)): readers agree on 94.1%; TC_DOCS is 48.9% patient clinical photos and 17.3% lab reports; 99.6% of OTHER has a real class; 97% of MULTIPLE files hold several document classes.
 - EHRC paper, 43,601 pages: about 95.6% right when filed automatically (title rule 97%, agreed readers 85% on untitled pages), Opus decides the 2.6% where readers disagree.
 - Uploads, 1,404 sampled files: the two readers agree on 92.8%; where they agree they are right 98% of the time; stored Firestore types are right 79% by volume.
 
