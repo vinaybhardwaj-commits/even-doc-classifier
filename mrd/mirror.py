@@ -42,6 +42,9 @@ def one(path, rel):
     st = os.stat(path)
     ext = os.path.splitext(path)[1].lower()
     base = {"rel": rel, "size": st.st_size, "mtime": int(st.st_mtime)}
+    bn = os.path.basename(path)
+    if bn.startswith(("_RECEIPTS", "README - ", ".")):
+        return {**base, "status": "skipped", "reason": "inbox_housekeeping"}
     if ext in SKIP_EXT or st.st_size > MAX_BYTES:
         return {**base, "status": "skipped", "reason": "ext" if ext in SKIP_EXT else "too_large"}
     for attempt in range(4):
