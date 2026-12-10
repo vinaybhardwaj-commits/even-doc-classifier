@@ -5,3 +5,8 @@ boto3
 google-genai
 google-cloud-storage
 pytest
+pillow
+pillow-heif
+pydicom
+reportlab
+python-docx
