@@ -16,7 +16,7 @@ def reply(code): return json.dumps({"form_code": code})
 class Stub:
     """answers: model -> code | callable | Exception | raw string. Records calls."""
     def __init__(self, answers): self.answers, self.calls = answers, []
-    def __call__(self, name):
+    def __call__(self, name, role=None):
         def call(img, system, user):
             self.calls.append(name); a = self.answers[name]
             if isinstance(a, Exception): raise a
@@ -53,11 +53,22 @@ def test_cheap_agree_skips_claude():
     assert not set(st.calls) & set(EXTRA) and len(r["votes"]) == 7
 
 
-def test_cheap_exactly_80pct_agrees_with_five_valid():
-    # 4 of 5 valid answers agree = 0.8; two models error
-    a = all_models(gflash=reply("FACESHEET"), kimi=RuntimeError("boom"), novapro=RuntimeError("boom"))
+def test_cheap_six_of_seven_agree():
+    r = panel(all_models(gflash=reply("FACESHEET"))).classify_page(b"x")
+    assert r["decided_by"] == "panel_cheap" and r["form_code"] == "MAR" and r["agreement"] == round(6 / 7, 3)
+
+
+def test_cheap_four_agree_plus_three_unknown_is_not_cheap():  # refuter 1: invalid answers count against agreement
+    a = all_models(gflash=reply("NOPE1"), kimi=reply("NOPE2"), qwen3vl=reply("NOPE3"))
     r = panel(a).classify_page(b"x")
-    assert r["decided_by"] == "panel_cheap" and r["form_code"] == "MAR" and r["agreement"] == 0.8
+    assert r["decided_by"] != "panel_cheap" and r["decided_by"] == "panel_full"  # 6 of 9 MAR with the Claude votes
+    a = {m: reply("MAR") for m in CHEAP[:4]}; a.update({m: reply("NOPE") for m in CHEAP[4:]}); a.update(sonnet=reply("NURSING_NOTES"), opus=reply("FACESHEET"))
+    assert panel(a).classify_page(b"x")["decided_by"] == "opus_adjudicator"  # 4 of 9 < 60%
+
+
+def test_cheap_five_agree_two_error_is_not_cheap():
+    a = all_models(gflash=RuntimeError("x"), kimi=RuntimeError("x"))
+    assert panel(a).classify_page(b"x")["decided_by"] == "panel_full"
 
 
 def test_full_agree_adds_claude():
@@ -99,8 +110,10 @@ def test_erroring_model_and_junk_are_recorded_not_counted():
     by = {v["model"]: v for v in r["votes"]}
     assert by["gflash"]["status"] == "error" and by["gflash"]["attempts"] == 3
     assert by["kimi"]["status"] == "junk" and by["gemma3"]["status"] == "unknown_code" and by["gemma3"]["value"] == "MADE_UP_FORM"
-    assert r["decided_by"] == "panel_cheap" and r["form_code"] == "MAR" and r["agreement"] == 1.0  # 4 valid, all MAR
+    assert r["decided_by"] == "panel_full" and r["form_code"] == "MAR" and r["agreement"] == round(6 / 9, 3)  # 4 valid cheap + 2 Claude
     assert st.calls.count("gflash") == 3
+    assert len(by["gflash"]["attempt_log"]) == 3 and all("t" in x and x["status"] == "error" for x in by["gflash"]["attempt_log"])
+    assert by["gflash"]["ts"] > 0
 
 
 def test_unknown_code_never_wins():
@@ -205,10 +218,135 @@ def test_panel_eval_replay():
             f.write(json.dumps({"id": "p2", "form_code": "MAR" if m in ("gflash", "kimi", "qwen3vl", "opus", "sonnet", "gemma3") else "FACESHEET"}) + "\n")
     cfg = json.loads(json.dumps(CFG)); cfg["call"]["retries"] = 1
     kd = {r["id"]: r["form_code"] for r in map(json.loads, open(key))}
-    rows = sorted(panel_eval.replay_cls(panel_eval.load_saved(d, "cls_"), kd, cfg, CAT))
+    rows = sorted(panel_eval.replay_cls(panel_eval.load_saved(d)[0], kd, cfg, CAT))
     assert rows == [("panel_cheap", True), ("panel_full", False)]  # p2: 6 of 9 say MAR, key says FACESHEET
     # blank replay
     for m in BL:
         with open(os.path.join(d, f"{m}.jsonl"), "w") as f: f.write(json.dumps({"id": "p1", "blank": True, "struck": False}) + "\n")
     kb = {"p1": "BLANK_OR_STRUCK_THROUGH"}
-    assert panel_eval.replay_blank(panel_eval.load_saved(d, ""), kb, cfg, CAT) == [("panel_blank_vote", True)]
+    assert panel_eval.replay_blank(panel_eval.load_saved(d)[1], kb, cfg, CAT) == [("panel_blank_vote", True)]
+
+
+# ---- fix round 1
+def test_blank_string_false_is_junk():  # refuter 4
+    assert pd.parse_blank('{"blank": "false", "struck_through": false}')[0] == "junk"
+    assert pd.parse_blank('{"blank": false, "struck_through": "false"}')[0] == "junk"
+    assert pd.parse_blank('{"blank": 1}')[0] == "junk"
+    assert pd.parse_blank('{"blank": false}') == ("ok", False)
+    assert pd.parse_blank('{"blank": false, "struck_through": true}') == ("ok", True)
+    a = {m: '{"blank": "false"}' for m in BL}
+    r = blank_panel(a).is_blank(b"x"); assert r["blank"] is None and r["decided_by"] == "unresolved"
+
+
+def test_retries_zero_still_tries_once_and_logs():  # refuter 5
+    cfg = json.loads(json.dumps(CFG)); cfg["call"]["retries"] = 0
+    st = Stub(all_models(gflash=RuntimeError("x"))); p = pd.Panel(cfg, caller_for=st, catalogue=CAT, sleep=lambda s: None); p._prompt = "P"
+    r = p.classify_page(b"x"); by = {v["model"]: v for v in r["votes"]}
+    assert by["gflash"]["status"] == "error" and st.calls.count("gflash") == 1 and len(by["gflash"]["attempt_log"]) == 1
+
+
+def test_error_then_ok_and_ok_raw_kept():
+    n = {"i": 0}
+    def flaky(img, system, user):
+        n["i"] += 1
+        if n["i"] == 1: raise RuntimeError("503")
+        return reply("MAR")
+    r = panel(all_models(gflash=flaky)).classify_page(b"x"); v = {v["model"]: v for v in r["votes"]}["gflash"]
+    assert v["status"] == "ok" and v["attempts"] == 2 and v["raw"] == reply("MAR")
+    assert [x["status"] for x in v["attempt_log"]] == ["error", "ok"]
+
+
+def test_junk_then_error_keeps_log():
+    seq = iter(["junk", RuntimeError("x"), "junk"])
+    def f(img, s, u):
+        x = next(seq)
+        if isinstance(x, Exception): raise x
+        return x
+    r = panel(all_models(gflash=f)).classify_page(b"x"); v = {v["model"]: v for v in r["votes"]}["gflash"]
+    assert [x["status"] for x in v["attempt_log"]] == ["junk", "error", "junk"] and v["status"] == "junk"
+
+
+def test_max_tokens_by_role():  # refuter 3: drive the real Bedrock caller with a fake boto3
+    import types
+    seen = []
+    class RT:
+        def converse(self, **kw):
+            seen.append((kw["modelId"], kw["inferenceConfig"], kw["system"])); return {"output": {"message": {"content": [{"text": "{}"}]}}}
+    boto3 = types.ModuleType("boto3"); boto3.Session = lambda **k: types.SimpleNamespace(client=lambda *a, **kw: RT())
+    botocore = types.ModuleType("botocore"); bc = types.ModuleType("botocore.config"); bc.Config = lambda **k: None
+    saved = {k: sys.modules.get(k) for k in ("boto3", "botocore", "botocore.config")}
+    sys.modules.update(boto3=boto3, botocore=botocore, **{"botocore.config": bc})
+    try:
+        pd.make_caller("opus", CFG, "referee")(b"x", "S", "U")
+        pd.make_caller("sonnet", CFG, "classify")(b"x", "S", "U")
+        pd.make_caller("kimi", CFG, "classify")(b"x", "S", "U")
+        pd.make_caller("kimi", CFG, "blank")(b"x", "S", "U")
+        pd.make_caller("gemma3", CFG, "blank")(b"x", "S", "U")
+        pd.make_caller("qwen3vl", CFG, "classify")(b"x", "S", "U")
+    finally:
+        for k, v in saved.items():
+            if v is None: sys.modules.pop(k, None)
+            else: sys.modules[k] = v
+    toks = [c["maxTokens"] for _, c, _ in seen]
+    assert toks == [500, 300, 400, 400, 120, 300]
+    assert "temperature" not in seen[0][1] and seen[0][2][-1] == {"cachePoint": {"type": "default"}}
+    assert seen[4][1]["temperature"] == 0 and len(seen[4][2]) == 1
+
+
+def test_referee_and_votes_use_their_roles():
+    roles = []
+    class S2(Stub):
+        def __call__(self, name, role=None):
+            roles.append((name, role)); return super().__call__(name)
+    a = {m: reply(c) for m, c in zip(CHEAP + ["sonnet"], ["MAR", "MAR", "MAR", "FACESHEET", "FACESHEET", "FACESHEET", "NURSING_NOTES", "MAR"])}
+    a["opus"] = reply("MAR"); a["glite"] = reply("DISCHARGE_SUMMARY")
+    p = pd.Panel(CFG, caller_for=S2(a), catalogue=CAT, sleep=lambda s: None); p._prompt = "P"; p.classify_page(b"x")
+    assert ("opus", "referee") in roles and ("opus", "classify") in roles and ("gflash", "classify") in roles
+
+
+def test_agreement_mode_matches_score_cls():  # refuter 2
+    d = tempfile.mkdtemp(); names = ["a", "b", "c", "d", "e"]
+    key = {}
+    for i in range(10): key[f"p{i}"] = "MAR"
+    for n_i, m in enumerate(names):
+        with open(os.path.join(d, f"cls_{m}.jsonl"), "w") as f:
+            for i in range(10):
+                # p0..p4: all agree and right; p5: 4/5 right; p6: 3/5 right; p7: 3/5 wrong top; p8: all wrong-but-different
+                if i < 5: c = "MAR"
+                elif i == 5: c = "MAR" if n_i < 4 else "FACESHEET"
+                elif i == 6: c = "MAR" if n_i < 3 else "FACESHEET"
+                elif i == 7: c = "FACESHEET" if n_i < 3 else "MAR"
+                elif i == 8: c = "INVALID:x" + m
+                else: c = "MAR"
+                f.write(json.dumps({"id": f"p{i}", "form_code": c}) + "\n")
+    cfg = json.loads(json.dumps(CFG))
+    cls, blank = panel_eval.load_saved(d)
+    assert blank == {} and set(cls) == set(names)
+    ns, table = panel_eval.agreement_table(cls, key, cfg, min_pages=10)
+    # 100%: p0-4 + p9 = 6 pages, all right. 80%: + p5 = 7, all right. 60%: + p6, p7 = 9; p7 wrong -> 8 right. p8: share 0.2, never
+    assert table == [(1.0, 6, 6, 10), (0.8, 7, 7, 10), (0.6, 9, 8, 10)]
+
+
+def test_load_saved_detects_row_shapes_and_skips_errors():
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "cls_x.jsonl"), "w").write(json.dumps({"id": "a", "form_code": "MAR"}) + "\n" + json.dumps({"id": "b", "error": "e"}) + "\n")
+    open(os.path.join(d, "y.jsonl"), "w").write(json.dumps({"id": "a", "blank": True, "struck": False}) + "\n")
+    open(os.path.join(d, "z.jsonl"), "w").write(json.dumps({"id": "a", "form_code": "FACESHEET"}) + "\n")  # classification rows without the cls_ prefix
+    cls, blank = panel_eval.load_saved(d)
+    assert set(cls) == {"x", "z"} and set(cls["x"]) == {"a"} and set(blank) == {"y"}
+
+
+def test_title_map_shared_with_v3_tier():  # refuter 7
+    import title_map, re
+    d = tempfile.mkdtemp(); f = os.path.join(d, "c.csv")
+    open(f, "w").write('form_code,title_variants\nA,"T ONE | t  two"\nB,\n')
+    assert title_map.load_title_map(f) == {"T ONE": "A", "T TWO": "A"}
+    assert pd.norm_title is title_map.norm and pd.load_title_map is title_map.load_title_map
+    src = open(os.path.join(os.path.dirname(__file__), "..", "classifier", "v3_tier.py")).read()
+    assert "from title_map import" in src and "load_title_map()" in src and "title_variants" not in src
+    t2f, _, _ = pd.load_catalogue()
+    assert t2f == title_map.load_title_map() and "FACESHEET" in t2f
+
+
+def test_default_panel_lock_and_cfg_threshold_present():
+    assert CFG["classify"]["cheap_min_valid"] == 6

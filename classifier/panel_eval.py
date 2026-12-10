@@ -1,6 +1,8 @@
 """Replay saved panel outputs through panel_decide's decision logic; no model calls.
-  python panel_eval.py cls   <dir> <answer_key.jsonl> [--config panel_config.json]   # reads <dir>/cls_<model>.jsonl
-  python panel_eval.py blank <dir> <answer_key.jsonl> [--config ...]                  # reads <dir>/<model>.jsonl
+  python panel_eval.py cls       <dir> <answer_key.jsonl> [--config panel_config.json]  # decision chain on saved cls votes
+  python panel_eval.py blank     <dir> <answer_key.jsonl> [--config ...]                 # blank vote on saved blank votes
+  python panel_eval.py agreement <dir> <answer_key.jsonl> [--config ...]                 # 100/80/60% table, as score_cls.py
+Reads every *.jsonl in <dir>: rows {id, form_code} or {id, blank, struck}, file named cls_<model>.jsonl or <model>.jsonl.
 Answer key: JSONL {"id", "form_code"} (blank mode: blank when form_code is BLANK_OR_STRUCK_THROUGH or SEPARATOR_OR_NON_RECORD).
 Prints coverage and accuracy per decided_by. Pages sent to the Opus referee have no saved referee answer, so their
 accuracy is reported for the panel plurality (what the referee would be choosing between), marked 'plurality'.
@@ -12,16 +14,19 @@ import panel_decide as pd
 GOLD_BLANK = {"BLANK_OR_STRUCK_THROUGH", "SEPARATOR_OR_NON_RECORD"}
 
 
-def load_saved(d, prefix):
-    out = {}
-    for f in sorted(glob.glob(os.path.join(d, prefix + "*.jsonl"))):
-        name = os.path.basename(f)[len(prefix):-6]
-        if prefix == "" and name.startswith("cls_"): continue
-        out[name] = {}
+def load_saved(d):
+    """-> (cls, blank): {model: {id: row}}. Any *.jsonl in d: rows {id, form_code} are classification (cls_<model>.jsonl or
+    <model>.jsonl), rows {id, blank, struck} are blank votes; error rows are skipped. Detected from the rows, not the file name."""
+    cls, blank = {}, {}
+    for f in sorted(glob.glob(os.path.join(d, "*.jsonl"))):
+        name = os.path.basename(f)[:-6]; name = name[4:] if name.startswith("cls_") else name
         for l in open(f):
+            if not l.strip(): continue
             r = json.loads(l)
-            if "error" not in r: out[name][r["id"]] = r
-    return out
+            if "error" in r or "id" not in r: continue
+            if "form_code" in r: cls.setdefault(name, {})[r["id"]] = r
+            elif "blank" in r: blank.setdefault(name, {})[r["id"]] = r
+    return cls, blank
 
 
 def load_key(path, merge):
@@ -36,7 +41,7 @@ class Replay:
     def __init__(self, saved, field):
         self.saved, self.field, self.page = saved, field, None
         self._tl = None
-    def caller_for(self, name):
+    def caller_for(self, name, role=None):
         def call(image, system, user):
             r = self.saved.get(name, {}).get(image.decode())
             if r is None: raise LookupError("no saved answer")
@@ -71,6 +76,30 @@ def replay_blank(saved, key, cfg, catalogue):
     return rows
 
 
+def agreement_table(saved, key, cfg, min_pages=190, thresholds=(1.0, 0.8, 0.6)):
+    """Same as score_cls.py: plurality over every saved model with >= min_pages answers; share = top / models that answered
+    the page (an INVALID answer is an answer). Returns [(threshold, covered, correct, n_pages)]."""
+    merge = cfg["classify"].get("merge", {})
+    names = [m for m in saved if len(saved[m]) >= min_pages]
+    ids = [i for i in key if any(i in saved[m] for m in names)]
+    out = []
+    for t in thresholds:
+        cov = ok = 0
+        for i in ids:
+            ans = [merge.get(saved[m][i]["form_code"], saved[m][i]["form_code"]) for m in names if i in saved[m]]
+            c, n = collections.Counter(ans).most_common(1)[0]
+            if n / len(ans) >= t: cov += 1; ok += c == key[i]
+        out.append((t, cov, ok, len(ids)))
+    return names, out
+
+
+def report_agreement(names, table):
+    print(f"agreement over {len(names)} models: {', '.join(names)}")
+    print(f"{'agree >=':10s} {'pages':>6s} {'coverage':>9s} {'correct':>8s}")
+    for t, cov, ok, n in table:
+        print(f"{t:10.0%} {cov:6d} {cov/max(n,1):9.1%} {ok/max(cov,1):8.1%}")
+
+
 def report(rows, mode):
     n = len(rows); by = collections.defaultdict(lambda: [0, 0])
     for d, ok in rows: by[d][0] += 1; by[d][1] += ok
@@ -83,12 +112,14 @@ def report(rows, mode):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(); ap.add_argument("mode", choices=["cls", "blank"]); ap.add_argument("dir"); ap.add_argument("key")
+    ap = argparse.ArgumentParser(); ap.add_argument("mode", choices=["cls", "blank", "agreement"]); ap.add_argument("dir"); ap.add_argument("key")
     ap.add_argument("--config"); a = ap.parse_args(argv)
     cfg = pd.load_config(a.config); catalogue = pd.load_catalogue()
     key = load_key(a.key, cfg["classify"].get("merge", {}))
-    if a.mode == "cls": report(replay_cls(load_saved(a.dir, "cls_"), key, cfg, catalogue), "classification")
-    else: report(replay_blank(load_saved(a.dir, ""), key, cfg, catalogue), "blank")
+    cls, blank = load_saved(a.dir)
+    if a.mode == "cls": report(replay_cls(cls, key, cfg, catalogue), "classification")
+    elif a.mode == "agreement": report_agreement(*agreement_table(cls, key, cfg))
+    else: report(replay_blank(blank, key, cfg, catalogue), "blank")
 
 
 if __name__ == "__main__": main()

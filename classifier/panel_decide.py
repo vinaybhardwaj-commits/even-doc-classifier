@@ -31,17 +31,13 @@ def load_config(path=None):
     return json.load(open(path or CONFIG_PATH))
 
 
-def norm_title(t):  # same rule as v3_tier.norm
-    return re.sub(r"\s+", " ", (t or "").strip()).upper()
+from title_map import norm as norm_title, load_title_map  # shared with v3_tier.py
 
 
 def load_catalogue():
     """-> (title2form, codes, form2l1). Mirrors v3_tier.py's title map; NOT_A_FORM_TITLE never decides."""
     rows = list(csv.DictReader(open(CAT_CSV)))
-    title2form = {}
-    for r in rows:
-        for v in (r.get("title_variants") or "").split(" | "):
-            if v.strip(): title2form[norm_title(v)] = r["form_code"]
+    title2form = load_title_map(rows=rows)
     codes = {r["form_code"] for r in rows if r["form_code"] != "NOT_A_FORM_TITLE"}
     form2l1 = {r["form_code"]: r["l1_class"] for r in csv.DictReader(open(L2_CSV))}
     return title2form, codes, form2l1
@@ -65,15 +61,24 @@ def parse_blank(text):
     if not m: return "junk", None
     try: j = json.loads(m.group(0))
     except Exception: return "junk", None
-    if "blank" not in j: return "junk", None
-    return "ok", bool(j["blank"]) or bool(j.get("struck_through"))
+    if not isinstance(j, dict) or not isinstance(j.get("blank"), bool): return "junk", None
+    st = j.get("struck_through", False)
+    if not isinstance(st, bool): return "junk", None  # "false" the string must not count as a vote
+    return "ok", j["blank"] or st
 
 
 # ------------------------------------------------------------------ real callers (lazy imports; never used in tests)
 def _fmt(b): return "png" if b[:4] == b"\x89PNG" else "jpeg"
 
 
-def make_caller(name, cfg):
+def max_tokens_for(name, role, toks):
+    """role: blank | classify | referee. Referee gets its own budget (v3_adjudicate used 500)."""
+    if role == "referee": return toks["referee"]
+    if role == "classify": return max(toks["classify"], toks.get(name, 0))
+    return toks.get(name, toks["default"])
+
+
+def make_caller(name, cfg, role="blank"):
     m, cc = cfg["models"][name], cfg["call"]
     toks = cc["max_tokens"]
     if m["provider"] == "vertex":
@@ -88,9 +93,9 @@ def make_caller(name, cfg):
     from botocore.config import Config
     rt = boto3.Session(profile_name=cc["aws_profile"]).client("bedrock-runtime", region_name=m["region"],
             config=Config(read_timeout=cc["timeout_s"], retries={"max_attempts": 1}, user_agent_extra=cc["session_name"]))
-    def call(b, system, user, max_tokens=None):
+    def call(b, system, user):
         sysb = [{"text": system}] + ([{"cachePoint": {"type": "default"}}] if m["cache_point"] else [])
-        inf = {"maxTokens": max_tokens or toks.get(name, toks["default"])}
+        inf = {"maxTokens": max_tokens_for(name, role, toks)}
         if m["temperature"] is not None: inf["temperature"] = m["temperature"]
         r = rt.converse(modelId=m["model_id"], system=sysb, inferenceConfig=inf,
                         messages=[{"role": "user", "content": [{"image": {"format": _fmt(b), "source": {"bytes": b}}}, {"text": user}]}])
@@ -113,45 +118,51 @@ def _call_with_timeout(fn, args, timeout):
 class Panel:
     def __init__(self, cfg=None, caller_for=None, catalogue=None, pixel_fn=None, audit=None, sleep=time.sleep):
         self.cfg = cfg or load_config()
-        self._caller_for = caller_for or (lambda n: make_caller(n, self.cfg))
-        self._callers = {}; self._lock = threading.Lock()
+        self._caller_for = caller_for or (lambda n, role: make_caller(n, self.cfg, role))  # injected: caller_for(name, role)
+        self._callers = {}; self._lock = threading.RLock()
         self.title2form, self.codes, self.form2l1 = catalogue or load_catalogue()
         self.pixel_fn = pixel_fn; self.audit = audit; self.sleep = sleep
         self._prompt = None
 
-    def caller(self, name):
+    def caller(self, name, role):
         with self._lock:
-            if name not in self._callers: self._callers[name] = self._caller_for(name)
-            return self._callers[name]
+            if (name, role) not in self._callers: self._callers[(name, role)] = self._caller_for(name, role)
+            return self._callers[(name, role)]
 
     def _cls_prompt(self):
-        if self._prompt is None:
-            import v3_readers  # same catalogue prompt the experiment used
-            text, _ = v3_readers.catalogue_prompt("forms")
-            self._prompt = text + '\nReply with only this JSON, no other words: {"form_code": "<code>"}'
-        return self._prompt
+        with self._lock:
+            if self._prompt is None:
+                import v3_readers  # same catalogue prompt the experiment used
+                text, _ = v3_readers.catalogue_prompt("forms")
+                self._prompt = text + '\nReply with only this JSON, no other words: {"form_code": "<code>"}'
+            return self._prompt
 
-    # one model, with retries and a per-attempt timeout; returns a vote record, never raises
-    def _one(self, name, image, system, user, parse):
-        cc = self.cfg["call"]; err = None; raw = None
-        for k in range(cc["retries"]):
+    # one model, with retries and a per-attempt timeout; returns a vote record, never raises.
+    # Every attempt is logged with a timestamp. A timed-out call cannot be killed: its daemon thread runs on
+    # until the client's own 90 s timeout; the vote is already recorded as an error by then.
+    def _one(self, name, image, system, user, parse, role="classify"):
+        cc = self.cfg["call"]; log = []; last = None
+        n = max(1, int(cc["retries"]))
+        for k in range(n):
+            t0 = time.time(); raw = None
             try:
-                raw = _call_with_timeout(self.caller(name), (image, system, user), cc["timeout_s"])
+                raw = _call_with_timeout(self.caller(name, role), (image, system, user), cc["timeout_s"])
                 status, val = parse(raw)
-                if status == "ok": return {"model": name, "status": "ok", "value": val, "attempts": k + 1}
-                err = status  # junk / unknown_code: retry, then record what we saw
+                log.append({"n": k + 1, "t": round(t0, 3), "status": status, "raw": (raw or "")[:80]})
                 last = {"model": name, "status": status, "value": val, "attempts": k + 1, "raw": (raw or "")[:80]}
+                if status == "ok": break
             except Exception as e:
-                err = type(e).__name__ + ": " + str(e)[:100]; last = None
-            if k < cc["retries"] - 1: self.sleep(cc["backoff_s"] * (k + 1))
-        return last if last else {"model": name, "status": "error", "value": None, "attempts": cc["retries"], "error": err}
+                log.append({"n": k + 1, "t": round(t0, 3), "status": "error", "error": type(e).__name__ + ": " + str(e)[:100]})
+                last = {"model": name, "status": "error", "value": None, "attempts": k + 1, "error": log[-1]["error"]}
+            if k < n - 1: self.sleep(cc["backoff_s"] * (k + 1))
+        return dict(last, attempt_log=log, ts=round(time.time(), 3))
 
-    def ask(self, names, image, system, user, parse):
+    def ask(self, names, image, system, user, parse, role="classify"):
         """Parallel; each vote is audited and appended the moment it completes (completion order)."""
         votes = []
         if not names: return votes
         with ThreadPoolExecutor(min(self.cfg["call"]["workers"], len(names))) as ex:
-            for fu in as_completed([ex.submit(self._one, n, image, system, user, parse) for n in names]):
+            for fu in as_completed([ex.submit(self._one, n, image, system, user, parse, role) for n in names]):
                 v = fu.result(); votes.append(v)
                 if self.audit: self.audit(v)
         return votes
@@ -166,8 +177,9 @@ class Panel:
         parse = lambda t: parse_form_code(t, self.codes, merge)
         votes = self.ask(c["cheap_models"], image_bytes, sysm, user, parse)
         top, n_top, n_valid = self._top(votes)
-        if n_valid >= c["cheap_min_valid"] and n_top / n_valid >= c["cheap_agree"]:
-            return self._result(top, "panel_cheap", n_top / n_valid, votes)
+        n_cheap = len(c["cheap_models"])  # errors, junk and unknown codes count as non-agreeing (as in the experiment)
+        if n_valid >= c["cheap_min_valid"] and n_top / n_cheap >= c["cheap_agree"]:
+            return self._result(top, "panel_cheap", n_top / n_cheap, votes)
         votes += self.ask(c["full_extra_models"], image_bytes, sysm, user, parse)
         total = len(c["cheap_models"]) + len(c["full_extra_models"])
         top, n_top, n_valid = self._top(votes)
@@ -194,7 +206,7 @@ class Panel:
         user = (f"candidate A: {c[0]}\n" + (f"candidate B: {c[1]}\n" if len(c) > 1 else "") +
                 'Reply with only the JSON object, no other words: {"form_code": "<code>", "blank": true|false}')
         merge = self.cfg["classify"].get("merge", {})
-        v = self._one(name, image, system, user, lambda t: parse_form_code(t, self.codes, merge))
+        v = self._one(name, image, system, user, lambda t: parse_form_code(t, self.codes, merge), role="referee")
         v = dict(v, role="referee", candidates=c)
         votes.append(v)
         if self.audit: self.audit(v)
@@ -207,11 +219,12 @@ class Panel:
     # ---------------------------------------------------------- blank check
     def is_blank(self, image_bytes):
         b = self.cfg["blank"]
-        if self.pixel_fn is None: self.pixel_fn = default_pixel_fn
+        with self._lock:
+            if self.pixel_fn is None: self.pixel_fn = default_pixel_fn
         verdict, ink = self.pixel_fn(image_bytes)
         if verdict != "unsure":
             return {"blank": verdict == "blank", "decided_by": "pixel", "ink": round(ink, 3), "votes": []}
-        votes = self.ask(b["vote_models"], image_bytes, BLANK_PROMPT, "Judge this page. JSON only.", parse_blank)
+        votes = self.ask(b["vote_models"], image_bytes, BLANK_PROMPT, "Judge this page. JSON only.", parse_blank, role="blank")
         ok = [v for v in votes if v["status"] == "ok"]
         if len(ok) < b["min_valid"]:
             return {"blank": None, "decided_by": "unresolved", "ink": round(ink, 3), "votes": votes}
@@ -232,11 +245,12 @@ def default_pixel_fn(image_bytes):
     return blank.pixel_test(g, gray_diag=g)
 
 
-_default = None
+_default = None; _default_lock = threading.Lock()
 def _panel():
     global _default
-    if _default is None: _default = Panel()
-    return _default
+    with _default_lock:
+        if _default is None: _default = Panel()
+        return _default
 
 def classify_page(image_bytes, title_hint=None): return _panel().classify_page(image_bytes, title_hint)
 def is_blank(image_bytes): return _panel().is_blank(image_bytes)

@@ -17,7 +17,7 @@
     "cheap_models": ["gflash", "kimi", "qwen3vl", "gemma3", "mistral3", "novapro", "glite"],
     "full_extra_models": ["sonnet", "opus"],
     "cheap_agree": 0.8,
-    "cheap_min_valid": 4,
+    "cheap_min_valid": 6,
     "full_agree": 0.6,
     "referee_model": "opus",
     "merge": {"ADVICE_ON_DISCHARGE": "DISCHARGE_SUMMARY"}
