@@ -196,3 +196,51 @@ def test_compressible_docx_still_office():
 def test_kind_content_mismatch_flagged():
     r = go(png(Image.new("RGB", (10, 10))), "jpeg")
     assert r.quarantine is not None or "kind_mismatch" in r.flags
+
+
+# ------------------------------------------------------------------ round 2 (fix commit 5873709)
+def test_real_heic_still_routes_with_formats_restriction():
+    pillow_heif = pytest.importorskip("pillow_heif"); pillow_heif.register_heif_opener()
+    b = io.BytesIO(); Image.new("RGB", (64, 48), "blue").save(b, "HEIF")
+    r = go(b.getvalue(), "heic")
+    assert r.quarantine is None and len(r.pages) == 1 and r.flags == []
+
+
+def test_corrupt_exif_does_not_quarantine_good_photo():
+    for exif in (b"Exif\x00\x00garbagegarbage", b"Exif\x00\x00MM\x00*\x00\x00\x00\x08\xff\xff\xff\xff"):
+        b = io.BytesIO(); Image.new("RGB", (50, 40)).save(b, "JPEG", exif=exif)
+        assert len(go(b.getvalue(), "jpeg").pages) == 1
+
+
+def test_quarantined_pdf_leaves_no_partial_pages(tmp_path, monkeypatch):
+    real = fitz.Page.get_pixmap
+    def flaky(self, **k):
+        if self.number == 2:
+            raise RuntimeError("bad page")
+        return real(self, **k)
+    monkeypatch.setattr(fitz.Page, "get_pixmap", flaky)
+    d = fitz.open()
+    for _ in range(4):
+        d.new_page()
+    man, objs = write_objects(tmp_path, [(d.tobytes(), "pdf")])
+    fr.run(str(man), str(objs), str(tmp_path / "out"), workers=1)
+    assert os.listdir(tmp_path / "out" / "pages") == []
+
+
+@pytest.mark.xfail(strict=True, reason="MINOR (regression): workers<=0 never starts a task, _run_pool spins forever")
+def test_zero_workers_does_not_hang(tmp_path):
+    import multiprocessing as mp
+    man, objs = write_objects(tmp_path, [(b"hello", "unknown")])
+    p = mp.get_context("fork").Process(target=fr.run, args=(str(man), str(objs), str(tmp_path / "out"), 0))
+    p.start(); p.join(5)
+    hung = p.is_alive()
+    if hung:
+        p.kill(); p.join()
+    assert not hung
+
+
+@pytest.mark.xfail(strict=True, reason="MINOR: office branch now skips the bomb check, record carries no ratio for downstream converters")
+def test_office_bomb_still_flagged():
+    data = zip_bytes([("[Content_Types].xml", "<x/>"), ("word/media/x.bin", b"\0" * 50_000_000)])
+    q = go(data, "zip_or_office").quarantine
+    assert "zip_bomb" in json.dumps(q) or "ratio" in q["detail"]
