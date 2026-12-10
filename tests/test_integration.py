@@ -19,7 +19,7 @@ def upload(client, store, bid, who, data, name="scan.pdf", ct="application/pdf")
 
 def test_three_file_batch_with_duplicate_end_to_end(client, store, triggered):
     assert client.get("/api/me").status_code == 401
-    assert client.get("/api/me", headers=hdr("nobody@example.test")).status_code == 403
+    assert client.get("/api/me", headers=hdr("nobody@example.test")).status_code == 401
     assert client.get("/api/me", headers=hdr(SC)).json()["role"] == "scanner"
     bid = client.post("/api/batches", json={"note": "t"}, headers=hdr(SC)).json()["batch_id"]
     a, b = make_pdf(3, "a"), make_pdf(2, "b")
@@ -147,7 +147,8 @@ def test_r2_pages_jsonl_keeps_manifest_order(store):                  # N1
 def test_r2_origin_allowlist_and_fail_closed(store):                  # N3, 7
     from fastapi.testclient import TestClient
     from upload.app import create_app
-    mk = lambda **k: TestClient(create_app(store=store, verifier=lambda t: t.replace("tok:", ""), trigger=lambda b: True, client_id="t", **k))
+    from tests.conftest import FakeGoogle
+    mk = lambda **k: TestClient(create_app(store=store, oauth=FakeGoogle().oauth(), trigger=lambda b: True, **k), base_url="https://svc.example.test", headers={"X-Requested-With": "mrd"})
     d = make_pdf(1, "o"); body = {"sha256": H(d), "name": "o.pdf", "bytes": len(d), "content_type": "application/pdf"}
     def sess(c, origin=None):
         bid = c.post("/api/batches", json={}, headers=hdr(SC)).json()["batch_id"]

@@ -3,6 +3,7 @@ import pymupdf as fitz
 from fastapi.testclient import TestClient
 from common.store import MemoryStore
 from upload.app import create_app
+from upload.fake_google import FakeGoogle
 
 H = lambda b: hashlib.sha256(b).hexdigest()
 
@@ -21,9 +22,9 @@ def allow(store, users):
 @pytest.fixture
 def store():
     s = MemoryStore()
-    allow(s, [{"email": "scan@example.test", "role": "scanner", "site": "EHRC"},
-              {"email": "rev@example.test", "role": "reviewer", "site": "EHRC"},
-              {"email": "other@example.test", "role": "scanner", "site": "EHRC"}])
+    allow(s, [{"email": "scan@example.test", "role": "scanner", "site": "EHRC", "external": True},
+              {"email": "rev@example.test", "role": "reviewer", "site": "EHRC", "external": True},
+              {"email": "other@example.test", "role": "scanner", "site": "EHRC", "external": True}])
     return s
 
 
@@ -33,13 +34,26 @@ def triggered():
 
 
 @pytest.fixture
-def client(store, triggered):
-    app = create_app(store=store, verifier=lambda t: t.replace("tok:", ""), trigger=lambda b: triggered.append(b) or True, client_id="test", service_origins=["https://svc.example.test"])
-    return TestClient(app)
+def fg():
+    return FakeGoogle()
 
 
-def hdr(email):
-    return {"X-Id-Token": f"tok:{email}"}
+@pytest.fixture
+def client(store, triggered, fg):
+    app = create_app(store=store, oauth=fg.oauth(), trigger=lambda b: triggered.append(b) or True, dev_trust=False, service_origins=["https://svc.example.test"])
+    c = TestClient(app, base_url="https://svc.example.test", headers={"X-Requested-With": "mrd"})
+    c.fg, c.oauth = fg, app.state.auth.oauth
+    return c
+
+
+
+from upload.auth import GoogleOAuth
+_SIGNER = GoogleOAuth("test-client.apps.example", "test-secret", "test-jwt-secret-0123456789-abcdefghijklmnop")
+
+
+def hdr(email, hd=None, **kw):
+    """Headers carrying a valid session cookie for `email` (what the callback would have set). Staff emails need hd=even.in."""
+    return {"Cookie": f"mrd_session={_SIGNER.sign_session(email, hd)}"}
 
 
 class StubReader:

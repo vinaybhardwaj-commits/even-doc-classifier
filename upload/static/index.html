@@ -1,8 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Even records upload</title>
-<script src="/config.js"></script>
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
 body{font:15px/1.4 system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f4f5f7;color:#1c2330}
 header{background:#14365d;color:#fff;padding:10px 20px;display:flex;justify-content:space-between;align-items:center}
@@ -10,6 +8,8 @@ main{max-width:1100px;margin:0 auto;padding:14px 20px}
 #drop{border:3px dashed #8a97ab;border-radius:10px;background:#fff;padding:26px;text-align:center;margin:10px 0}
 #drop.over{border-color:#14365d;background:#eaf1fb}
 button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid #14365d;background:#14365d;color:#fff;cursor:pointer}
+a.btn{display:inline-block;padding:8px 16px;border-radius:6px;border:1px solid #14365d;background:#14365d;color:#fff;text-decoration:none;margin-right:6px}
+a.btn.sec{background:#fff;color:#14365d}
 button.sec{background:#fff;color:#14365d} button:disabled{opacity:.5;cursor:default}
 .file{background:#fff;border-radius:6px;padding:7px 10px;margin:5px 0;display:grid;grid-template-columns:1fr 200px 130px;gap:10px;align-items:center}
 .bar{height:10px;background:#dde2ea;border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#2a8f5b}
@@ -19,7 +19,10 @@ h2{margin:18px 0 6px;font-size:17px}#msg{color:#b00020;min-height:1.3em}.hide{di
 </style></head><body>
 <header><b>Even Hospitals: records upload</b><span id="who"></span></header>
 <main>
-<div id="signin"><p>Please sign in with your Google account to upload scanned records.</p><div id="gbtn"></div></div>
+<div id="signin"><p>Please sign in with your Google account to upload scanned records.</p>
+<p id="sierr" style="color:#b00020"></p>
+<p id="sibtns"><a class="btn" href="/auth/google/start?who=staff">Sign in (Even staff)</a> <a class="btn sec" href="/auth/google/start?who=vendor">Sign in (vendor Google account)</a></p>
+<p id="sioff" class="hide"><b>Sign-in is not switched on yet.</b></p></div>
 <div id="app" class="hide">
 <div id="msg"></div>
 <div id="nobatch"><button id="start">Start a new batch</button> <span>A batch is one sitting at the scanner.</span></div>
@@ -35,25 +38,27 @@ h2{margin:18px 0 6px;font-size:17px}#msg{color:#b00020;min-height:1.3em}.hide{di
 <script>
 const CHUNK=8*1024*1024, MAX=1024**3, OK=/\.(pdf|jpe?g|png|tiff?)$/i;
 const TYPES={pdf:'application/pdf',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',tif:'image/tiff',tiff:'image/tiff'};
-let token=null, me=null, batch=null;
+let me=null, batch=null;
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=id=>document.getElementById(id);
 const say=t=>$('msg').textContent=t||'';
 async function api(path,opt={}){
-  const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json','X-Id-Token':token,...(opt.headers||{})}});
+  const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json','X-Requested-With':'mrd',...(opt.headers||{})}});
   const j=await r.json().catch(()=>({}));
-  if(!r.ok){ if(r.status===401){token=null;$('app').classList.add('hide');$('signin').classList.remove('hide');}
-    throw new Error(j.error||j.detail||'Something went wrong. Please try again.'); }
+  if(!r.ok){ if(r.status===401){me=null;$('app').classList.add('hide');$('signin').classList.remove('hide');}
+    const er=new Error(j.error||j.detail||'Something went wrong. Please try again.'); er.busy=!!j.busy; throw er; }
   return j;
 }
-window.onload=()=>{ const t=setInterval(()=>{ if(!window.google||!google.accounts)return; clearInterval(t);
-  google.accounts.id.initialize({client_id:window.GOOGLE_CLIENT_ID,callback:onSignin,auto_select:true});
-  google.accounts.id.renderButton($('gbtn'),{theme:'filled_blue',size:'large',text:'signin_with'}); },200); };
-async function onSignin(resp){ token=resp.credential;
-  try{ me=await api('/api/me'); }catch(e){ $('signin').insertAdjacentHTML('beforeend','<p style="color:#b00020">'+e.message+'</p>'); return; }
-  $('signin').classList.add('hide');$('app').classList.remove('hide');$('who').textContent=me.email;
+const AUTHERR={config:'Sign-in is not switched on yet.',state:'That sign-in attempt expired. Please try again.',denied:'Sign-in was cancelled.',unverified_email:'Google did not confirm this email address. Try another account.'};
+window.onload=async()=>{
+  const e=new URLSearchParams(location.search).get('auth_error');
+  if(e){ $('sierr').textContent=AUTHERR[e]||'This Google account is not on the approved list. Please ask the Even records team to add it.'; history.replaceState(null,'','/'); }
+  try{ const st=await (await fetch('/auth/status')).json(); if(!st.configured){$('sibtns').classList.add('hide');$('sioff').classList.remove('hide');} }catch(_){}
+  try{ me=await api('/api/me'); }catch(_){ return; }
+  $('signin').classList.add('hide');$('app').classList.remove('hide');$('who').innerHTML=esc(me.email)+' <a href="#" id="out" style="color:#fff">Sign out</a>';
+  $('out').onclick=async ev=>{ev.preventDefault(); await fetch('/auth/logout',{method:'POST',headers:{'X-Requested-With':'mrd'}}); location.reload();};
   if(me.role!=='scanner'&&me.role!=='admin')$('nobatch').classList.add('hide');
-  refresh(); setInterval(()=>{ if(token)refresh(); },15000); }
+  refresh(); setInterval(()=>{ if(me)refresh(); },15000); };
 async function refresh(){
   const {batches}=await api('/api/batches?mine=1');
   $('mine').innerHTML=batches.map(b=>`<tr><td>${esc(b.opened_at.replace('T',' ').slice(0,16))}</td><td>${b.files_total}</td><td>${b.received}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td>${b.duplicate}</td></tr>`).join('')||'<tr><td colspan=6>No batches yet.</td></tr>';
@@ -79,14 +84,18 @@ function mkrow(f){ const el=document.createElement('div');el.className='file';el
   el.firstChild.textContent=f.name; $('files').appendChild(el); const bar=el.querySelector('i'),bd=el.querySelector('.badge'),rt=el.querySelector('a');
   const row={busy:false,pct:p=>bar.style.width=Math.round(p*100)+'%',set:(t,c)=>{bd.textContent=t;bd.className='badge '+(c||'');},retry:f2=>{rt.classList.remove('hide');rt.onclick=e=>{e.preventDefault();rt.classList.add('hide');f2();};}};
   return row; }
+async function finish(f,row,sha){ // /done only: the bytes are already in staging, so a busy file is never re-uploaded
+  try{ const d=await api('/api/batches/'+batch.batch_id+'/files/'+sha+'/done',{method:'POST'}); row.pct(1);
+    if(d.status==='duplicate')row.set('Already received','dup'); else row.set('Received','ok');
+  }catch(e){ if(e.busy){ row.set('Busy: try again in 10 minutes','err'); row.retry(()=>{row.busy=true;finish(f,row,sha);}); }
+    else{ row.set('Failed: '+e.message,'err'); row.retry(()=>upload(f,row)); } } row.busy=false; }
 async function upload(f,row){ row.busy=true; const id=Math.random(); batch.rows[id]=row;
   try{ row.set('Checking');const sha=await sha256(f,p=>row.pct(p*0.1));
     const ext=f.name.split('.').pop().toLowerCase(); const ct=f.type||TYPES[ext];
     const reg=await api('/api/batches/'+batch.batch_id+'/files',{method:'POST',body:JSON.stringify({sha256:sha,name:f.name,bytes:f.size,content_type:ct})});
     if(reg.duplicate){row.pct(1);row.set('Already received','dup');row.busy=false;return;}
     row.set('Uploading'); await put(reg.session_uri,f,ct,p=>row.pct(0.1+p*0.9));
-    const d=await api('/api/batches/'+batch.batch_id+'/files/'+sha+'/done',{method:'POST'}); row.pct(1);
-    if(d.status==='duplicate')row.set('Already received','dup'); else row.set('Received','ok');
+    await finish(f,row,sha); return;
   }catch(e){ row.set('Failed: '+e.message,'err'); row.retry(()=>upload(f,row)); } row.busy=false; }
 async function put(uri,f,ct,onp){ const total=f.size; let off=0, fails=0;
   while(off<total){ const end=Math.min(off+CHUNK,total);
