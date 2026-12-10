@@ -1,5 +1,5 @@
 """Batch and manifest logic. Pure functions over a store; no HTTP here."""
-import base64, os, re, secrets, datetime as dt
+import base64, hashlib, os, re, secrets, datetime as dt
 from common.store import update_json
 
 MAX_BYTES = 1 << 30
@@ -40,11 +40,34 @@ def file_kind(name, content_type):
     raise Reject(400, "This file type is not allowed. Please upload PDF, JPEG, PNG or TIFF files only.")
 
 
+def magic_ok(ext, head):
+    if ext == "pdf":
+        return head.startswith(b"%PDF-")
+    if ext == "jpg":
+        return head.startswith(b"\xff\xd8\xff")
+    if ext == "png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == "tif":
+        return head[:4] in (b"II*\x00", b"MM\x00*")
+    return False
+
+
+def _marker_ts(m):
+    return m["opened_at"].replace("-", "").replace(":", "")
+
+
+def op_prefix(email):
+    return "inbox/index/operator/" + hashlib.sha1(email.lower().encode()).hexdigest()[:16] + "/"
+
+
 def create_batch(store, user, site=None, note=None):
     bid = new_batch_id()
     m = {"batch_id": bid, "operator": user["email"], "site": site or user["site"], "note": (note or "")[:200],
          "opened_at": now(), "closed_at": None, "files": []}
     store.put_json(mkey(bid), m, if_generation=0)
+    name = f"{_marker_ts(m)}-{bid}"                      # index markers: listing never has to read every manifest
+    store.put_bytes(op_prefix(user["email"]) + name, b"")
+    store.put_bytes("inbox/index/all/" + name, b"")
     return m
 
 
@@ -62,16 +85,12 @@ def can_see(user, m):
 
 
 def list_batches(store, user, mine=True, limit=20):
+    prefix = op_prefix(user["email"]) if (mine or user["role"] not in ("reviewer", "admin")) else "inbox/index/all/"
     out = []
-    for k in reversed(store.list("inbox/batches/")):
-        if not k.endswith("/manifest.json"):
-            continue
-        m = store.get_json(k)
-        if m and ((not mine and user["role"] in ("reviewer", "admin")) or m["operator"] == user["email"]):
+    for k in reversed(store.list(prefix)[-limit:]):
+        m = store.get_json(mkey(k.rsplit("/", 1)[1].split("-", 1)[1]))
+        if m:
             out.append(summarise(m))
-            if len(out) >= limit:
-                break
-    out.sort(key=lambda s: s["opened_at"], reverse=True)
     return out
 
 
@@ -85,14 +104,14 @@ def summarise(m):
             c["received"] += 1
         elif s == "processed":
             c["received"] += 1; c["processed"] += 1
-        elif s in ("needs_attention", "failed"):
+        elif s in ("needs_attention", "failed") or (s == "uploading" and m["closed_at"]):
             c["received"] += 1; c["needs_attention"] += 1
     return {"batch_id": m["batch_id"], "operator": m["operator"], "site": m["site"], "note": m.get("note", ""),
             "opened_at": m["opened_at"], "closed_at": m["closed_at"], "files_total": len(m["files"]), **c}
 
 
 def register_file(store, bid, body, origin):
-    """Duplicate check, then open a resumable session. Returns dict for the API."""
+    """Duplicate check, then open a resumable session into a per-attempt staging key (promoted only after the server verifies the bytes)."""
     sha = (body.get("sha256") or "").lower()
     if not SHA_RE.match(sha):
         raise Reject(400, "The file fingerprint is not valid. Please reload the page and try again.")
@@ -103,7 +122,6 @@ def register_file(store, bid, body, origin):
         raise Reject(400, "This file is larger than 1 GB and cannot be uploaded.")
     ext, ct = file_kind(body.get("name"), body.get("content_type"))
     name = (body.get("name") or "file")[:200]
-    key = f"inbox/objects/{sha}.{ext}"
     state = {}
 
     def fn(m):
@@ -112,56 +130,72 @@ def register_file(store, bid, body, origin):
         if m["closed_at"]:
             raise Reject(409, "This batch is already finished. Please start a new batch.")
         prior = next((f for f in m["files"] if f["sha256"] == sha), None)
-        if prior:
+        if prior and prior["status"] != "uploading":
             state["dup_in_batch"] = True
             return m
-        dup = any(store.exists(f"inbox/objects/{sha}.{e}") for e in set(TYPES.values())) or store.other(MIRROR_BUCKET).exists(f"objects/{sha}.pdf")
-        state["dup"] = dup
-        m["files"].append({"sha256": sha, "original_name": name, "bytes": size, "content_type": ct, "ext": ext,
-                           "uploaded_at": now() if dup else None, "status": "duplicate" if dup else "uploading"})
+        if not prior:
+            dup = any(store.exists(f"inbox/objects/{sha}.{e}") for e in set(TYPES.values())) or store.other(MIRROR_BUCKET).exists(f"objects/{sha}.pdf")
+            state["dup"] = dup
+            prior = {"sha256": sha, "original_name": name, "bytes": size, "content_type": ct, "ext": ext,
+                     "uploaded_at": now() if dup else None, "status": "duplicate" if dup else "uploading"}
+            m["files"].append(prior)
+            if dup:
+                return m
+        prior.update(bytes=size, content_type=ct, ext=ext)          # a retry re-opens the session (new staging key)
+        prior["incoming"] = f"inbox/incoming/{bid}/{sha}-{secrets.token_hex(4)}.{ext}"
+        state["key"] = prior["incoming"]
         return m
     update_json(store, mkey(bid), fn)
     if state.get("dup_in_batch"):
         return {"duplicate": True, "same_batch": True}
-    if state["dup"]:
+    if state.get("dup"):
         return {"duplicate": True}
-    uri = store.resumable_session(key, ct, size, origin)
-    return {"duplicate": False, "session_uri": uri, "object": key}
+    uri = store.resumable_session(state["key"], ct, size, origin)
+    return {"duplicate": False, "session_uri": uri, "object": state["key"]}
 
 
 def file_done(store, bid, sha, queue_item=True):
+    """Verify the uploaded bytes on the server (size, SHA-256 against the claimed id, file signature), then promote to inbox/objects/."""
     sha = (sha or "").lower()
     if not SHA_RE.match(sha):
         raise Reject(400, "The file fingerprint is not valid.")
-    result = {}
+    m = store.get_json(mkey(bid))
+    f = next((x for x in (m or {}).get("files", []) if x["sha256"] == sha), None)
+    if not f:
+        raise Reject(404, "File not found in this batch.")
+    if f["status"] != "uploading":
+        return {"status": f["status"]}
+    inc = f.get("incoming")
+    meta = store.meta(inc) if inc else None
+    if not meta or meta["size"] != f["bytes"]:
+        raise Reject(409, "The upload did not finish correctly. Please retry this file.")
+    got, head = store.sha256_head(inc)
+    if got != sha:
+        raise Reject(409, "The uploaded file does not match what was selected. Please retry this file.")
+    if not magic_ok(f["ext"], head):
+        raise Reject(400, "This file is not a valid PDF, JPEG, PNG or TIFF.")
+    store.copy(inc, f"inbox/objects/{sha}.{f['ext']}")
 
-    def fn(m):
-        if m is None:
-            raise Reject(404, "Batch not found.")
-        f = next((x for x in m["files"] if x["sha256"] == sha), None)
-        if not f:
-            raise Reject(404, "File not found in this batch.")
-        if f["status"] in ("received", "queued", "processed", "duplicate"):
-            result["status"] = f["status"]
-            return m
-        key = f"inbox/objects/{sha}.{f['ext']}"
-        meta = store.meta(key)
-        if not meta or meta["size"] != f["bytes"]:
-            raise Reject(409, "The upload did not finish correctly. Please retry this file.")
-        f.update(status="received", uploaded_at=now(), md5=meta.get("md5"), crc32c=meta.get("crc32c"))
-        result["status"] = "received"
-        return m
+    def fn(cur):
+        x = next(y for y in cur["files"] if y["sha256"] == sha)
+        if x["status"] == "uploading":
+            x.update(status="received", uploaded_at=now(), md5=meta.get("md5"), crc32c=meta.get("crc32c"))
+        return cur
     update_json(store, mkey(bid), fn)
-    if queue_item and result["status"] == "received":
+    if queue_item:
         store.put_json(f"work/queue/{bid}/{sha}.json", {"batch_id": bid, "sha256": sha, "queued_at": now()})
-    return result
+    return {"status": "received"}
 
 
 def close_batch(store, bid):
+    """Returns (manifest, newly_closed)."""
+    state = {}
+
     def fn(m):
         if m is None:
             raise Reject(404, "Batch not found.")
-        if not m["closed_at"]:
+        state["new"] = not m["closed_at"]
+        if state["new"]:
             m["closed_at"] = now()
         return m
-    return update_json(store, mkey(bid), fn)
+    return update_json(store, mkey(bid), fn), state["new"]

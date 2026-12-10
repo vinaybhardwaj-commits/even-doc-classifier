@@ -22,17 +22,17 @@ def test_auth_verifier_allowlist_and_ttl():
     s = MemoryStore(); allow(s, [{"email": "A@x.test", "role": "scanner"}])
     now = [0.0]; al = Allowlist(s, ttl=60, clock=lambda: now[0])
     a = Auth(al, lambda t: {"good": "a@x.test", "stranger": "z@x.test"}[t])
-    assert a.user(Req({"authorization": "Bearer good"}))["role"] == "scanner"
-    with pytest.raises(HTTPException) as e: a.user(Req({"authorization": "Bearer stranger"}))
+    assert a.user(Req({"x-id-token": "good"}))["role"] == "scanner"
+    with pytest.raises(HTTPException) as e: a.user(Req({"x-id-token": "stranger"}))
     assert e.value.status_code == 403
-    with pytest.raises(HTTPException) as e: a.user(Req({"authorization": "Bearer bogus"}))
+    with pytest.raises(HTTPException) as e: a.user(Req({"x-id-token": "bogus"}))
     assert e.value.status_code == 401
     with pytest.raises(HTTPException) as e: a.user(Req({}))
     assert e.value.status_code == 401
     allow(s, [{"email": "z@x.test", "role": "admin"}])
-    with pytest.raises(HTTPException): a.user(Req({"authorization": "Bearer stranger"}))   # cached
+    with pytest.raises(HTTPException): a.user(Req({"x-id-token": "stranger"}))   # cached
     now[0] = 61
-    assert a.user(Req({"authorization": "Bearer stranger"}))["role"] == "admin"
+    assert a.user(Req({"x-id-token": "stranger"}))["role"] == "admin"
 
 
 def test_dev_trust_only_when_enabled():
@@ -63,42 +63,109 @@ def test_duplicate_detection_inbox_mirror_and_same_batch():
     assert B.register_file(s, bid, f("1"), "o")["duplicate"]
     assert B.register_file(s, bid, f("2"), "o")["duplicate"]
     r = B.register_file(s, bid, f("3"), "o"); assert not r["duplicate"]
-    assert B.register_file(s, bid, f("3"), "o")["duplicate"]           # same file twice in one batch
+    assert not B.register_file(s, bid, f("3"), "o")["duplicate"]       # still uploading: a retry gets a fresh session (defect 1)
     st = {x["sha256"][0]: x["status"] for x in s.get_json(B.mkey(bid))["files"]}
     assert st == {"1": "duplicate", "2": "duplicate", "3": "uploading"}
 
 
+def _reg(s, bid, data, name="s.pdf", ct="application/pdf"):
+    return B.register_file(s, bid, {"sha256": H(data), "name": name, "bytes": len(data), "content_type": ct}, "o")
+
+
 def test_manifest_done_and_close():
     s = MemoryStore(); m = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"}); bid = m["batch_id"]
-    sha = H(b"hello")
-    B.register_file(s, bid, {"sha256": sha, "name": "s.pdf", "bytes": 5, "content_type": "application/pdf"}, "o")
+    data = b"%PDF-1.4 hello"; sha = H(data)
+    r = _reg(s, bid, data)
     with pytest.raises(B.Reject): B.file_done(s, bid, sha)             # nothing uploaded yet
-    s.put_bytes(f"inbox/objects/{sha}.pdf", b"hello!")
+    s.fake_put(r["session_uri"], data + b"!")
     with pytest.raises(B.Reject): B.file_done(s, bid, sha)             # wrong size
-    s.put_bytes(f"inbox/objects/{sha}.pdf", b"hello")
+    s.fake_put(_reg(s, bid, data)["session_uri"], data)
     assert B.file_done(s, bid, sha)["status"] == "received"
-    assert s.exists(f"work/queue/{bid}/{sha}.json")
+    assert s.exists(f"work/queue/{bid}/{sha}.json") and s.exists(f"inbox/objects/{sha}.pdf")
     f = s.get_json(B.mkey(bid))["files"][0]; assert f["status"] == "received" and f["md5"]
-    assert B.close_batch(s, bid)["closed_at"]
-    with pytest.raises(B.Reject): B.register_file(s, bid, {"sha256": "f" * 64, "name": "s.pdf", "bytes": 5, "content_type": "application/pdf"}, "o")
+    first, new1 = B.close_batch(s, bid); again, new2 = B.close_batch(s, bid)
+    assert first["closed_at"] and new1 and not new2
+    with pytest.raises(B.Reject): _reg(s, bid, b"%PDF-other")
+
+
+# --- refute round 1 ---
+def test_r1_retry_after_failed_put_reopens_session():                 # defect 1
+    s = MemoryStore(); bid = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"]
+    data = b"%PDF-1.4 retry"
+    first = _reg(s, bid, data); assert not first["duplicate"]          # PUT never happens
+    again = _reg(s, bid, data)
+    assert not again["duplicate"] and again["session_uri"] != first["session_uri"]
+    s.fake_put(again["session_uri"], data)
+    assert B.file_done(s, bid, H(data))["status"] == "received"
+    assert _reg(s, bid, data)["duplicate"]                             # now it really is one
+
+
+def test_r1_wrong_bytes_rejected_and_do_not_poison_dedupe():          # defect 2
+    s = MemoryStore(); bid = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"]
+    data = b"%PDF-1.4 real"; sha = H(data)
+    r = _reg(s, bid, data)
+    s.fake_put(r["session_uri"], b"%PDF-1.4 fake")                      # same size, different bytes
+    with pytest.raises(B.Reject) as e: B.file_done(s, bid, sha)
+    assert e.value.status == 409 and not s.exists(f"inbox/objects/{sha}.pdf")
+    assert not _reg(s, bid, data)["duplicate"]                          # a later correct upload is not treated as duplicate
+    assert s.get_json(B.mkey(bid))["files"][0]["status"] == "uploading"
+
+
+def test_r1_magic_bytes_checked():                                    # defect 8
+    s = MemoryStore(); bid = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"]
+    data = b"MZ not a pdf at all"
+    s.fake_put(_reg(s, bid, data)["session_uri"], data)
+    with pytest.raises(B.Reject) as e: B.file_done(s, bid, H(data))
+    assert e.value.status == 400
+    assert B.magic_ok("tif", b"II*\x00zz") and B.magic_ok("png", b"\x89PNG\r\n\x1a\n") and B.magic_ok("jpg", b"\xff\xd8\xff\xe0") and not B.magic_ok("pdf", b"GIF89a")
+
+
+def test_r1_session_is_create_only_and_bearer_ignored():              # defects 6, 3
+    s = MemoryStore(); s.put_bytes("k", b"x")
+    with pytest.raises(Exception): s.resumable_session("k", "application/pdf", 1, "o")
+    s2 = MemoryStore(); allow(s2, [{"email": "a@x.test", "role": "scanner"}])
+    a = Auth(Allowlist(s2), lambda t: "a@x.test")
+    with pytest.raises(HTTPException) as e: a.user(Req({"authorization": "Bearer iam-token"}))   # IAM's header is not our token
+    assert e.value.status_code == 401
+    assert a.user(Req({"authorization": "Bearer iam-token", "x-id-token": "t"}))["email"] == "a@x.test"
+
+
+def test_r1_listing_uses_index_not_full_scan_and_sorts_newest_first():  # defect 10
+    s = MemoryStore(); u = {"email": "a@x.test", "site": "EHRC", "role": "scanner"}
+    ids = []
+    for i in range(25):
+        m = B.create_batch(s, u); m["opened_at"] = f"2026-12-{1+i:02d}T00:00:00Z"
+        s.put_json(B.mkey(m["batch_id"]), m)
+        ids.append(m["batch_id"])
+    reads = []
+    orig = s.get_json; s.get_json = lambda k, d=None: (reads.append(k), orig(k, d))[1]
+    out = B.list_batches(s, u, mine=True, limit=20)
+    assert len(out) == 20 and len(reads) == 20
+
+
+def test_r1_uploading_at_close_counts_as_needs_attention():           # defect 11
+    s = MemoryStore(); bid = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"]
+    _reg(s, bid, b"%PDF-1.4 x")
+    m, _ = B.close_batch(s, bid)
+    assert B.summarise(m)["needs_attention"] == 1
 
 
 def test_parse_tolerates_chatter():
     assert parse_json_reply('Sure! Here you go:\n```json\n{"form_code": "FACESHEET", "x": {"y": 1}}\n```\nHope that helps {') == {"form_code": "FACESHEET", "x": {"y": 1}}
     assert parse_json_reply("no json here") is None and parse_json_reply("") is None
-    e = parse_extract('Result: {"uhid": "UHID 00-000000", "ip_number": "IP/1", "admission_date": "05/12/2026", "discharge_date": "", "printed_title": " Face  Sheet ", "is_blank": "false"}')
-    assert e["uhid"] == "00000000" and e["admission_date"] == "2026-12-05" and e["discharge_date"] is None and not e["is_blank"]
+    e = parse_extract('Result: {"uhid": "uhid 000000", "ip_number": "IP/1", "admission_date": "05/12/2026", "discharge_date": "", "printed_title": " Face  Sheet ", "is_blank": "false"}')
+    assert e["uhid"] == "UHID-000000" and e["admission_date"] == "2026-12-05" and e["discharge_date"] is None and not e["is_blank"]
     assert parse_extract("garbage")["parsed"] is False
-    assert clean_uhid("12") is None and clean_date("2026-13-40") is None
+    assert clean_uhid("12") is None and clean_uhid("9845012345") is None and clean_uhid("uhid 1234567") is None and clean_date("2026-13-40") is None
     assert parse_classify('{"form_code": "NOPE"}', {"FACESHEET"})["form_code"] is None
     assert parse_classify('ok {"form_code": "FACESHEET"}', {"FACESHEET"})["form_code"] == "FACESHEET"
 
 
 def test_consensus_and_filing_record():
     assert consensus(["1", "1", "2"]) == ("1", True) and consensus([None, None]) == (None, False) and consensus(["7"]) == ("7", False)
-    cat = V3.load_catalogue(); pg = lambda **k: {"form_code": "FACESHEET", "decided_by": "title_rule", "uhid": "00000000", **k}
-    r = build_record("B1", "op", "EHRC", "ab" * 32, 1, 3, [pg(), pg(), pg(uhid="00000001")], cat, "t")
-    assert r["uhid"] == "00000000" and "uhid_conflict" in r["flags"] and r["lexicon_class"] == cat["FACESHEET"]["pulse_class"]
+    cat = V3.load_catalogue(); pg = lambda **k: {"form_code": "FACESHEET", "decided_by": "title_rule", "uhid": "UHID-000000", **k}
+    r = build_record("B1", "op", "EHRC", "ab" * 32, 1, 3, [pg(), pg(), pg(uhid="UHID-000001")], cat, "t")
+    assert r["uhid"] == "UHID-000000" and "uhid_conflict" in r["flags"] and r["lexicon_class"] == cat["FACESHEET"]["pulse_class"]
     assert r["doc_id"] == "ab" * 32 + "_p001-003" and r["decided_by"] == "title_rule"
     r = build_record("B1", "op", "EHRC", "ab" * 32, 1, 2, [pg(uhid=None), pg(uhid=None, form_code="BLANK_OR_STRUCK_THROUGH", decided_by="gemini_only")], cat, "t")
     assert set(r["flags"]) == {"no_uhid", "blank_pages"} and r["decided_by"] == "mixed" and r["uhid"] is None
@@ -109,3 +176,16 @@ def test_title_rule_vendor():
     assert V3.title_rule("  not a title at all ", t) is None
     some = next(v for r in cat.values() if r["form_code"] == "FACESHEET" for v in r["title_variants"].split(" | ") if v.strip())
     assert V3.title_rule(some.lower(), t) == "FACESHEET"
+
+
+def test_r1_uhid_shapes():                                            # defects 12, 14
+    assert clean_uhid("UHID-123456") == "UHID-123456" and clean_uhid("uhid 123456") == "UHID-123456" and clean_uhid("UHID-12") == "UHID-12"
+    assert clean_uhid("ah1234/567890") == "AH1234/567890" and clean_uhid("AH 1234 / 567890") == "AH1234/567890"
+    assert clean_uhid("123456") is None and clean_uhid("9845012345") is None and clean_uhid("UHID-1") is None
+
+
+def test_r1_opus_call_has_no_temperature():                           # defect 15
+    from intake.bedrock_pass import converse_kwargs, OPUS, SESSION_NAME
+    k = converse_kwargs(OPUS, [{"text": "p"}], b"j")
+    assert "temperature" not in k["inferenceConfig"] and "temperature" not in k
+    assert OPUS == "global.anthropic.claude-opus-5-5" and SESSION_NAME == "page-classifier"

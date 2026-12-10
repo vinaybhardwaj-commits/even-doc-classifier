@@ -18,7 +18,7 @@ build upload mrd-upload
 build intake mrd-intake
 gcloud run deploy mrd-upload --image "$REG/mrd-upload:$TAG" --project "$PROJECT" --region "$REGION" \
   --min-instances 0 --max-instances 3 --memory 1Gi --no-allow-unauthenticated \
-  --set-env-vars "GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID,INBOX_BUCKET=clinical-infra-mrd-inbox,GCP_PROJECT=$PROJECT,REGION=$REGION,INTAKE_JOB=mrd-intake"
+  --set-env-vars "GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID,SERVICE_ORIGIN=${SERVICE_ORIGIN:-},INBOX_BUCKET=clinical-infra-mrd-inbox,GCP_PROJECT=$PROJECT,REGION=$REGION,INTAKE_JOB=mrd-intake"
 gcloud run jobs deploy mrd-intake --image "$REG/mrd-intake:$TAG" --project "$PROJECT" --region "$REGION" \
   --memory 4Gi --cpu 2 --task-timeout 3600s --max-retries 0 --set-env-vars "INBOX_BUCKET=clinical-infra-mrd-inbox"
 echo "deployed $TAG. Service URL:"; gcloud run services describe mrd-upload --project "$PROJECT" --region "$REGION" --format 'value(status.url)'

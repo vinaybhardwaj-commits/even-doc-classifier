@@ -8,18 +8,35 @@ from .parse import parse_classify
 from .vendor import classifier_v3 as V3
 
 SONNET = "global.anthropic.claude-sonnet-5-5"
+OPUS = "global.anthropic.claude-opus-5-5"
+SESSION_NAME = "page-classifier"
 REGION = "ap-south-1"
 
 
+def converse_kwargs(model, system, jpeg):
+    """No temperature: Opus 5.5 on Bedrock rejects it."""
+    return dict(modelId=model, system=system, inferenceConfig={"maxTokens": 500},
+                messages=[{"role": "user", "content": [{"image": {"format": "jpeg", "source": {"bytes": jpeg}}},
+                                                        {"text": "Classify this page. Reply with only the JSON object, no other words."}]}])
+
+
+def _session():
+    import boto3, botocore.session
+    bs = botocore.session.get_session()
+    bs.set_config_variable("profile", "bedrock")
+    try:
+        bs.full_config["profiles"]["bedrock"]["role_session_name"] = SESSION_NAME
+    except KeyError:
+        pass
+    return boto3.Session(botocore_session=bs)
+
+
 def _caller(model, prompt):
-    import boto3
-    rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name=REGION)
+    rt = _session().client("bedrock-runtime", region_name=REGION)
     system = [{"text": prompt}]
 
     def call(jpeg):
-        r = rt.converse(modelId=model, system=system, inferenceConfig={"maxTokens": 500},
-                        messages=[{"role": "user", "content": [{"image": {"format": "jpeg", "source": {"bytes": jpeg}}},
-                                                                {"text": "Classify this page. Reply with only the JSON object, no other words."}]}])
+        r = rt.converse(**converse_kwargs(model, system, jpeg))
         return next(b["text"] for b in r["output"]["message"]["content"] if "text" in b)
     return call
 
@@ -65,12 +82,14 @@ def refile(store, batch_id, done):
         old = store.get_json(k)
         a, b = old["pages"]
         pp = [p for p in pages if p["sha256"] == old["sha256"]][a - 1:b]
+        if len(pp) != b - a + 1:
+            continue                       # never rebuild a record from missing pages
         new = build_record(batch_id, old["operator"], old["site"], old["sha256"], a, b, pp, cat, old["created_at"])
         store.put_json(k, new)
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(); ap.add_argument("batch_id"); ap.add_argument("--opus-model", default=os.environ.get("OPUS_MODEL"))
+    ap = argparse.ArgumentParser(); ap.add_argument("batch_id"); ap.add_argument("--opus-model", default=os.environ.get("OPUS_MODEL", OPUS))
     a = ap.parse_args(argv)
     store = GcsStore(os.environ.get("INBOX_BUCKET", "clinical-infra-mrd-inbox"))
     prompt, codes = V3.catalogue_prompt()

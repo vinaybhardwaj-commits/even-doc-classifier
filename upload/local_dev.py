@@ -24,7 +24,7 @@ def run_intake(bid: str):
     from intake.pipeline import run_batch
 
     class Stub:
-        def extract(self, j): return _json.dumps({"uhid": "00000000", "printed_title": "", "is_blank": False})
+        def extract(self, j): return _json.dumps({"uhid": "UHID-000000", "printed_title": "", "is_blank": False})
         def classify(self, j): return _json.dumps({"form_code": "FACESHEET"})
     return run_batch(store, bid, Stub(), workers=2)
 

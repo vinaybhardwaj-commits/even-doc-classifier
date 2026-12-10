@@ -11,7 +11,7 @@ log = logging.getLogger("mrd.upload")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_id=None):
+def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_id=None, service_origin=None):
     store = store or GcsStore(os.environ.get("INBOX_BUCKET", "clinical-infra-mrd-inbox"))
     client_id = client_id if client_id is not None else os.environ.get("GOOGLE_CLIENT_ID", "")
     verifier = verifier or google_verifier(client_id)
@@ -28,13 +28,19 @@ def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_i
     def me(request):
         return auth.user(request)
 
-    def origin(request):
-        return request.headers.get("origin") or str(request.base_url).rstrip("/")
+    configured_origin = (service_origin or os.environ.get("SERVICE_ORIGIN", "")).rstrip("/")
 
-    def mine_batch(request, bid):
+    def origin(request):
+        # Never trust the client's Origin header for the GCS session; fall back to the server-seen base URL only if unconfigured.
+        return configured_origin or str(request.base_url).rstrip("/")
+
+    def mine_batch(request, bid, write=False):
         u = me(request)
         m = B.get_batch(store, bid)
-        if not B.can_see(u, m):
+        if write:      # reviewers are read-only; only the batch owner or an admin may change a batch
+            if not (m["operator"] == u["email"] and u["role"] in ("scanner", "admin")) and u["role"] != "admin":
+                raise HTTPException(403, "Only the operator who started this batch can change it.")
+        elif not B.can_see(u, m):
             raise HTTPException(403, "This batch belongs to another operator.")
         return u, m
 
@@ -75,24 +81,24 @@ def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_i
 
     @app.post("/api/batches/{bid}/files")
     async def api_file(request: Request, bid: str):
-        mine_batch(request, bid)
+        mine_batch(request, bid, write=True)
         r = B.register_file(store, bid, await request.json(), origin(request))
         log.info("file registered batch=%s duplicate=%s", bid, r["duplicate"])
         return r
 
     @app.post("/api/batches/{bid}/files/{sha}/done")
     def api_done(request: Request, bid: str, sha: str):
-        mine_batch(request, bid)
+        mine_batch(request, bid, write=True)
         r = B.file_done(store, bid, sha)
         log.info("file done batch=%s sha=%s status=%s", bid, sha[:12], r["status"])
         return r
 
     @app.post("/api/batches/{bid}/close")
     def api_close(request: Request, bid: str):
-        mine_batch(request, bid)
-        m = B.close_batch(store, bid)
+        mine_batch(request, bid, write=True)
+        m, newly = B.close_batch(store, bid)
         started = False
-        if any(f["status"] in ("received", "queued") for f in m["files"]):
+        if newly and any(f["status"] in ("received", "queued") for f in m["files"]):
             try:
                 started = bool(trigger(bid))
             except Exception:

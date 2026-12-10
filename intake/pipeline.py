@@ -91,8 +91,16 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
             store.put_json(f"filed/records/{batch_id}/{r['doc_id']}.json", r)
         bad = any(p["error"] for p in pages)
         status[sha] = "needs_attention" if bad else "processed"
-    store.put_bytes(f"{base}/pages.jsonl", "".join(json.dumps(r, sort_keys=True) + "\n" for r in all_pages).encode(), "application/x-ndjson")
-    store.put_bytes(f"{base}/needs_second_read.jsonl", "".join(json.dumps(r, sort_keys=True) + "\n" for r in second).encode(), "application/x-ndjson")
+    # Merge with earlier runs (a --sha256 rerun must not drop the other files' rows).
+    def merged(name, new):
+        key = f"{base}/{name}"
+        old = [json.loads(l) for l in store.get_bytes(key).decode().splitlines() if l.strip()] if store.exists(key) else []
+        rows = [r for r in old if r["sha256"] not in set(status)] + new
+        rows.sort(key=lambda r: (r["sha256"], r["page"]))
+        store.put_bytes(key, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows).encode(), "application/x-ndjson")
+        return rows
+    all_rows = merged("pages.jsonl", all_pages)
+    second_rows = merged("needs_second_read.jsonl", second)
 
     def upd(cur):
         for f in cur["files"]:
@@ -103,7 +111,7 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
     flags = collections.Counter(fl for r in records for fl in r["flags"])
     summary = {"batch_id": batch_id, "completed_at": now(), "files": len(m["files"]), "files_processed": sum(1 for s in status.values() if s == "processed"),
                "files_needs_attention": sum(1 for s in status.values() if s != "processed"), "duplicates": sum(1 for f in m["files"] if f["status"] == "duplicate"),
-               "pages": len(all_pages), "documents": len(records), "pages_needing_second_read": len(second), "flags": dict(flags)}
+               "pages": len(all_rows), "documents": len(records), "pages_needing_second_read": len(second_rows), "flags": dict(flags)}
     store.put_json(f"filed/summaries/{batch_id}.json", summary)
     log.info("batch done batch=%s %s", batch_id, json.dumps({k: v for k, v in summary.items() if k != "flags"}))
     return summary

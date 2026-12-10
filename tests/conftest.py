@@ -39,7 +39,7 @@ def client(store, triggered):
 
 
 def hdr(email):
-    return {"Authorization": f"Bearer tok:{email}"}
+    return {"X-Id-Token": f"tok:{email}"}
 
 
 class StubReader:

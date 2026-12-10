@@ -56,7 +56,22 @@ class MemoryStore:
     def list(self, prefix):
         return sorted(k for (b, k) in self.data if b == self.bucket and k.startswith(prefix))
 
+    def sha256_head(self, key, n=16):
+        b = self.get_bytes(key)
+        return hashlib.sha256(b).hexdigest(), b[:n]
+
+    def copy(self, src, dst):
+        """Copy within the bucket; never overwrites an existing destination. Returns True if copied."""
+        with self._lock:
+            if self.exists(dst):
+                return False
+            o = self.data[(self.bucket, src)]
+            self.data[(self.bucket, dst)] = {**o, "gen": 1}
+            return True
+
     def resumable_session(self, key, content_type, size, origin):
+        if self.exists(key):
+            raise PreconditionFailed(key)       # mirrors if_generation_match=0
         uri = f"fake://{self.bucket}/{key}?s={len(self.sessions)}"
         self.sessions[uri] = {"key": key, "size": size, "origin": origin}
         return uri
@@ -111,8 +126,28 @@ class GcsStore:
     def list(self, prefix):
         return sorted(b.name for b in self.client.list_blobs(self.bucket, prefix=prefix))
 
+    def sha256_head(self, key, n=16):
+        h, head = hashlib.sha256(), b""
+        with self.b.blob(key).open("rb", chunk_size=8 << 20) as fh:
+            while True:
+                c = fh.read(8 << 20)
+                if not c:
+                    break
+                if not head:
+                    head = c[:n]
+                h.update(c)
+        return h.hexdigest(), head
+
+    def copy(self, src, dst):
+        from google.api_core.exceptions import PreconditionFailed as PF
+        try:
+            self.b.copy_blob(self.b.blob(src), self.b, dst, if_generation_match=0)
+            return True
+        except PF:
+            return False
+
     def resumable_session(self, key, content_type, size, origin):
-        return self.b.blob(key).create_resumable_upload_session(content_type=content_type, size=size, origin=origin)
+        return self.b.blob(key).create_resumable_upload_session(content_type=content_type, size=size, origin=origin, if_generation_match=0)
 
 
 def update_json(store, key, fn, tries=8):

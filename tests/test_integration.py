@@ -45,8 +45,8 @@ def test_three_file_batch_with_duplicate_end_to_end(client, store, triggered):
     order = [x for x in store.get_json(f"inbox/batches/{bid}/manifest.json")["files"] if x["status"] == "received"]
     sizes = {f["sha256"]: n for f, n in zip(order, (3 if order[0]["sha256"] == sha_a else 2, 2 if order[0]["sha256"] == sha_a else 3))}
     n_pages = sizes[order[0]["sha256"]]
-    extracts = [ex(printed_title=title, uhid="UHID 00000000", ip_number="IP1", admission_date="2026-12-01")] + \
-               [ex(uhid="00000000")] * (n_pages - 1) + [ex(uhid="00000000"), ex(is_blank=True)][: sizes[order[1]["sha256"]]]
+    extracts = [ex(printed_title=title, uhid="UHID-000000", ip_number="IP1", admission_date="2026-12-01")] + \
+               [ex(uhid="UHID-000000")] * (n_pages - 1) + [ex(uhid="UHID-000000"), ex(is_blank=True)][: sizes[order[1]["sha256"]]]
     classifies = ["noise {\"form_code\": \"DISCHARGE_SUMMARY\"}"] * 5
     summary = run_batch(store, bid, StubReader(extracts, classifies), workers=1)
     assert summary["pages"] == 5 and summary["documents"] == 2 and summary["duplicates"] == 0 and summary["files_processed"] == 2
@@ -56,7 +56,7 @@ def test_three_file_batch_with_duplicate_end_to_end(client, store, triggered):
     assert len(store.get_bytes(f"work/intake/{bid}/needs_second_read.jsonl").splitlines()) == 4
     assert store.exists(f"work/intake/{bid}/{sha_a}/p001.jpg")
     recs = [store.get_json(k) for k in store.list(f"filed/records/{bid}/")]
-    assert len(recs) == 2 and all(r["uhid"] == "00000000" and r["source_batch"] == bid and r["operator"] == SC for r in recs)
+    assert len(recs) == 2 and all(r["uhid"] == "UHID-000000" and r["source_batch"] == bid and r["operator"] == SC for r in recs)
     m = store.get_json(f"inbox/batches/{bid}/manifest.json")
     assert sorted(f["status"] for f in m["files"]) == ["processed", "processed"]
     # reviewer view
@@ -69,12 +69,16 @@ def test_three_file_batch_with_duplicate_end_to_end(client, store, triggered):
     assert "/" in client.get("/").text and "Finish batch" in client.get("/").text
 
 
+def ingest(store, bid, data):
+    from upload import batches as B
+    r = B.register_file(store, bid, {"sha256": H(data), "name": "d.pdf", "bytes": len(data), "content_type": "application/pdf"}, "o")
+    store.fake_put(r["session_uri"], data); B.file_done(store, bid, H(data)); return H(data)
+
+
 def test_intake_three_page_dummy_pdf_with_failures_flagged(store):
     from upload import batches as B
     m = B.create_batch(store, {"email": SC, "site": "EHRC"}); bid = m["batch_id"]
-    data = make_pdf(3); sha = H(data)
-    B.register_file(store, bid, {"sha256": sha, "name": "d.pdf", "bytes": len(data), "content_type": "application/pdf"}, "o")
-    store.put_bytes(f"inbox/objects/{sha}.pdf", data); B.file_done(store, bid, sha)
+    sha = ingest(store, bid, make_pdf(3))
     class Flaky(StubReader):
         def extract(self, j): raise RuntimeError("boom")
     s = run_batch(store, bid, Flaky([], ['{"form_code": "FACESHEET"}'] * 3), workers=1)
@@ -86,12 +90,43 @@ def test_bedrock_pass_completes_second_reads(store):
     from upload import batches as B
     from intake.bedrock_pass import run
     m = B.create_batch(store, {"email": SC, "site": "EHRC"}); bid = m["batch_id"]
-    data = make_pdf(2); sha = H(data)
-    B.register_file(store, bid, {"sha256": sha, "name": "d.pdf", "bytes": len(data), "content_type": "application/pdf"}, "o")
-    store.put_bytes(f"inbox/objects/{sha}.pdf", data); B.file_done(store, bid, sha)
-    run_batch(store, bid, StubReader(['{"uhid":"00000000"}'] * 2, ['{"form_code": "FACESHEET"}', '{"form_code": "FACESHEET"}']), workers=1)
+    sha = ingest(store, bid, make_pdf(2))
+    run_batch(store, bid, StubReader(['{"uhid":"UHID-000000"}'] * 2, ['{"form_code": "FACESHEET"}', '{"form_code": "FACESHEET"}']), workers=1)
     codes = V3.catalogue_prompt()[1]
     n = run(store, bid, lambda j: '{"form_code": "FACESHEET"}', None, codes)
     assert n == 2
     rec = store.get_json(store.list(f"filed/records/{bid}/")[0])
     assert rec["decided_by"] == "readers_agree" and rec["form_code"] == "FACESHEET"
+
+
+def test_r1_reviewer_is_read_only_and_origin_and_close_once(client, store, triggered):   # defects 4, 7, 9
+    bid = client.post("/api/batches", json={}, headers=hdr(SC)).json()["batch_id"]
+    d = make_pdf(1, "r"); sha = H(d)
+    body = {"sha256": sha, "name": "r.pdf", "bytes": len(d), "content_type": "application/pdf"}
+    assert client.post(f"/api/batches/{bid}/files", json=body, headers=hdr(RV)).status_code == 403
+    assert client.post(f"/api/batches/{bid}/files/{sha}/done", headers=hdr(RV)).status_code == 403
+    assert client.post(f"/api/batches/{bid}/close", headers=hdr(RV)).status_code == 403
+    assert client.post("/api/batches", json={}, headers=hdr(RV)).status_code == 403
+    assert client.get(f"/api/batches/{bid}", headers=hdr(RV)).status_code == 200
+    # session origin is the configured one, not the client's header
+    j = client.post(f"/api/batches/{bid}/files", json=body, headers={**hdr(SC), "Origin": "https://evil.example"}).json()
+    assert store.sessions[j["session_uri"]]["origin"] != "https://evil.example"
+    store.fake_put(j["session_uri"], d); client.post(f"/api/batches/{bid}/files/{sha}/done", headers=hdr(SC))
+    client.post(f"/api/batches/{bid}/close", headers=hdr(SC)); client.post(f"/api/batches/{bid}/close", headers=hdr(SC))
+    assert triggered == [bid]
+
+
+def test_r1_sha_rerun_merges_instead_of_overwriting(store):           # defect 5
+    from upload import batches as B
+    from intake.bedrock_pass import run
+    bid = B.create_batch(store, {"email": SC, "site": "EHRC"})["batch_id"]
+    a, b = ingest(store, bid, make_pdf(2, "a")), ingest(store, bid, make_pdf(2, "b"))
+    ok = lambda n: StubReader(['{"uhid":"UHID-000000"}'] * n, ['{"form_code": "FACESHEET"}'] * n)
+    run_batch(store, bid, ok(4), workers=1)
+    run_batch(store, bid, ok(2), workers=1, only_sha=a)
+    pages = [json.loads(l) for l in store.get_bytes(f"work/intake/{bid}/pages.jsonl").decode().splitlines()]
+    assert len(pages) == 4 and {p["sha256"] for p in pages} == {a, b}
+    assert len(store.get_bytes(f"work/intake/{bid}/needs_second_read.jsonl").splitlines()) == 4
+    run(store, bid, lambda j: '{"form_code": "FACESHEET"}', None, V3.catalogue_prompt()[1])
+    recs = [store.get_json(k) for k in store.list(f"filed/records/{bid}/")]
+    assert len(recs) == 2 and all(r["decided_by"] == "readers_agree" for r in recs)

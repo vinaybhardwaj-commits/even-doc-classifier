@@ -36,10 +36,11 @@ h2{margin:18px 0 6px;font-size:17px}#msg{color:#b00020;min-height:1.3em}.hide{di
 const CHUNK=8*1024*1024, MAX=1024**3, OK=/\.(pdf|jpe?g|png|tiff?)$/i;
 const TYPES={pdf:'application/pdf',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',tif:'image/tiff',tiff:'image/tiff'};
 let token=null, me=null, batch=null;
+const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=id=>document.getElementById(id);
 const say=t=>$('msg').textContent=t||'';
 async function api(path,opt={}){
-  const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,...(opt.headers||{})}});
+  const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json','X-Id-Token':token,...(opt.headers||{})}});
   const j=await r.json().catch(()=>({}));
   if(!r.ok){ if(r.status===401){token=null;$('app').classList.add('hide');$('signin').classList.remove('hide');}
     throw new Error(j.error||j.detail||'Something went wrong. Please try again.'); }
@@ -55,13 +56,13 @@ async function onSignin(resp){ token=resp.credential;
   refresh(); setInterval(()=>{ if(token)refresh(); },15000); }
 async function refresh(){
   const {batches}=await api('/api/batches?mine=1');
-  $('mine').innerHTML=batches.map(b=>`<tr><td>${b.opened_at.replace('T',' ').slice(0,16)}</td><td>${b.files_total}</td><td>${b.received}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td>${b.duplicate}</td></tr>`).join('')||'<tr><td colspan=6>No batches yet.</td></tr>';
+  $('mine').innerHTML=batches.map(b=>`<tr><td>${esc(b.opened_at.replace('T',' ').slice(0,16))}</td><td>${b.files_total}</td><td>${b.received}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td>${b.duplicate}</td></tr>`).join('')||'<tr><td colspan=6>No batches yet.</td></tr>';
   if(me.role==='reviewer'||me.role==='admin'){ $('review').classList.remove('hide');
     const a=await api('/api/batches?mine=0');
-    $('all').innerHTML=a.batches.map(b=>`<tr><td>${b.batch_id}</td><td>${b.operator}</td><td>${b.files_total}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td><button class="sec" onclick="docs('${b.batch_id}')">Results</button></td></tr>`).join(''); } }
+    $('all').innerHTML=a.batches.map(b=>`<tr><td>${esc(b.batch_id)}</td><td>${esc(b.operator)}</td><td>${b.files_total}</td><td>${b.processed}</td><td>${b.needs_attention}</td><td><button class="sec" onclick="docs('${esc(b.batch_id)}')">Results</button></td></tr>`).join(''); } }
 async function docs(id){ const r=await api('/api/review/batches/'+id+'/documents');
-  $('docs').innerHTML='<h2>Batch '+id+'</h2><table><tr><th>Document</th><th>Pages</th><th>Type</th><th>Patient ID found</th><th>Admission</th><th>Flags</th></tr>'+
-  r.documents.map(d=>`<tr><td>${d.doc_id.slice(0,12)}…</td><td>${d.pages.join('-')}</td><td>${d.lexicon_class} / ${d.form_code}</td><td>${d.uhid_found?'yes':'no'}</td><td>${d.admission_matched?'matched':d.admission_found?'found':'no'}</td><td>${d.flags.join(', ')}</td></tr>`).join('')+'</table>'; }
+  $('docs').innerHTML='<h2>Batch '+esc(id)+'</h2><table><tr><th>Document</th><th>Pages</th><th>Type</th><th>Patient ID found</th><th>Admission</th><th>Flags</th></tr>'+
+  r.documents.map(d=>`<tr><td>${esc(d.doc_id.slice(0,12))}…</td><td>${esc(d.pages.join('-'))}</td><td>${esc(d.lexicon_class)} / ${esc(d.form_code)}</td><td>${d.uhid_found?'yes':'no'}</td><td>${d.admission_matched?'matched':d.admission_found?'found':'no'}</td><td>${esc(d.flags.join(', '))}</td></tr>`).join('')+'</table>'; }
 $('start').onclick=async()=>{ try{ batch=await api('/api/batches',{method:'POST',body:'{}'}); batch.rows={};
   $('nobatch').classList.add('hide');$('batch').classList.remove('hide');$('files').innerHTML='';say(''); }catch(e){say(e.message);} };
 $('add').onclick=()=>$('pick').click(); $('pick').onchange=e=>{addFiles(e.target.files);e.target.value='';};

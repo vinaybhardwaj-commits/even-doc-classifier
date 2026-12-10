@@ -40,8 +40,8 @@ class Auth:
 
     def user(self, request: Request):
         email = None
-        authz = request.headers.get("authorization", "")
-        tok = request.headers.get("x-id-token") or (authz[7:] if authz.lower().startswith("bearer ") else "")
+        # Authorization belongs to Cloud Run IAM / the proxy; the Google ID token travels in X-Id-Token only.
+        tok = request.headers.get("x-id-token", "")
         if self.dev_trust and request.headers.get("x-dev-email"):
             email = request.headers["x-dev-email"]
         elif tok:

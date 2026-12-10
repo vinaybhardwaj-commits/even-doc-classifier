@@ -1,7 +1,9 @@
 """Tolerant parsing of model replies, and identifier normalisation."""
 import json, re
 
-UHID_RE = re.compile(r"^\d{6,12}$")   # EHRC UHID: digits only as printed. Length range is an assumption (see runbook).
+UHID_RE = re.compile(r"^(UHID-\d{2,6}|AH\d{4}/\d{6})$")   # real EHRC/KX shapes; bare digit runs are rejected
+_UHID_A = re.compile(r"\bUHID[\s-]*(\d{2,6})\b", re.I)
+_UHID_B = re.compile(r"\bAH\s*(\d{4})\s*/\s*(\d{6})\b", re.I)
 _DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 
@@ -22,8 +24,14 @@ def parse_json_reply(text):
 
 
 def clean_uhid(v):
-    d = re.sub(r"\D", "", str(v or ""))
-    return d if UHID_RE.match(d) else None
+    t = str(v or "")
+    m = _UHID_A.search(t)
+    if m:
+        return f"UHID-{m.group(1)}"
+    m = _UHID_B.search(t)
+    if m:
+        return f"AH{m.group(1)}/{m.group(2)}"
+    return None
 
 
 def clean_date(v):

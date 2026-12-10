@@ -28,11 +28,14 @@ One file only: `--args=<BATCH_ID>,--sha256,<SHA256>`. Reruns overwrite `filed/re
 
 ## Second read (Bedrock host only)
 The job is Gemini-only (`decided_by: gemini_only`) and lists undecided pages in `work/intake/<batch>/needs_second_read.jsonl`. On a Bedrock host with AWS profile `bedrock` and ADC for GCS:
-    python -m intake.bedrock_pass <BATCH_ID> [--opus-model <id>]
+    python -m intake.bedrock_pass <BATCH_ID> [--opus-model <id>]   # default global.anthropic.claude-opus-5-5, role session name page-classifier, no temperature parameter
 This writes `second_read.jsonl` and rebuilds the batch's filing records (`readers_agree`, or `opus_adjudicator` when an Opus model is given and the readers disagree).
 
+## Upload verification
+Browsers PUT to a staging key `inbox/incoming/<batch>/<sha>-<attempt>.<ext>`; on `done` the server hashes the bytes, checks the file signature, then copies to `inbox/objects/<sha>.<ext>` (create-only). Staging objects are never deleted. Set `SERVICE_ORIGIN` on the service (deploy.sh sets it from the service URL if you redeploy with it). The page sends the Google token in `X-Id-Token` (Authorization is left to Cloud Run IAM).
+
 ## Layout in the bucket
-`config/allowlist.json`; `inbox/objects/<sha256>.<ext>`; `inbox/batches/<batch>/manifest.json`; `work/queue/<batch>/<sha>.json`; `work/intake/<batch>/...`; `filed/records/<batch>/<doc_id>.json`; `filed/summaries/<batch>.json`.
+`config/allowlist.json`; `inbox/index/...` (listing markers); `inbox/incoming/...` (staging); `inbox/objects/<sha256>.<ext>`; `inbox/batches/<batch>/manifest.json`; `work/queue/<batch>/<sha>.json`; `work/intake/<batch>/...`; `filed/records/<batch>/<doc_id>.json`; `filed/summaries/<batch>.json`.
 
 ## Vendored classifier
 `intake/vendor/COMMIT` records the even-doc-classifier commit the title rule, catalogue and prompt were copied from. Refresh by copying `taxonomy/form_catalogue.csv`, `taxonomy/even_document_lexicon_l1.csv` and re-checking `classifier_v3.py` against `v3_tier.py`, `v3_readers.py`, `v3_final.py`.

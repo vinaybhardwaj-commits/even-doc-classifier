@@ -1,7 +1,7 @@
 """Model access. Reader protocol: classify(jpeg)->str and extract(jpeg)->str (raw reply text).
 GeminiReader uses Vertex (clinical-infra, asia-south1). Tests inject a stub."""
 EXTRACT_PROMPT = ("You read one scanned page from an Indian hospital's inpatient paper record. Return JSON only with keys: "
-                  '"uhid" (the patient UHID digits exactly as printed, or ""), "ip_number" (inpatient/admission number as printed, or ""), '
+                  '"uhid" (the patient UHID exactly as printed including its prefix, e.g. UHID-123456 or AH1234/567890, or ""), "ip_number" (inpatient/admission number as printed, or ""), '
                   '"admission_date" and "discharge_date" (YYYY-MM-DD, or ""), "printed_title" (the form title as printed, or ""), '
                   '"is_blank" (true if the page has no filled content). Do not output names or any other identifiers.')
 MODEL = "gemini-3.5-flash"
