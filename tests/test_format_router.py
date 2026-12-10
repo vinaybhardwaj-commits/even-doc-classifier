@@ -202,3 +202,21 @@ def test_cli_sha_mismatch(tmp_path):
     man = tmp_path / "m.jsonl"; man.write_text(json.dumps({"sha256": s, "kind": "unknown"}) + "\n")
     fr.main([str(man), str(objs), str(out), "--workers", "1"])
     assert json.loads(open(out / "route.jsonl").readline())["quarantine"]["reason"] == "sha_mismatch"
+
+
+def test_zip_listing_has_no_name_derived_fields():
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("NAME_UH123.pdf", pdf_bytes())
+    m = go(b.getvalue(), "zip_or_office").quarantine["detail"]["listing"][0]
+    assert set(m) == {"size", "kind"}
+
+
+def test_pages_streamed_to_disk_not_held(tmp_path):
+    fr._sink = lambda p: (tmp_path / f"{p.index}.png").write_bytes(p.png_bytes)
+    try:
+        r = go(pdf_bytes(3), "pdf")
+    finally:
+        fr._sink = None
+    assert len(r.pages) == 3 and all(p.png_bytes == b"" for p in r.pages)
+    assert len(list(tmp_path.glob("*.png"))) == 3

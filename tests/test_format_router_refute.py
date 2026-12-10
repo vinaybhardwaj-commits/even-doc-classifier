@@ -133,7 +133,6 @@ def test_output_files_are_sha_and_index_only(tmp_path):
 
 
 # ------------------------------------------------------------------ findings (xfail strict)
-@pytest.mark.xfail(strict=True, reason="MAJOR: one manifest row with a non-string sha256 crashes the whole run (run() line 291)")
 def test_bad_manifest_row_does_not_kill_run(tmp_path):
     good = b"hello"
     man, objs = write_objects(tmp_path, [(good, "unknown")])
@@ -143,7 +142,6 @@ def test_bad_manifest_row_does_not_kill_run(tmp_path):
     assert sha(good) in {r["sha256"] for r in rows if isinstance(r["sha256"], str)}
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: no per-object timeout; a hung render blocks fut.result() forever")
 def test_hung_object_times_out(tmp_path, monkeypatch):
     real = fr.route
     def slow(data, kind, s):
@@ -152,12 +150,14 @@ def test_hung_object_times_out(tmp_path, monkeypatch):
         return real(data, kind, s)
     monkeypatch.setattr(fr, "route", slow)
     man, objs = write_objects(tmp_path, [(b"hang", "unknown"), (b"ok", "unknown")])
-    fr.run(str(man), str(objs), str(tmp_path / "out"), workers=2)
+    t0 = time.time()
+    fr.run(str(man), str(objs), str(tmp_path / "out"), workers=2, timeout=2)
+    assert time.time() - t0 < 8
     rows = {json.loads(l)["sha256"]: json.loads(l) for l in open(tmp_path / "out" / "route.jsonl")}
+    assert rows[sha(b"ok")]["quarantine"]["reason"] == "unknown"
     assert "timeout" in rows[sha(b"hang")]["quarantine"]["reason"]
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: images between PIL's warn (89.5M px) and error (179M px) limits are fully decoded")
 def test_decompression_bomb_warning_band_refused():
     data = png(Image.new("1", (9500, 9500)))   # ~12 KB file, 90M px; ~0.8 GB RSS to decode+convert
     assert len(data) < 100_000
@@ -165,7 +165,6 @@ def test_decompression_bomb_warning_band_refused():
     assert r.pages == [] and r.quarantine["reason"] == "image_too_large"
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: 16-bit greyscale (I;16) is clipped by convert('RGB'): page comes out ~all white")
 def test_16bit_greyscale_not_washed_out():
     grad = Image.linear_gradient("L").resize((256, 256)).point(lambda v: v * 256, "I").convert("I;16")
     r = go(png(grad), "png")
@@ -173,7 +172,6 @@ def test_16bit_greyscale_not_washed_out():
     assert h[255] / sum(h) < 0.5
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: EXIF Orientation ignored; phone photos reach the classifier rotated")
 def test_exif_orientation_applied():
     b = io.BytesIO(); ex = Image.Exif(); ex[0x0112] = 6
     Image.new("RGB", (400, 200), "red").save(b, "JPEG", exif=ex)
@@ -181,7 +179,6 @@ def test_exif_orientation_applied():
     assert (p.width, p.height) == (200, 400)
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: torn last line in route.jsonl swallows the next appended row on resume")
 def test_resume_after_torn_write_keeps_jsonl_valid(tmp_path):
     man, objs = write_objects(tmp_path, [(b"hello", "unknown")])
     out = tmp_path / "out"; out.mkdir()
@@ -191,13 +188,11 @@ def test_resume_after_torn_write_keeps_jsonl_valid(tmp_path):
         json.loads(line)
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: highly compressible docx is labelled zip_bomb, office check runs after ratio check")
 def test_compressible_docx_still_office():
     data = zip_bytes([("[Content_Types].xml", "<x/>"), ("word/document.xml", "<w>" + " " * 5_000_000 + "</w>")])
     assert go(data, "zip_or_office").quarantine["reason"] == "office_document"
 
 
-@pytest.mark.xfail(strict=True, reason="MINOR: kind is not re-checked against bytes; PIL opens any format it knows")
 def test_kind_content_mismatch_flagged():
     r = go(png(Image.new("RGB", (10, 10))), "jpeg")
     assert r.quarantine is not None or "kind_mismatch" in r.flags

@@ -6,9 +6,8 @@ Archives are never extracted to disk. DICOM: only Modality, Rows, Columns are ev
 
 CLI: python -m classifier.ingest.format_router <manifest.jsonl> <objects_dir> <out_dir> [--workers 6]
 """
-import argparse, hashlib, io, json, os, re, sys, zipfile
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
+import argparse, glob, hashlib, io, json, multiprocessing as mp, os, re, sys, time, warnings, zipfile
+from multiprocessing import connection as mpc
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -18,6 +17,10 @@ MAX_PAGES = 400
 MAX_UNCOMPRESSED = 2 * 1024 ** 3
 MAX_RATIO = 100
 MAX_LISTING = 5000
+MAX_IMAGE_PIXELS = 60_000_000
+OBJECT_TIMEOUT = 300  # seconds per object
+RASTER_FORMATS = {"jpeg": "JPEG", "png": "PNG", "gif": "GIF", "bmp": "BMP", "tiff": "TIFF"}
+_sink = None  # set inside a worker: callable(PageOut) that writes each page to disk as it renders
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 IMG_KINDS = {"jpeg", "png", "gif", "bmp", "tiff", "heic"}
 PLAIN_QUARANTINE = {"ole_office", "rar", "7z", "dicom", "mp4_like", "unknown", "empty"}
@@ -73,15 +76,36 @@ def _route_pdf(data):
                 return _q("render_failed", {"page": i, "error": type(e).__name__})
             if not png:
                 return _q("empty_render", {"page": i})
-            pages.append(PageOut(i, png, pix.width, pix.height))
+            po = PageOut(i, png, pix.width, pix.height)
+            del pix, page
+            if _sink:
+                _sink(po); po = PageOut(i, b"", po.width, po.height)
+            pages.append(po)
         return RouteResult(pages)
     finally:
         doc.close()
 
 
 # ---------------------------------------------------------------- raster images
-def _to_png(im):
+def _to_8bit(im):
+    """16/32-bit integer and float greyscale -> 8-bit L, scaled (not clipped)."""
+    import numpy as np
     from PIL import Image
+    a = np.asarray(im).astype("float64")
+    hi, lo = float(a.max()), float(a.min())
+    if im.mode == "F":
+        a = (a - lo) / ((hi - lo) or 1.0) * 255
+    else:
+        full = 65535.0 if hi > 4095 else 4095.0 if hi > 255 else 255.0
+        a = a / full * 255
+    return Image.fromarray(np.clip(a, 0, 255).astype("uint8"), "L")
+
+
+def _to_png(im):
+    from PIL import Image, ImageOps
+    im = ImageOps.exif_transpose(im)
+    if im.mode in ("I", "F") or im.mode.startswith("I;16"):
+        im = _to_8bit(im)
     if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
         rgba = im.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -99,6 +123,7 @@ def _to_png(im):
 
 def _route_image(data, kind):
     from PIL import Image, ImageSequence
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     if kind == "heic":
         try:
             import pillow_heif
@@ -107,28 +132,42 @@ def _route_image(data, kind):
             return _q("heic_unsupported")
     flags = []
     try:
-        im = Image.open(io.BytesIO(data))
-        if kind == "gif":
-            if getattr(im, "n_frames", 1) > 1:
-                flags.append("animated")
-            frames = [im]
-        elif kind == "tiff":
-            n = getattr(im, "n_frames", 1)
-            if n > MAX_PAGES:
-                return _q("too_many_pages", {"pages": n, "cap": MAX_PAGES})
-            frames = ImageSequence.Iterator(im)
-        else:
-            frames = [im]
-        pages = []
-        for i, fr in enumerate(frames):
-            fr.load()
-            png, w, h = _to_png(fr)
-            pages.append(PageOut(i, png, w, h))
-        if not pages:
-            return _q("zero_pages")
-        return RouteResult(pages, None, flags)
-    except Image.DecompressionBombError:
-        return _q("image_too_large")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            expect = "HEIF" if kind == "heic" else RASTER_FORMATS[kind]
+            try:
+                im = Image.open(io.BytesIO(data), formats=[expect])
+            except Image.UnidentifiedImageError:
+                if kind == "heic":
+                    raise
+                # bytes are another safe raster format than the sniffed kind: flag it, never open exotic formats
+                im = Image.open(io.BytesIO(data), formats=list(RASTER_FORMATS.values()))
+                flags.append("kind_mismatch")
+            actual = (im.format or "").lower()
+            if actual == "gif":
+                if getattr(im, "n_frames", 1) > 1:
+                    flags.append("animated")
+                frames = [im]
+            elif actual == "tiff":
+                n = getattr(im, "n_frames", 1)
+                if n > MAX_PAGES:
+                    return _q("too_many_pages", {"pages": n, "cap": MAX_PAGES}, flags)
+                frames = ImageSequence.Iterator(im)
+            else:
+                frames = [im]
+            pages = []
+            for i, fr in enumerate(frames):
+                fr.load()
+                png, w, h = _to_png(fr)
+                po = PageOut(i, png, w, h)
+                if _sink:
+                    _sink(po); po = PageOut(i, b"", w, h)
+                pages.append(po)
+            if not pages:
+                return _q("zero_pages", None, flags)
+            return RouteResult(pages, None, flags)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        return _q("image_too_large", None, flags)
     except Exception as e:
         return _q("image_open_failed", {"error": type(e).__name__}, flags)
 
@@ -159,10 +198,6 @@ def _route_zip(data):
     except Exception as e:
         return _q("zip_open_failed", {"error": type(e).__name__})
     with zf:
-        total = sum(i.file_size for i in infos)
-        ratio = total / max(len(data), 1)
-        if total > MAX_UNCOMPRESSED or ratio > MAX_RATIO:
-            return _q("zip_bomb", {"uncompressed": total, "compressed": len(data), "ratio": round(ratio, 1)})
         names = [i.filename for i in infos]
         nameset = set(names)
         office = None
@@ -176,6 +211,10 @@ def _route_zip(data):
             files = [i for i in infos if not i.is_dir()]
             imgs = sum(1 for i in files if i.filename.startswith(prefix + "media/"))
             return _q("office_document", {"office_kind": office, "members": len(files), "embedded_images": imgs})
+        total = sum(i.file_size for i in infos)
+        ratio = total / max(len(data), 1)
+        if total > MAX_UNCOMPRESSED or ratio > MAX_RATIO:
+            return _q("zip_bomb", {"uncompressed": total, "compressed": len(data), "ratio": round(ratio, 1)})
         listing, enc = [], 0
         for i in infos[:MAX_LISTING]:
             if i.is_dir():
@@ -189,8 +228,7 @@ def _route_zip(data):
                         k = _sniff_member(f.read(160))
                 except Exception:
                     k = "unreadable"
-            listing.append({"name_sha256": hashlib.sha256(i.filename.encode("utf-8", "replace")).hexdigest()[:16],
-                            "size": i.file_size, "kind": k})
+            listing.append({"size": i.file_size, "kind": k})  # member names are never recorded
         return _q("archive", {"members": len([i for i in infos if not i.is_dir()]),
                               "listed": len(listing), "truncated": len(infos) > MAX_LISTING,
                               "encrypted_members": enc, "listing": listing})
@@ -251,26 +289,96 @@ def _row(sha, kind, res):
             "quarantine": res.quarantine, "flags": res.flags}
 
 
+def _drop_pages(out_dir, sha):
+    if isinstance(sha, str) and SHA_RE.match(sha):
+        for p in glob.glob(os.path.join(out_dir, "pages", f"{sha}_*.png")):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
 def _work(args):
+    global _sink
     sha, kind, objects_dir, out_dir = args
     path = _find_object(objects_dir, sha)
     if path is None:
-        return _row(sha, kind, _q("object_missing" if SHA_RE.match(sha or "") else "bad_sha"))
+        return _row(sha, kind, _q("object_missing" if SHA_RE.match(sha) else "bad_sha"))
     with open(path, "rb") as f:
         data = f.read()
     if hashlib.sha256(data).hexdigest() != sha:
         return _row(sha, kind, _q("sha_mismatch"))
-    res = route(data, kind, sha)
     pdir = os.path.join(out_dir, "pages")
-    for p in res.pages:
+
+    def sink(p):
         with open(os.path.join(pdir, f"{sha}_{p.index:04d}.png"), "wb") as f:
             f.write(p.png_bytes)
+    _sink = sink
+    try:
+        res = route(data, kind, sha)
+    finally:
+        _sink = None
+    if res.quarantine:  # no half-rendered documents left on disk
+        _drop_pages(out_dir, sha)
     return _row(sha, kind, res)
 
 
-def run(manifest, objects_dir, out_dir, workers=6):
+def _child(task, conn):
+    try:
+        row = _work(task)
+    except BaseException as e:
+        _drop_pages(task[3], task[0])
+        row = _row(task[0], task[1], _q("worker_error", {"error": type(e).__name__}))
+    conn.send(row)
+    conn.close()
+
+
+def _run_pool(todo, workers, timeout, emit):
+    """One forked process per object: a hang is killed at the deadline, a crash is contained, the rest keep going."""
+    ctx = mp.get_context("fork")
+    pending, active = list(reversed(todo)), {}
+    while pending or active:
+        while pending and len(active) < workers:
+            task = pending.pop()
+            rc, wc = ctx.Pipe(duplex=False)
+            p = ctx.Process(target=_child, args=(task, wc)); p.start(); wc.close()
+            active[rc] = (p, task, time.monotonic() + timeout)
+        ready = mpc.wait(list(active), timeout=0.5)
+        now = time.monotonic()
+        for rc in list(active):
+            p, task, deadline = active[rc]
+            if rc in ready:
+                try:
+                    row = rc.recv()
+                except EOFError:
+                    row = _row(task[0], task[1], _q("worker_crash")); _drop_pages(task[3], task[0])
+            elif now > deadline:
+                p.kill()
+                row = _row(task[0], task[1], _q("timeout", {"seconds": timeout})); _drop_pages(task[3], task[0])
+            else:
+                continue
+            p.join(5)
+            if p.is_alive():
+                p.kill(); p.join()
+            rc.close(); del active[rc]
+            emit(row)
+
+
+def _repair_tail(path):
+    """Drop a torn (unterminated) last line so appended rows start on a fresh line."""
+    if not os.path.exists(path):
+        return
+    with open(path, "rb+") as f:
+        data = f.read()
+        if data and not data.endswith(b"\n"):
+            f.truncate(data.rfind(b"\n") + 1)
+
+
+def run(manifest, objects_dir, out_dir, workers=6, timeout=None):
+    timeout = OBJECT_TIMEOUT if timeout is None else timeout
     os.makedirs(os.path.join(out_dir, "pages"), exist_ok=True)
     rj = os.path.join(out_dir, "route.jsonl")
+    _repair_tail(rj)
     done = set()
     if os.path.exists(rj):
         for line in open(rj):
@@ -278,17 +386,21 @@ def run(manifest, objects_dir, out_dir, workers=6):
                 done.add(json.loads(line)["sha256"])
             except Exception:
                 pass
-    todo = []
-    for line in open(manifest):
+    todo, bad = [], 0
+    for ln, line in enumerate(open(manifest, errors="replace"), 1):
         line = line.strip()
         if not line:
             continue
         try:
             m = json.loads(line)
             sha, kind = m["sha256"], m.get("kind", "unknown")
-        except Exception:
-            continue
-        if sha in done:
+            if not isinstance(sha, str) or not isinstance(kind, str):
+                raise ValueError("sha256/kind must be strings")
+            if sha in done:
+                continue
+        except Exception as e:  # row content is never echoed (may hold identifiers)
+            bad += 1
+            print(f"manifest line {ln}: skipped ({type(e).__name__})", file=sys.stderr)
             continue
         done.add(sha)
         todo.append((sha, kind, objects_dir, out_dir))
@@ -297,29 +409,9 @@ def run(manifest, objects_dir, out_dir, workers=6):
         def emit(row):
             nonlocal n
             out.write(json.dumps(row) + "\n"); out.flush(); n += 1
-        step = max(workers * 8, 1)
-        for i in range(0, len(todo), step):
-            chunk = todo[i:i + step]
-            finished = set()
-            try:
-                with ProcessPoolExecutor(workers) as ex:
-                    for a, fut in [(a, ex.submit(_work, a)) for a in chunk]:
-                        try:
-                            emit(fut.result()); finished.add(a[0])
-                        except BrokenProcessPool:
-                            raise
-                        except Exception as e:
-                            emit(_row(a[0], a[1], _q("worker_error", {"error": type(e).__name__}))); finished.add(a[0])
-            except BrokenProcessPool:
-                # a worker died hard (segfault/OOM): isolate each unfinished object in its own process
-                for a in chunk:
-                    if a[0] in finished:
-                        continue
-                    try:
-                        with ProcessPoolExecutor(1) as ex:
-                            emit(ex.submit(_work, a).result())
-                    except Exception:
-                        emit(_row(a[0], a[1], _q("worker_crash")))
+        _run_pool(todo, workers, timeout, emit)
+    if bad:
+        print(f"{bad} bad manifest rows skipped", file=sys.stderr)
     return n
 
 
@@ -327,8 +419,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("manifest"); ap.add_argument("objects_dir"); ap.add_argument("out_dir")
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--timeout", type=float, default=None, help=f"seconds per object (default {OBJECT_TIMEOUT})")
     a = ap.parse_args(argv)
-    n = run(a.manifest, a.objects_dir, a.out_dir, a.workers)
+    n = run(a.manifest, a.objects_dir, a.out_dir, a.workers, a.timeout)
     print(f"routed {n} objects -> {a.out_dir}/route.jsonl")
 
 
