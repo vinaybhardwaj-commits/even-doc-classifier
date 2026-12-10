@@ -5,9 +5,10 @@ import os, sys, json, hashlib, time, threading, mimetypes
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from google.cloud import storage
 
-ROOT = os.path.expanduser("~/Library/CloudStorage/GoogleDrive-vinay.bhardwaj@even.in/.shortcut-targets-by-id/12kOF3jCG33T9l9fPnU8hK0U7f11J60PB")
+ROOT = os.path.expanduser(os.environ.get("MRD_ROOT", "~/Library/CloudStorage/GoogleDrive-vinay.bhardwaj@even.in/.shortcut-targets-by-id/12kOF3jCG33T9l9fPnU8hK0U7f11J60PB"))
 BUCKET = "clinical-infra-mrd-drive-mirror"
-MAN = os.path.expanduser("~/mrd/manifest.jsonl")
+MAN = os.path.expanduser(os.environ.get("MRD_MANIFEST", "~/mrd/manifest.jsonl"))
+MAN_OBJ = os.environ.get("MRD_MANIFEST_OBJ", "manifest/manifest.jsonl")
 SKIP_EXT = {".exe", ".lnk"}
 MAX_BYTES = 1_000_000_000  # skip the 3.07 GB archive zip (plan R-12)
 
@@ -23,6 +24,16 @@ if os.path.exists(MAN):
             if r.get("status") in ("uploaded", "exists", "skipped"): done.add(r["rel"])
         except Exception: pass
 
+MAGIC = [(b"%PDF", "pdf"), (b"\xff\xd8\xff", "jpeg"), (b"\x89PNG", "png"), (b"II*\x00", "tiff"), (b"MM\x00*", "tiff"),
+         (b"PK\x03\x04", "zip_or_office"), (b"GIF8", "gif"), (b"BM", "bmp"), (b"\xd0\xcf\x11\xe0", "ole_office"), (b"Rar!", "rar"), (b"7z\xbc\xaf", "7z")]
+def sniff(head):
+    if len(head) >= 132 and head[128:132] == b"DICM": return "dicom"
+    if head[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1"): return "heic"
+    if head[4:8] == b"ftyp": return "mp4_like"
+    for m, k in MAGIC:
+        if head.startswith(m): return k
+    return "unknown" if head else "empty"
+
 def record(r):
     with lock:
         with open(MAN, "a") as f: f.write(json.dumps(r) + "\n")
@@ -35,9 +46,12 @@ def one(path, rel):
         return {**base, "status": "skipped", "reason": "ext" if ext in SKIP_EXT else "too_large"}
     for attempt in range(4):
         try:
-            h = hashlib.sha256()
+            h = hashlib.sha256(); head = b""
             with open(path, "rb") as f:
-                for chunk in iter(lambda: f.read(8 << 20), b""): h.update(chunk)
+                for chunk in iter(lambda: f.read(8 << 20), b""):
+                    if not head: head = chunk[:256]
+                    h.update(chunk)
+            kind = sniff(head); base["kind"] = kind
             sha = h.hexdigest()
             blob = bucket.blob(f"objects/{sha}{ext}")
             if blob.exists():
@@ -88,7 +102,7 @@ def main():
         if n[0] % 200 == 0 or n[0] == len(futs):
             print(f"{time.strftime('%H:%M:%S')} {n[0]}/{len(futs)} {stats} {int(time.time()-t0)}s", flush=True)
     up.shutdown()
-    bucket.blob("manifest/manifest.jsonl").upload_from_filename(MAN, content_type="application/x-ndjson")
+    bucket.blob(MAN_OBJ).upload_from_filename(MAN, content_type="application/x-ndjson")
     print("DONE", stats, flush=True)
 
 if __name__ == "__main__": main()
