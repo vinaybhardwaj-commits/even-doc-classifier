@@ -171,8 +171,8 @@ def test_default_out_dir_outside_repo():
 
 
 # ---------------------------------------------------------------- re-review of fe6dfe2 (token-level title match)
-@pytest.mark.parametrize("t", ["CONS", "ADVI"])
-@pytest.mark.xfail(strict=True, reason="4-char prefix rule: a lone stub matches CONSENT / ADVICE keys at score 1.0")
+@pytest.mark.parametrize("t", [pytest.param("CONS", marks=pytest.mark.xfail(strict=False, reason="passes since catalogue v1.3.1 dropped the bare CONSENT title; the stub rule itself is unchanged")),
+                               pytest.param("ADVI", marks=pytest.mark.xfail(strict=True, reason="4-char prefix rule: a lone stub matches ADVICE keys at score 1.0"))])
 def test_four_letter_stub_does_not_match(t):
     assert flag.title_match(t, TITLES)[1] is None
 
