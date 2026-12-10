@@ -1,5 +1,5 @@
 l1_class,name,absorbs_medicaldocumenttype,firestore_documents_9dec2026,ehrc_paper_forms,ehrc_paper_pages,description
-PRESCRIPTION,Prescription,PRESCRIPTION|EXTERNAL_PRESCRIPTION,1093427,4,2524,"Doctor's medication or investigation orders for a patient, Even or outside"
+PRESCRIPTION,Prescription,PRESCRIPTION|EXTERNAL_PRESCRIPTION,1093427,4,2524,"Doctor's medication or investigation orders for a patient, Even or outside. Rule v1.2: any OPD or consult sheet that carries a medication or investigation order block (Rx, drug-dose-frequency lines, tests advised) is PRESCRIPTION, even when it also has history, examination or diagnosis"
 INVOICE,Invoice or bill,INVOICE,594704,6,952,"Pharmacy, lab, consultation or hospital bill, estimate, receipt, credit note"
 LAB_REPORT,Laboratory report,LAB_REPORT|LAB_REPORTS|LAB_REPORTS_INTRO_CONSULTATION,399447,10,1752,Pathology and laboratory results
 RADIOLOGY_REPORT,Radiology report,RADIOLOGY_REPORT|RADIOLOGY_REPORTS,94478,6,518,"Written report of X-ray, USG, CT, MRI"
@@ -9,7 +9,7 @@ NON_MEDICAL,Non-medical upload,,0,0,0,"Personal or family photo, chat or app scr
 DIAGNOSTIC_REPORT,Other diagnostic report,DIAGNOSTIC_REPORT|CARDIOLOGY|BIOMETRY_OR_SCAN_REPORT,55251,13,1371,"ECG, echo, PFT, endoscopy, biometry and other non-lab, non-radiology tests"
 PROCEDURE_RECORD,"Procedure, surgery or anaesthesia record",PROCEDURE_REPORT,3,11,2708,"OT notes, anaesthesia records, procedure reports, surgical checklists"
 DISCHARGE_SUMMARY,Discharge summary,DISCHARGE_SUMMARY,15422,4,2578,Discharge summary including advice on discharge (ruling 9 Dec 2026: a summary without advice is incomplete)
-CLINICAL_NOTES,Clinical notes,INPATIENT_CASE_PAPER_OR_PROGRESS_NOTES|OUTPATIENT_PROGRESS_NOTES|DOCTOR_NOTES,11107,12,667,"Doctor and nursing notes, assessments, OPD and IPD progress notes, ER assessment"
+CLINICAL_NOTES,Clinical notes,INPATIENT_CASE_PAPER_OR_PROGRESS_NOTES|OUTPATIENT_PROGRESS_NOTES|DOCTOR_NOTES,11107,12,667,"Doctor and nursing notes, assessments, OPD and IPD progress notes, ER assessment. Rule v1.2: only when the page has no medication or investigation order block; current medicines listed as history do not count as an order"
 PATIENT_CHART,Patient chart,PATIENT_CHART|VITAL_FORM,539,18,7059,"Vitals, intake-output, drug administration, blood sugar, ICU and nursing charts"
 CONSENT_FORM,Consent form,CONSENT_FORM,301,20,9096,Any signed consent or refusal
 ADMIN_RECORD,Administrative record,,0,15,6531,"Admission slip, facesheet, patient rights, orientation, transfer, quality checklists"

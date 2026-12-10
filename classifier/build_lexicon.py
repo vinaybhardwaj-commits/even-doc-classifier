@@ -4,7 +4,7 @@ Counts from Metabase db13, 9 Dec 2026 (all_documents classification types; dpipe
 import csv, os
 D = os.path.join(os.path.dirname(__file__), "..", "taxonomy")
 L1 = [  # code, name, absorbs (MedicalDocumentType values), description
- ("PRESCRIPTION","Prescription","PRESCRIPTION|EXTERNAL_PRESCRIPTION","Doctor's medication or investigation orders for a patient, Even or outside"),
+ ("PRESCRIPTION","Prescription","PRESCRIPTION|EXTERNAL_PRESCRIPTION","Doctor's medication or investigation orders for a patient, Even or outside. Rule v1.2: any OPD or consult sheet that carries a medication or investigation order block (Rx, drug-dose-frequency lines, tests advised) is PRESCRIPTION, even when it also has history, examination or diagnosis"),
  ("INVOICE","Invoice or bill","INVOICE","Pharmacy, lab, consultation or hospital bill, estimate, receipt, credit note"),
  ("LAB_REPORT","Laboratory report","LAB_REPORT|LAB_REPORTS|LAB_REPORTS_INTRO_CONSULTATION","Pathology and laboratory results"),
  ("RADIOLOGY_REPORT","Radiology report","RADIOLOGY_REPORT|RADIOLOGY_REPORTS","Written report of X-ray, USG, CT, MRI"),
@@ -14,7 +14,7 @@ L1 = [  # code, name, absorbs (MedicalDocumentType values), description
  ("DIAGNOSTIC_REPORT","Other diagnostic report","DIAGNOSTIC_REPORT|CARDIOLOGY|BIOMETRY_OR_SCAN_REPORT","ECG, echo, PFT, endoscopy, biometry and other non-lab, non-radiology tests"),
  ("PROCEDURE_RECORD","Procedure, surgery or anaesthesia record","PROCEDURE_REPORT","OT notes, anaesthesia records, procedure reports, surgical checklists"),
  ("DISCHARGE_SUMMARY","Discharge summary","DISCHARGE_SUMMARY","Discharge summary including advice on discharge (ruling 9 Dec 2026: a summary without advice is incomplete)"),
- ("CLINICAL_NOTES","Clinical notes","INPATIENT_CASE_PAPER_OR_PROGRESS_NOTES|OUTPATIENT_PROGRESS_NOTES|DOCTOR_NOTES","Doctor and nursing notes, assessments, OPD and IPD progress notes, ER assessment"),
+ ("CLINICAL_NOTES","Clinical notes","INPATIENT_CASE_PAPER_OR_PROGRESS_NOTES|OUTPATIENT_PROGRESS_NOTES|DOCTOR_NOTES","Doctor and nursing notes, assessments, OPD and IPD progress notes, ER assessment. Rule v1.2: only when the page has no medication or investigation order block; current medicines listed as history do not count as an order"),
  ("PATIENT_CHART","Patient chart","PATIENT_CHART|VITAL_FORM","Vitals, intake-output, drug administration, blood sugar, ICU and nursing charts"),
  ("CONSENT_FORM","Consent form","CONSENT_FORM","Any signed consent or refusal"),
  ("ADMIN_RECORD","Administrative record","","Admission slip, facesheet, patient rights, orientation, transfer, quality checklists"),
