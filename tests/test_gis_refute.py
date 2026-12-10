@@ -330,3 +330,83 @@ def test_dev_trust_off_in_prod_deploy():
     assert "DEV_TRUST" not in env
     e = Env(); bare = TestClient(e.app, base_url=ORIGIN)
     assert bare.get("/api/me", headers={"x-dev-email": STAFF}).status_code == 401
+
+
+# ---- round 2 (c840367): new code from the fixes ------------------------------------------------------------------------------------------
+@pytest.mark.xfail(strict=True, reason="FINDING major (regression): app.js builds an inline onclick= handler; the new CSP (no "
+                                       "'unsafe-inline'/'unsafe-hashes') blocks it, so the reviewer Results button does nothing (app.js:41)")
+def test_no_inline_event_handlers_under_strict_csp():
+    for f in ("upload/static/app.js", "upload/static/index.html"):
+        src = open(os.path.join(ROOT, f)).read()
+        assert not re.search(r"\son[a-z]+\s*=\s*[\"']", src), f
+
+
+def test_static_mount_serves_only_the_page_assets(e):
+    assert e.c.get("/static/app.js").status_code == 200
+    for p in ("/static/../auth.py", "/static/%2e%2e/auth.py", "/static/", "/static/..%2fapp.py"):
+        r = e.c.get(p); assert r.status_code in (404, 400, 405) and "import" not in r.text, p
+    assert e.c.get("/static/app.js").headers["content-security-policy"] == CSP
+
+
+def test_failed_token_does_not_burn_the_nonce(e):
+    n = e.nonce()
+    no_session(e.post(e.fg.token(VENDOR, nonce=n, key=FakeGoogle().key)))     # attacker without a valid token cannot spend a victim's nonce
+    o = e.oauth; nn, ck = o.new_nonce()
+    with pytest.raises(ValueError): o.identity(e.fg.token(VENDOR, nonce=nn, key=FakeGoogle().key), ck)
+    assert o.identity(e.fg.token(VENDOR, nonce=nn), ck)["email"] == VENDOR
+
+
+@pytest.mark.xfail(strict=True, reason="FINDING minor: used-nonce table is per instance (in memory); with max-instances 3 a captured "
+                                       "(token, nonce cookie) pair can still be replayed once on each other instance (auth.py:_spend_nonce)")
+def test_nonce_replay_across_instances(e):
+    n = e.nonce(); ck = e.c.cookies.get(A.NONCE_COOKIE); tok = e.fg.token(VENDOR, nonce=n)
+    assert ok(e.post(tok))
+    other = A.GoogleOAuth(e.fg.client_id, e.oauth.jwt_secret, fetch_jwks=e.fg.jwks, clock=lambda: e.now[0])   # second Cloud Run instance
+    with pytest.raises(ValueError):
+        other.identity(tok, ck)
+
+
+@pytest.mark.xfail(strict=True, reason="FINDING minor: the 60 s throttle is skipped when the forced fetch FAILS (_keys_at not updated), "
+                                       "so during a Google slowdown each unknown-kid request makes a serial fetch under the lock that every "
+                                       "sign-in waits on (auth.py:_jwks)")
+def test_unknown_kid_spam_throttled_even_when_fetch_fails():
+    calls = []
+    fg = FakeGoogle()
+    def flaky():
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("google slow")
+        return fg.jwks()
+    now = [time.time()]
+    o = A.GoogleOAuth(fg.client_id, "test-jwt-secret-0123456789-abcdefghijklmnop", fetch_jwks=flaky, clock=lambda: now[0])
+    o._jwks(); now[0] += 61                                                                       # past the throttle window; Google now failing
+    for i in range(20):
+        nn, ck = o.new_nonce()
+        with pytest.raises(Exception):
+            o.identity(fg.token(VENDOR, nonce=nn, kid=f"bogus{i}"), ck)
+    assert len(calls) <= 3, len(calls)
+
+
+@pytest.mark.xfail(strict=True, reason="FINDING minor: if the revocation write fails, /auth/logout returns 500 and does not clear the "
+                                       "browser cookie either (app.py logout)")
+def test_logout_still_clears_cookie_when_revocation_write_fails(e):
+    assert ok(e.post(e.fg.token(VENDOR, nonce=e.nonce())))
+    def boom(*a, **k):
+        raise RuntimeError("gcs down")
+    e.app.state.auth.revocations.store = type("S", (), {"put_json": boom, "exists": lambda *a: False})()
+    r = e.c.post("/auth/logout")
+    assert any(h.startswith(A.SESSION_COOKIE + "=") and "Max-Age=0" in h for h in r.headers.get_list("set-cookie"))
+
+
+def test_revocation_seen_by_other_instance_and_forged_jti_cannot_revoke(e):
+    assert ok(e.post(e.fg.token(VENDOR, nonce=e.nonce())))
+    tok = e.c.cookies.get(A.SESSION_COOKIE)
+    e2 = create_app(store=e.store, oauth=e.oauth, trigger=lambda b: True, dev_trust=False, service_origins=[ORIGIN])
+    c2 = TestClient(e2, base_url=ORIGIN, headers={"X-Requested-With": "mrd"})
+    c2.cookies.set(A.SESSION_COOKIE, tok); assert c2.get("/api/me").status_code == 200
+    e.c.post("/auth/logout"); e.now[0] += 31
+    assert c2.get("/api/me").status_code == 401                                                     # other instance, after the 30 s miss cache
+    before = len(e.store.list(A.REVOKED_PREFIX))
+    bare = TestClient(e.app, base_url=ORIGIN, headers={"X-Requested-With": "mrd"})
+    bare.cookies.set(A.SESSION_COOKIE, "x.y.z"); bare.post("/auth/logout")
+    assert len(e.store.list(A.REVOKED_PREFIX)) == before                                             # unsigned cookie writes nothing
