@@ -7,6 +7,7 @@ from flag import CAT_CSV
 MODEL_ID, REGION, SESSION = "global.anthropic.claude-opus-5-5", "ap-south-1", "form-novelty"
 PROFILE = os.environ.get("AWS_PROFILE", "form-novelty")
 MAX_SAMPLES = 5
+MAX_TOKENS = 2500   # real replies run ~850-1000 tokens; 700 truncated 4 clusters
 # ASSUMED list prices, USD per million tokens (not read from AWS): adjust if the rate card differs.
 PRICE = {"in": 5.0, "out": 25.0, "cache_read": 0.5, "cache_write": 6.25}
 INSTRUCTIONS = (
@@ -39,7 +40,7 @@ def build_request(images, panel_codes, rows=None):
     content.append({"text": f"{len(imgs)} sample page(s) of one cluster. Panel guesses (code: votes): " +
                     json.dumps(panel_codes, sort_keys=True) + ". JSON only."})
     return dict(modelId=MODEL_ID, system=system_blocks(rows), messages=[{"role": "user", "content": content}],
-                inferenceConfig={"maxTokens": 700})
+                inferenceConfig={"maxTokens": MAX_TOKENS})
 
 
 def make_client():
@@ -71,6 +72,8 @@ def propose(client, images, panel_codes, rows=None, retries=3, sleep=time.sleep)
     for k in range(retries):
         try:
             r = client.converse(**build_request(images, panel_codes, rows))
+            if r.get("stopReason") == "max_tokens":   # truncated: an identical retry would truncate again and be billed again
+                return {"decision": "error", "reason": f"max_tokens at {MAX_TOKENS}"}, r.get("usage", {})
             txt = next((x["text"] for x in r["output"]["message"]["content"] if "text" in x), "")
             return parse(txt), r.get("usage", {})
         except Exception as e: err = str(e)[:120]; sleep(3 * (k + 1))

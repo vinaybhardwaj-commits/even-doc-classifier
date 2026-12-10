@@ -28,9 +28,11 @@ def test_flag_title_reason():
 
 
 def test_flag_agreement_boundary():
-    assert "low_agreement" not in fp({"a": "A", "b": "A", "c": "B", "d": "C", "e": "A"})["reasons"]   # 0.6 exactly
-    v = {"a": "A", "b": "A", "c": "B", "d": "C", "e": "D"}                                      # 0.4
-    assert "low_agreement" in fp(v)["reasons"]
+    M = ["gflash", "kimi", "qwen3vl", "gemma3", "mistral3", "novapro", "glite", "sonnet", "opus"]   # denominator is 9 (panel_decide)
+    ok = {m: "A" for m in M[:6]} | {M[6]: "B", M[7]: "C", M[8]: "D"}                              # 6/9 = 0.667
+    assert "low_agreement" not in fp(ok)["reasons"]
+    assert "low_agreement" in fp({m: "A" for m in M[:5]} | {m: "B" for m in M[5:]})["reasons"]   # 5/9 = 0.556
+    assert "low_agreement" in fp({m: "A" for m in M[:5]})["reasons"]                             # missing models count against
     assert "low_agreement" not in fp({"a": "INVALID:x"})["reasons"]                             # no valid votes: not judged
 
 

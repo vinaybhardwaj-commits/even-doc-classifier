@@ -30,14 +30,12 @@ def test_full_unanimous_not_flagged():
     assert not flagged({m: "A" for m in FULL})
 
 
-@pytest.mark.xfail(strict=True, reason="novelty divides by valid votes; panel_decide divides by 9 models asked")
 def test_invalid_votes_count_as_disagreement():
     v = {m: "A" for m in FULL[:5]} | {FULL[5]: "B"} | {m: "INVALID:X" for m in FULL[6:]}   # 5/6 valid, 5/9 fixed
     assert panel_decide_full_share(v) < CFG["full_agree"]
     assert flagged(v)
 
 
-@pytest.mark.xfail(strict=True, reason="a full-panel model that did not answer shrinks the denominator")
 def test_missing_full_model_counts_as_disagreement():
     v = {m: "A" for m in FULL[:5]} | {FULL[5]: "B", FULL[6]: "C", FULL[7]: "D"}           # 8 answered, 5/8 vs 5/9
     assert panel_decide_full_share(v) < CFG["full_agree"]
@@ -48,7 +46,6 @@ DEV = os.path.expanduser("~/mrd_dev/novdev")
 
 
 @pytest.mark.skipif(not os.path.exists(os.path.join(DEV, "final_untitled.jsonl")), reason="dev set not on this host")
-@pytest.mark.xfail(strict=True, reason="1 dev page: 5 of 8 valid = 0.625 but final agreement 0.556 (decided_by opus_vote)")
 def test_dev_flag_matches_final_agreement():
     fin = {j["id"]: j for j in map(json.loads, open(os.path.join(DEV, "final_untitled.jsonl")))}
     bad = [p["id"] for p in flag.run(DEV, None) if fin[p["id"]].get("decided_by") != "panel_cheap"
@@ -80,12 +77,10 @@ def test_novel_titles_stay_unmatched(t):
 
 
 # over-match: short titles hit a different short catalogue key at >= 0.85
-@pytest.mark.xfail(strict=True, reason="DEXA REPORT -> DEATH_CERTIFICATE_OR_REPORT at 0.870")
 def test_dexa_not_death_report():
     assert flag.title_match("DEXA REPORT", TITLES)[1] is None
 
 
-@pytest.mark.xfail(strict=True, reason="IPD CARD -> OPD_RECORD at 0.875")
 def test_ipd_card_not_opd_record():
     assert flag.title_match("IPD CARD", TITLES)[1] is None
 
@@ -97,14 +92,18 @@ UNDER = [("EVEN HOSPITAL DISCHARGE SUMMARY", "DISCHARGE_SUMMARY"), ("Discharge S
          ("X-RAY LEFT KNEE JOINT AP & LATERAL", "XRAY_REPORT"), ("INFORMED CONSENT FOR LSCS", "CONSENT_LSCS")]
 
 
-@pytest.mark.parametrize("t,code", UNDER)
-@pytest.mark.xfail(strict=True, reason="whole-string ratio < 0.85: no token/containment match")
+@pytest.mark.parametrize("t,code", UNDER[:4])
 def test_known_title_with_extra_words_matches(t, code):
     assert flag.title_match(t, TITLES)[1] == code
 
 
+@pytest.mark.parametrize("t,code", UNDER[4:])
+@pytest.mark.xfail(strict=True, reason="abbreviation/synonym titles (OPD Record, LSCS, X-RAY knee): safe-direction miss, flags a known form for review; out of scope")
+def test_known_title_abbreviated_matches(t, code):
+    assert flag.title_match(t, TITLES)[1] == code
+
+
 # ---------------------------------------------------------------- catch-all reason
-@pytest.mark.xfail(strict=True, reason="catch set is {OTHER, NOT_A_FORM_TITLE}; neither is a code the panel can return")
 def test_catch_all_can_fire_on_a_votable_code():
     votable = {r["form_code"] for r in ROWS if r["form_code"] != "NOT_A_FORM_TITLE"}
     assert CATCH & votable
@@ -119,12 +118,10 @@ class TruncMock:
                 "usage": {"inputTokens": 1, "outputTokens": kw["inferenceConfig"]["maxTokens"]}}
 
 
-@pytest.mark.xfail(strict=True, reason="maxTokens 700; real replies for the 4 error clusters needed 839-955 output tokens")
 def test_max_tokens_budget():
     assert propose.build_request([(b"x", "png")], {})["inferenceConfig"]["maxTokens"] >= 1500
 
 
-@pytest.mark.xfail(strict=True, reason="identical retry after stopReason max_tokens: pays 3x for the same truncation")
 def test_no_blind_retry_on_max_tokens():
     m = TruncMock()
     propose.propose(m, [(b"x", "png")], {}, sleep=lambda s: None)
