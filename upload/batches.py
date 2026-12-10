@@ -1,6 +1,6 @@
 """Batch and manifest logic. Pure functions over a store; no HTTP here."""
 import base64, hashlib, os, re, secrets, datetime as dt
-from common.store import update_json
+from common.store import update_json, PreconditionFailed
 
 MAX_BYTES = 1 << 30
 TYPES = {"application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/tiff": "tif"}
@@ -143,6 +143,7 @@ def register_file(store, bid, body, origin):
                 return m
         prior.update(bytes=size, content_type=ct, ext=ext)          # a retry re-opens the session (new staging key)
         prior["incoming"] = f"inbox/incoming/{bid}/{sha}-{secrets.token_hex(4)}.{ext}"
+        prior.setdefault("attempts", []).append({"key": prior["incoming"], "at": now()})   # staging is never deleted; archive rule sweeps these
         state["key"] = prior["incoming"]
         return m
     update_json(store, mkey(bid), fn)
@@ -155,7 +156,8 @@ def register_file(store, bid, body, origin):
 
 
 def file_done(store, bid, sha, queue_item=True):
-    """Verify the uploaded bytes on the server (size, SHA-256 against the claimed id, file signature), then promote to inbox/objects/."""
+    """Verify the uploaded bytes on the server (size, file signature, SHA-256 against the claimed id), then promote to inbox/objects/.
+    Same-sha race across batches: the first to claim the sidecar wins; the loser is marked duplicate and is not queued."""
     sha = (sha or "").lower()
     if not SHA_RE.match(sha):
         raise Reject(400, "The file fingerprint is not valid.")
@@ -169,22 +171,35 @@ def file_done(store, bid, sha, queue_item=True):
     meta = store.meta(inc) if inc else None
     if not meta or meta["size"] != f["bytes"]:
         raise Reject(409, "The upload did not finish correctly. Please retry this file.")
-    got, head = store.sha256_head(inc)
-    if got != sha:
-        raise Reject(409, "The uploaded file does not match what was selected. Please retry this file.")
-    if not magic_ok(f["ext"], head):
+    if not magic_ok(f["ext"], store.head(inc)):                 # cheap check first, before hashing up to 1 GB
         raise Reject(400, "This file is not a valid PDF, JPEG, PNG or TIFF.")
-    store.copy(inc, f"inbox/objects/{sha}.{f['ext']}")
+    if store.sha256_head(inc)[0] != sha:
+        raise Reject(409, "The uploaded file does not match what was selected. Please retry this file.")
+    claim = f"inbox/claims/{sha}.json"
+    try:
+        store.put_json(claim, {"batch_id": bid, "claimed_at": now()}, if_generation=0)
+        won = True
+    except PreconditionFailed:
+        won = (store.get_json(claim) or {}).get("batch_id") == bid      # a retry of our own earlier done
+    if won:
+        store.copy(inc, f"inbox/objects/{sha}.{f['ext']}")
+    state = {}
 
     def fn(cur):
         x = next(y for y in cur["files"] if y["sha256"] == sha)
+        state["status"] = x["status"]
         if x["status"] == "uploading":
-            x.update(status="received", uploaded_at=now(), md5=meta.get("md5"), crc32c=meta.get("crc32c"))
+            if won:
+                x.update(status="received", uploaded_at=now(), md5=meta.get("md5"), crc32c=meta.get("crc32c"))
+            else:
+                x.update(status="duplicate", uploaded_at=now())
+            state["status"] = x["status"]
+            state["moved"] = True
         return cur
     update_json(store, mkey(bid), fn)
-    if queue_item:
+    if queue_item and state.get("moved") and state["status"] == "received":
         store.put_json(f"work/queue/{bid}/{sha}.json", {"batch_id": bid, "sha256": sha, "queued_at": now()})
-    return {"status": "received"}
+    return {"status": state["status"]}
 
 
 def close_batch(store, bid):

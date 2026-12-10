@@ -62,6 +62,7 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
     tmap = V3.title_map(cat)
     _, codes = V3.catalogue_prompt()
     base = f"work/intake/{batch_id}"
+    order = {f["sha256"]: i for i, f in enumerate(m["files"])}
     all_pages, second, records, status = [], [], [], {}
     for f in m["files"]:
         sha = f["sha256"]
@@ -96,7 +97,7 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
         key = f"{base}/{name}"
         old = [json.loads(l) for l in store.get_bytes(key).decode().splitlines() if l.strip()] if store.exists(key) else []
         rows = [r for r in old if r["sha256"] not in set(status)] + new
-        rows.sort(key=lambda r: (r["sha256"], r["page"]))
+        rows.sort(key=lambda r: (order.get(r["sha256"], len(order)), r["page"]))   # manifest file order, then page
         store.put_bytes(key, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows).encode(), "application/x-ndjson")
         return rows
     all_rows = merged("pages.jsonl", all_pages)

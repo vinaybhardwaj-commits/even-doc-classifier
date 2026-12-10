@@ -6,7 +6,7 @@ from .app import create_app
 
 store = MemoryStore()
 store.put_json("config/allowlist.json", {"users": [{"email": "dev@example.test", "role": "admin", "site": "EHRC"}]})
-app = create_app(store=store, verifier=lambda t: t, trigger=lambda b: False, dev_trust=True, client_id="local")
+app = create_app(store=store, verifier=lambda t: t, trigger=lambda b: False, dev_trust=True, client_id="local", service_origins=["http://127.0.0.1:8099"])
 
 # Dev-only helpers standing in for the browser's PUT to GCS and for the Cloud Run job (stubbed model calls).
 from fastapi import Request

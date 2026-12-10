@@ -2,7 +2,7 @@
 import json, re
 
 UHID_RE = re.compile(r"^(UHID-\d{2,6}|AH\d{4}/\d{6})$")   # real EHRC/KX shapes; bare digit runs are rejected
-_UHID_A = re.compile(r"\bUHID[\s-]*(\d{2,6})\b", re.I)
+_UHID_A = re.compile(r"\bUHID\b[\s:.#-]*(?:(?:NO|NUMBER)\b[\s:.#-]*)?(\d{2,6})\b", re.I)
 _UHID_B = re.compile(r"\bAH\s*(\d{4})\s*/\s*(\d{6})\b", re.I)
 _DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
@@ -26,12 +26,11 @@ def parse_json_reply(text):
 def clean_uhid(v):
     t = str(v or "")
     m = _UHID_A.search(t)
-    if m:
-        return f"UHID-{m.group(1)}"
-    m = _UHID_B.search(t)
-    if m:
-        return f"AH{m.group(1)}/{m.group(2)}"
-    return None
+    out = f"UHID-{m.group(1)}" if m else None
+    if not out:
+        m = _UHID_B.search(t)
+        out = f"AH{m.group(1)}/{m.group(2)}" if m else None
+    return out if out and UHID_RE.match(out) else None
 
 
 def clean_date(v):

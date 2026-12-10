@@ -34,7 +34,7 @@ def triggered():
 
 @pytest.fixture
 def client(store, triggered):
-    app = create_app(store=store, verifier=lambda t: t.replace("tok:", ""), trigger=lambda b: triggered.append(b) or True, client_id="test")
+    app = create_app(store=store, verifier=lambda t: t.replace("tok:", ""), trigger=lambda b: triggered.append(b) or True, client_id="test", service_origins=["https://svc.example.test"])
     return TestClient(app)
 
 

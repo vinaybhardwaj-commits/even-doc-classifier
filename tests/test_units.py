@@ -189,3 +189,47 @@ def test_r1_opus_call_has_no_temperature():                           # defect 1
     k = converse_kwargs(OPUS, [{"text": "p"}], b"j")
     assert "temperature" not in k["inferenceConfig"] and "temperature" not in k
     assert OPUS == "global.anthropic.claude-opus-5-5" and SESSION_NAME == "page-classifier"
+
+
+# --- refute round 2 ---
+def test_r2_uhid_label_variants():                                    # 14
+    for t in ("UHID: 123456", "UHID 123456", "UHID No. 123456", "uhid no: 123456", "UHID-123456", "UHID # 123456"):
+        assert clean_uhid(t) == "UHID-123456", t
+    assert clean_uhid("UHID: 1234567") is None and clean_uhid("UHID No.") is None
+    from intake.parse import UHID_RE
+    assert UHID_RE.match(clean_uhid("AH1234/567890"))
+
+
+def test_r2_same_sha_race_loser_is_duplicate_and_not_queued():        # N2, N6
+    s = MemoryStore(); u = {"email": "a@x.test", "site": "EHRC"}
+    b1, b2 = B.create_batch(s, u)["batch_id"], B.create_batch(s, u)["batch_id"]
+    data = b"%PDF-1.4 race"; sha = H(data)
+    r1, r2 = _reg(s, b1, data), _reg(s, b2, data)                       # both registered before either finishes
+    assert not r1["duplicate"] and not r2["duplicate"]
+    s.fake_put(r1["session_uri"], data); s.fake_put(r2["session_uri"], data)
+    assert B.file_done(s, b1, sha)["status"] == "received"
+    assert B.file_done(s, b2, sha)["status"] == "duplicate"
+    assert s.exists(f"work/queue/{b1}/{sha}.json") and not s.exists(f"work/queue/{b2}/{sha}.json")
+    assert B.file_done(s, b1, sha)["status"] == "received"             # retried done: no change, no second queue write
+    s.data.pop((s.bucket, f"work/queue/{b1}/{sha}.json")); B.file_done(s, b1, sha)
+    assert not s.exists(f"work/queue/{b1}/{sha}.json")
+
+
+def test_r2_done_retry_after_claim_still_wins():                      # N2: crash between claim and manifest update
+    s = MemoryStore(); bid = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"]
+    data = b"%PDF-1.4 crash"; sha = H(data)
+    s.fake_put(_reg(s, bid, data)["session_uri"], data)
+    s.put_json(f"inbox/claims/{sha}.json", {"batch_id": bid})
+    assert B.file_done(s, bid, sha)["status"] == "received" and s.exists(f"inbox/objects/{sha}.pdf")
+
+
+def test_r2_magic_checked_before_hash_and_attempts_recorded():       # N5, N4
+    s = MemoryStore(); bid = B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"]
+    data = b"MZ junk"
+    r = _reg(s, bid, data, name="x.pdf"); r2 = _reg(s, bid, data, name="x.pdf")
+    s.fake_put(r2["session_uri"], data)
+    s.sha256_head = lambda *a, **k: (_ for _ in ()).throw(AssertionError("hashed before magic check"))
+    with pytest.raises(B.Reject) as e: B.file_done(s, bid, H(data))
+    assert e.value.status == 400
+    f = s.get_json(B.mkey(bid))["files"][0]
+    assert [a["key"] for a in f["attempts"]] == [r["object"], r2["object"]] and f["incoming"] == r2["object"]

@@ -11,7 +11,7 @@ log = logging.getLogger("mrd.upload")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_id=None, service_origin=None):
+def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_id=None, service_origins=None):
     store = store or GcsStore(os.environ.get("INBOX_BUCKET", "clinical-infra-mrd-inbox"))
     client_id = client_id if client_id is not None else os.environ.get("GOOGLE_CLIENT_ID", "")
     verifier = verifier or google_verifier(client_id)
@@ -28,11 +28,16 @@ def create_app(store=None, verifier=None, trigger=None, dev_trust=None, client_i
     def me(request):
         return auth.user(request)
 
-    configured_origin = (service_origin or os.environ.get("SERVICE_ORIGIN", "")).rstrip("/")
+    origins = [o.strip().rstrip("/") for o in (service_origins if service_origins is not None else os.environ.get("SERVICE_ORIGINS", "").split(",")) if o.strip()]
+    if dev:
+        origins += [o for o in ("http://localhost:8080", "http://127.0.0.1:8080") if o not in origins]   # gcloud run services proxy, dev only
 
     def origin(request):
-        # Never trust the client's Origin header for the GCS session; fall back to the server-seen base URL only if unconfigured.
-        return configured_origin or str(request.base_url).rstrip("/")
+        """Origin for the GCS session (CORS). Only an allowlisted value is ever used; unset config fails closed."""
+        if not origins:
+            raise B.Reject(503, "The upload service is not fully set up yet (allowed origins missing). Please tell the records team.")
+        o = (request.headers.get("origin") or "").rstrip("/")
+        return o if o in origins else origins[0]
 
     def mine_batch(request, bid, write=False):
         u = me(request)

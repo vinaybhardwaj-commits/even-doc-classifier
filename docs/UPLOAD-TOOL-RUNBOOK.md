@@ -11,7 +11,7 @@ All state is GCS JSON/JSONL in `gs://clinical-infra-mrd-inbox`. No patient data 
 ## Deploy (V or Arnav; needs gcloud logged in with Editor on clinical-infra)
 1. Create the OAuth web client (Google Cloud console, APIs & Services, Credentials) with the service origin as an authorised JavaScript origin. Note the client id.
 2. First deploy to get the service URL: `GOOGLE_CLIENT_ID=<id> deploy/deploy.sh`.
-3. `SERVICE_ORIGIN=<https://...run.app> deploy/bucket.sh` (idempotent: bucket, versioning, public access prevention, CORS for PUT).
+3. `SERVICE_ORIGINS=<https://...run.app>,http://localhost:8080 deploy/bucket.sh` (idempotent: bucket, versioning, public access prevention, CORS for PUT).
 4. Upload the allowlist (below). Open the service through `gcloud run services proxy mrd-upload --region asia-south1`.
 Temporary until Owner acts: the service needs an IAM invoker (not public) and runs as the default compute service account. Go-live items for Owner: public invoker plus app auth, or IAP; runtime SA `mrd-upload@`/`mrd-filer@`; Firestore and copying `filed/records` into `record_scans`; even-prod grants G1/G2.
 
@@ -32,7 +32,7 @@ The job is Gemini-only (`decided_by: gemini_only`) and lists undecided pages in 
 This writes `second_read.jsonl` and rebuilds the batch's filing records (`readers_agree`, or `opus_adjudicator` when an Opus model is given and the readers disagree).
 
 ## Upload verification
-Browsers PUT to a staging key `inbox/incoming/<batch>/<sha>-<attempt>.<ext>`; on `done` the server hashes the bytes, checks the file signature, then copies to `inbox/objects/<sha>.<ext>` (create-only). Staging objects are never deleted. Set `SERVICE_ORIGIN` on the service (deploy.sh sets it from the service URL if you redeploy with it). The page sends the Google token in `X-Id-Token` (Authorization is left to Cloud Run IAM).
+Browsers PUT to a staging key `inbox/incoming/<batch>/<sha>-<attempt>.<ext>`; on `done` the server hashes the bytes, checks the file signature, then copies to `inbox/objects/<sha>.<ext>` (create-only). Staging objects are never deleted. Set `SERVICE_ORIGINS` (comma-separated, no trailing slash) on the service and use the same list for `bucket.sh`; the service refuses uploads while it is unset, and only ever hands GCS an origin from this list. Include `http://localhost:8080` for the gcloud proxy. Same-hash races between batches are decided by `inbox/claims/<sha>.json` (create-only); the loser batch shows the file as already received. Staging attempts are listed in each manifest's `attempts[]` for a later archive sweep. The page sends the Google token in `X-Id-Token` (Authorization is left to Cloud Run IAM).
 
 ## Layout in the bucket
 `config/allowlist.json`; `inbox/index/...` (listing markers); `inbox/incoming/...` (staging); `inbox/objects/<sha256>.<ext>`; `inbox/batches/<batch>/manifest.json`; `work/queue/<batch>/<sha>.json`; `work/intake/<batch>/...`; `filed/records/<batch>/<doc_id>.json`; `filed/summaries/<batch>.json`.

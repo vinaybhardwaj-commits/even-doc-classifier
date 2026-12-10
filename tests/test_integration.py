@@ -130,3 +130,37 @@ def test_r1_sha_rerun_merges_instead_of_overwriting(store):           # defect 5
     run(store, bid, lambda j: '{"form_code": "FACESHEET"}', None, V3.catalogue_prompt()[1])
     recs = [store.get_json(k) for k in store.list(f"filed/records/{bid}/")]
     assert len(recs) == 2 and all(r["decided_by"] == "readers_agree" for r in recs)
+
+
+def test_r2_pages_jsonl_keeps_manifest_order(store):                  # N1
+    from upload import batches as B
+    bid = B.create_batch(store, {"email": SC, "site": "EHRC"})["batch_id"]
+    shas = [ingest(store, bid, make_pdf(1, f"f{i}")) for i in range(8)]
+    assert shas != sorted(shas)
+    run_batch(store, bid, StubReader(['{"uhid":"UHID-000000"}'] * 8, ['{"form_code": "FACESHEET"}'] * 8), workers=1)
+    run_batch(store, bid, StubReader(['{"uhid":"UHID-000000"}'], ['{"form_code": "FACESHEET"}']), workers=1, only_sha=shas[3])
+    for name in ("pages.jsonl", "needs_second_read.jsonl"):
+        rows = [json.loads(l) for l in store.get_bytes(f"work/intake/{bid}/{name}").decode().splitlines()]
+        assert [r["sha256"] for r in rows] == shas
+
+
+def test_r2_origin_allowlist_and_fail_closed(store):                  # N3, 7
+    from fastapi.testclient import TestClient
+    from upload.app import create_app
+    mk = lambda **k: TestClient(create_app(store=store, verifier=lambda t: t.replace("tok:", ""), trigger=lambda b: True, client_id="t", **k))
+    d = make_pdf(1, "o"); body = {"sha256": H(d), "name": "o.pdf", "bytes": len(d), "content_type": "application/pdf"}
+    def sess(c, origin=None):
+        bid = c.post("/api/batches", json={}, headers=hdr(SC)).json()["batch_id"]
+        h = {**hdr(SC), **({"Origin": origin} if origin else {})}
+        r = c.post(f"/api/batches/{bid}/files", json=body, headers=h)
+        return r, (store.sessions[r.json()["session_uri"]]["origin"] if r.status_code == 200 else None)
+    c = mk(service_origins=["https://svc.example.test", "http://localhost:8080"])
+    assert sess(c, "http://localhost:8080")[1] == "http://localhost:8080"
+    assert sess(c, "https://evil.example")[1] == "https://svc.example.test"
+    assert sess(c)[1] == "https://svc.example.test"
+    r, _ = sess(mk(service_origins=[]))
+    assert r.status_code == 503
+    dev = mk(service_origins=[], dev_trust=True)                    # dev mode adds the gcloud-proxy origin, and only then
+    bid = dev.post("/api/batches", json={}, headers={"X-Dev-Email": SC}).json()["batch_id"]
+    j = dev.post(f"/api/batches/{bid}/files", json=body, headers={"X-Dev-Email": SC, "Origin": "http://localhost:8080"}).json()
+    assert store.sessions[j["session_uri"]]["origin"] == "http://localhost:8080"

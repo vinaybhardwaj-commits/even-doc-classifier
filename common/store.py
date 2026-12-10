@@ -56,6 +56,9 @@ class MemoryStore:
     def list(self, prefix):
         return sorted(k for (b, k) in self.data if b == self.bucket and k.startswith(prefix))
 
+    def head(self, key, n=16):
+        return self.get_bytes(key)[:n]
+
     def sha256_head(self, key, n=16):
         b = self.get_bytes(key)
         return hashlib.sha256(b).hexdigest(), b[:n]
@@ -125,6 +128,9 @@ class GcsStore:
 
     def list(self, prefix):
         return sorted(b.name for b in self.client.list_blobs(self.bucket, prefix=prefix))
+
+    def head(self, key, n=16):
+        return self.b.blob(key).download_as_bytes(start=0, end=n - 1)
 
     def sha256_head(self, key, n=16):
         h, head = hashlib.sha256(), b""
