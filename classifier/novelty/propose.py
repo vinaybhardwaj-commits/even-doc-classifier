@@ -4,7 +4,8 @@ import csv, json, os, re, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flag import CAT_CSV
 
-MODEL_ID, REGION, PROFILE, SESSION = "global.anthropic.claude-opus-5-5", "ap-south-1", "bedrock", "form-novelty"
+MODEL_ID, REGION, SESSION = "global.anthropic.claude-opus-5-5", "ap-south-1", "form-novelty"
+PROFILE = os.environ.get("AWS_PROFILE", "form-novelty")
 MAX_SAMPLES = 5
 # ASSUMED list prices, USD per million tokens (not read from AWS): adjust if the rate card differs.
 PRICE = {"in": 5.0, "out": 25.0, "cache_read": 0.5, "cache_write": 6.25}
