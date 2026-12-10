@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build with Cloud Build, push to Artifact Registry repo "mrd", deploy service mrd-upload and job mrd-intake.
-# Temporary (no Owner): invoker IAM required (--no-allow-unauthenticated); runs as the default compute service account.
+# Temporary (no Owner): invoker IAM required (--no-allow-unauthenticated). The service runs as mrd-upload@ (must exist, with Secret Accessor on mrd-jwt-secret and bucket access).
 set -euo pipefail
 PROJECT=clinical-infra; REGION=asia-south1; REPO=mrd
 GOOGLE_OAUTH_CLIENT_ID="${GOOGLE_OAUTH_CLIENT_ID:?set GOOGLE_OAUTH_CLIENT_ID (OAuth web client id)}"
@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 # "^@^" makes gcloud split on "@" so SERVICE_ORIGINS may itself contain commas.
 SERVICE_ENV="^@^GOOGLE_OAUTH_CLIENT_ID=$GOOGLE_OAUTH_CLIENT_ID@SERVICE_ORIGINS=${SERVICE_ORIGINS:-}@INBOX_BUCKET=clinical-infra-mrd-inbox@GCP_PROJECT=$PROJECT@REGION=$REGION@INTAKE_JOB=mrd-intake"
 # Secrets come from Secret Manager (never from this script or the shell): V creates them first, see docs/UPLOAD-TOOL-RUNBOOK.md.
-SERVICE_SECRETS="GOOGLE_OAUTH_CLIENT_SECRET=mrd-google-oauth-client-secret:latest,MRD_JWT_SECRET=mrd-jwt-secret:latest"
+SERVICE_SECRETS="MRD_JWT_SECRET=mrd-jwt-secret:latest"       # sign-in uses Google ID tokens: no OAuth client secret exists
 if [ "${PRINT_SECRETS_ONLY:-}" = 1 ]; then echo "$SERVICE_SECRETS"; exit 0; fi   # used by tests/test_deploy.py
 if [ "${PRINT_ENV_ONLY:-}" = 1 ]; then echo "$SERVICE_ENV"; exit 0; fi   # used by tests/test_deploy.py
 gcloud artifacts repositories describe "$REPO" --location "$REGION" --project "$PROJECT" >/dev/null 2>&1 || \
@@ -24,6 +24,7 @@ build upload mrd-upload
 build intake mrd-intake
 gcloud run deploy mrd-upload --image "$REG/mrd-upload:$TAG" --project "$PROJECT" --region "$REGION" \
   --min-instances 0 --max-instances 3 --memory 1Gi --no-allow-unauthenticated \
+  --service-account mrd-upload@clinical-infra.iam.gserviceaccount.com \
   --set-env-vars "$SERVICE_ENV" --set-secrets "$SERVICE_SECRETS"
 gcloud run jobs deploy mrd-intake --image "$REG/mrd-intake:$TAG" --project "$PROJECT" --region "$REGION" \
   --memory 4Gi --cpu 2 --task-timeout 3600s --max-retries 0 --set-env-vars "INBOX_BUCKET=clinical-infra-mrd-inbox"

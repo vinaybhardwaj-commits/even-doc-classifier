@@ -16,12 +16,13 @@ button.sec{background:#fff;color:#14365d} button:disabled{opacity:.5;cursor:defa
 .badge{font-size:12px;padding:2px 8px;border-radius:10px;background:#e3e7ee}.dup{background:#ffe8b0}.err{background:#f8c9c9}.ok{background:#c9efd9}
 table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px 8px;border-bottom:1px solid #e3e7ee;text-align:left}
 h2{margin:18px 0 6px;font-size:17px}#msg{color:#b00020;min-height:1.3em}.hide{display:none}
-</style></head><body>
+</style>
+<script src="https://accounts.google.com/gsi/client" async defer></script></head><body>
 <header><b>Even Hospitals: records upload</b><span id="who"></span></header>
 <main>
 <div id="signin"><p>Please sign in with your Google account to upload scanned records.</p>
 <p id="sierr" style="color:#b00020"></p>
-<p id="sibtns"><a class="btn" href="/auth/google/start?who=staff">Sign in (Even staff)</a> <a class="btn sec" href="/auth/google/start?who=vendor">Sign in (vendor Google account)</a></p>
+<div id="sibtns"></div>
 <p id="sioff" class="hide"><b>Sign-in is not switched on yet.</b></p></div>
 <div id="app" class="hide">
 <div id="msg"></div>
@@ -49,12 +50,24 @@ async function api(path,opt={}){
     const er=new Error(j.error||j.detail||'Something went wrong. Please try again.'); er.busy=!!j.busy; throw er; }
   return j;
 }
-const AUTHERR={config:'Sign-in is not switched on yet.',state:'That sign-in attempt expired. Please try again.',denied:'Sign-in was cancelled.',unverified_email:'Google did not confirm this email address. Try another account.'};
+async function gisSetup(){
+  // Server gives the public client id + a one-time nonce (also set as a signed HttpOnly cookie); Google signs the nonce into the ID token.
+  const cfg=await (await fetch('/auth/config')).json();
+  if(!cfg.configured){$('sibtns').classList.add('hide');$('sioff').classList.remove('hide');return;}
+  google.accounts.id.initialize({client_id:cfg.client_id,nonce:cfg.nonce,hd:'even.in',ux_mode:'popup',auto_select:false,callback:async resp=>{
+    $('sierr').textContent='';
+    try{
+      const r=await fetch('/auth/google/idtoken',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'mrd'},body:JSON.stringify({credential:resp.credential})});
+      if(r.ok){location.reload();return;}
+      const j=await r.json().catch(()=>({})); $('sierr').textContent=j.error||'Sign-in failed. Please try again.';
+    }catch(_){ $('sierr').textContent='Sign-in failed. Please try again.'; }
+    gisSetup();   // the nonce is single-use: fetch a fresh one for the next attempt
+  }});
+  $('sibtns').innerHTML=''; google.accounts.id.renderButton($('sibtns'),{theme:'filled_blue',size:'large',text:'signin_with'});
+}
 window.onload=async()=>{
-  const e=new URLSearchParams(location.search).get('auth_error');
-  if(e){ $('sierr').textContent=AUTHERR[e]||'This Google account is not on the approved list. Please ask the Even records team to add it.'; history.replaceState(null,'','/'); }
-  try{ const st=await (await fetch('/auth/status')).json(); if(!st.configured){$('sibtns').classList.add('hide');$('sioff').classList.remove('hide');} }catch(_){}
-  try{ me=await api('/api/me'); }catch(_){ return; }
+  try{ me=await api('/api/me'); }catch(_){ try{ await gisSetup(); }catch(_){ $('sierr').textContent='Could not load Google sign-in. Please reload the page.'; } return; }
+
   $('signin').classList.add('hide');$('app').classList.remove('hide');$('who').innerHTML=esc(me.email)+' <a href="#" id="out" style="color:#fff">Sign out</a>';
   $('out').onclick=async ev=>{ev.preventDefault(); await fetch('/auth/logout',{method:'POST',headers:{'X-Requested-With':'mrd'}}); location.reload();};
   if(me.role!=='scanner'&&me.role!=='admin')$('nobatch').classList.add('hide');

@@ -1,5 +1,5 @@
 """mrd-upload: FastAPI service. Logs carry batch ids, sha256 ids and counts only."""
-import os, hmac, logging
+import os, logging
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, Response, HTMLResponse
 from common.store import GcsStore, MemoryStore
@@ -10,6 +10,11 @@ from .jobtrigger import trigger_intake
 
 log = logging.getLogger("mrd.upload")
 HERE = os.path.dirname(os.path.abspath(__file__))
+# GIS needs exactly its script, style, frame and connect paths under accounts.google.com/gsi/; the page PUTs files straight to GCS.
+CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client; "
+       "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; "
+       "connect-src 'self' https://accounts.google.com/gsi/ https://storage.googleapis.com; img-src 'self' data:; "
+       "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 
 def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_origins=None):
@@ -27,6 +32,13 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-requested-with") != "mrd":
             return JSONResponse({"error": "Missing X-Requested-With header."}, status_code=403)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        r = await call_next(request)
+        r.headers.setdefault("Content-Security-Policy", CSP)
+        r.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return r
 
     @app.exception_handler(B.Reject)
     async def _rej(_, e):
@@ -70,40 +82,43 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
     def auth_status():
         return {"configured": oauth.configured()}
 
-    def fail(reason):
+    @app.get("/auth/config")
+    def auth_config():
+        """Public client id + a fresh per-page nonce (also set as a signed, HttpOnly, SameSite=Strict cookie the ID token must match)."""
+        if not oauth.configured():
+            return JSONResponse({"configured": False}, headers=NOCACHE)
+        nonce, cookie = oauth.new_nonce()
+        r = JSONResponse({"configured": True, "client_id": oauth.client_id, "nonce": nonce}, headers=NOCACHE)
+        r.set_cookie(A.NONCE_COOKIE, cookie, max_age=A.NONCE_TTL, path=A.NONCE_PATH, httponly=True, secure=True, samesite="strict")
+        return r
+
+    def refuse(reason, status=403):
         log.warning("sign-in refused reason=%s", reason)
-        r = HTMLResponse(A.landing("/?auth_error=" + reason), headers=NOCACHE)
-        r.delete_cookie(A.STATE_COOKIE, path=A.STATE_PATH, secure=True, httponly=True, samesite="lax")
+        r = JSONResponse({"error": A.REFUSALS.get(reason, A.REFUSALS["verify"])}, status_code=status, headers=NOCACHE)
+        r.delete_cookie(A.NONCE_COOKIE, path=A.NONCE_PATH, secure=True, httponly=True, samesite="strict")     # a nonce is single-use
         return r
 
-    @app.get("/auth/google/start")
-    def google_start(request: Request, who: str = "vendor"):
+    @app.post("/auth/google/idtoken")
+    async def google_idtoken(request: Request):
+        # X-Requested-With: mrd is enforced by the csrf middleware (403 before we get here).
         if not oauth.configured():
-            return fail("config")
-        state = A.new_state()
-        r = Response(status_code=302, headers={"Location": oauth.auth_url(state, staff=(who == "staff")), **NOCACHE})
-        r.set_cookie(A.STATE_COOKIE, state, max_age=A.STATE_TTL, path=A.STATE_PATH, httponly=True, secure=True, samesite="lax")
-        return r
-
-    @app.get("/auth/google/callback")
-    def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
-        expected = request.cookies.get(A.STATE_COOKIE, "")
-        if not oauth.configured():
-            return fail("config")
-        if not (state and expected and hmac.compare_digest(state.encode(), expected.encode())):
-            return fail("state")                                  # state is compared exactly; the cookie is cleared by fail()/below
-        if error or not code:
-            return fail("denied")
+            return refuse("config", 503)
+        if (request.headers.get("origin") or "").rstrip("/") not in origins:
+            return refuse("origin")
         try:
-            g = oauth.identity(code)
+            body = await request.json()
+            cred = body.get("credential") if isinstance(body, dict) else None
+            if not isinstance(cred, str) or not cred:
+                raise ValueError("credential")
+            g = oauth.identity(cred, request.cookies.get(A.NONCE_COOKIE, ""))
         except Exception as e:
-            log.warning("id token rejected: %s", type(e).__name__)
-            return fail("verify")
+            log.warning("id token rejected: %s", str(e) if isinstance(e, ValueError) else type(e).__name__)
+            return refuse("verify")
         why = A.decide(g["email"], g["email_verified"], g["hd"], auth.allowlist.lookup(g["email"]))
         if why:
-            return fail(why)
-        r = HTMLResponse(A.landing("/"), headers=NOCACHE)
-        r.delete_cookie(A.STATE_COOKIE, path=A.STATE_PATH, secure=True, httponly=True, samesite="lax")
+            return refuse(why)
+        r = JSONResponse({"ok": True}, headers=NOCACHE)
+        r.delete_cookie(A.NONCE_COOKIE, path=A.NONCE_PATH, secure=True, httponly=True, samesite="strict")
         r.set_cookie(A.SESSION_COOKIE, oauth.sign_session(g["email"], g["hd"]), max_age=A.SESSION_TTL, path="/", httponly=True, secure=True, samesite="lax")
         log.info("sign-in ok")
         return r

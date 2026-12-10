@@ -1,10 +1,10 @@
-"""Sign-in: server-side Google OIDC (authorization code) + signed session cookie + the GCS-held allowlist.
+"""Sign-in: Google Identity Services ID tokens (no client secret) + signed session cookie + the GCS-held allowlist.
 
-Translated from the ETA/e-IRIS design. Lessons kept: hd=even.in only for staff; the redirect URI is a constant (never the request host);
-random state in a Lax cookie that covers the callback, compared exactly and cleared first; the callback answers 200 HTML that sets the
-session cookie (a 302 would be fine for Lax, but this matches ETA and survives a Strict change); own cookie, own secret, own audience;
-secrets only from env (Secret Manager on Cloud Run). Fail closed everywhere. No PyJWT: HS256 via hmac, RS256 via cryptography."""
-import base64, datetime as dt, hashlib, hmac, html, json, logging, os, re, secrets, time
+The page renders the "Sign in with Google" button; Google hands the page a signed ID token, the page POSTs it to /auth/google/idtoken and
+the server verifies it with only the public client id (RS256 against Google's JWKS, iss, aud, exp/iat, and a per-page nonce bound to a
+short-lived signed cookie). Kept from the ETA/e-IRIS design: hd=even.in only for staff; own cookie, own secret, own audience; secrets only
+from env (Secret Manager on Cloud Run). Fail closed everywhere. No PyJWT: HS256 via hmac, RS256 via cryptography."""
+import base64, datetime as dt, hashlib, hmac, json, logging, os, re, secrets, time
 from fastapi import HTTPException, Request
 
 log = logging.getLogger("mrd.auth")
@@ -13,18 +13,15 @@ ALLOWLIST_KEY = "config/allowlist.json"
 
 EVEN_DOMAIN = "even.in"
 SESSION_COOKIE = "mrd_session"
-STATE_COOKIE = "mrd_oauth_state"
-STATE_PATH = "/auth/google"          # covers /auth/google/callback
+NONCE_COOKIE = "mrd_nonce"
+NONCE_PATH = "/auth/google"          # covers /auth/google/idtoken
+NONCE_TTL = 600
 SESSION_AUDIENCE = "mrd-upload"
 SESSION_TTL = 8 * 3600
 SKEW = 60                            # seconds of clock skew tolerated on iat / Google's exp
 MIN_JWT_SECRET = 32                  # bytes
-STATE_TTL = 600
-GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
-GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs"
 ISSUERS = ("https://accounts.google.com", "accounts.google.com")
-DEFAULT_REDIRECT_URI = "https://mrd-upload-55cvpmu4jq-el.a.run.app/auth/google/callback"
 
 
 # ---- small JWT helpers (no PyJWT) -------------------------------------------------------------------------------------------------
@@ -123,49 +120,61 @@ def _email(v):
 
 
 class GoogleOAuth:
-    def __init__(self, client_id="", client_secret="", jwt_secret="", redirect_uri="", exchange=None, fetch_jwks=None, clock=time.time):
-        self.client_id, self.client_secret, self.jwt_secret = (client_id or "").strip(), (client_secret or "").strip(), (jwt_secret or "").strip()
-        self.redirect_uri = (redirect_uri or "").strip() or DEFAULT_REDIRECT_URI
-        self._exchange, self._fetch, self.clock = exchange or self._http_exchange, fetch_jwks or _default_fetch_jwks, clock
+    def __init__(self, client_id="", jwt_secret="", fetch_jwks=None, clock=time.time):
+        self.client_id, self.jwt_secret = (client_id or "").strip(), (jwt_secret or "").strip()
+        self._fetch, self.clock = fetch_jwks or _default_fetch_jwks, clock
         self._keys, self._keys_at = {}, -1e18
 
     @classmethod
     def from_env(cls, **kw):
         e = os.environ.get
-        return cls(e("GOOGLE_OAUTH_CLIENT_ID", ""), e("GOOGLE_OAUTH_CLIENT_SECRET", ""), e("MRD_JWT_SECRET", ""), e("GOOGLE_OAUTH_REDIRECT_URI", ""), **kw)
+        return cls(e("GOOGLE_OAUTH_CLIENT_ID", ""), e("MRD_JWT_SECRET", ""), **kw)
 
     def configured(self):
-        return bool(self.client_id and self.client_secret and len(self.jwt_secret.encode()) >= MIN_JWT_SECRET)
-
-    def auth_url(self, state, staff):
-        from urllib.parse import urlencode
-        p = {"client_id": self.client_id, "redirect_uri": self.redirect_uri, "response_type": "code", "scope": "openid email profile",
-             "state": state, "prompt": "select_account", "access_type": "online"}
-        if staff:
-            p["hd"] = EVEN_DOMAIN
-        return f"{GOOGLE_AUTH}?{urlencode(p)}"
-
-    def _http_exchange(self, code):
-        import requests
-        r = requests.post(GOOGLE_TOKEN, data={"code": code, "client_id": self.client_id, "client_secret": self.client_secret,
-                                              "redirect_uri": self.redirect_uri, "grant_type": "authorization_code"}, timeout=10)
-        r.raise_for_status()
-        return r.json()["id_token"]
+        return bool(self.client_id and len(self.jwt_secret.encode()) >= MIN_JWT_SECRET)
 
     def _jwks(self, force=False):
         if force or not self._keys or self.clock() - self._keys_at > 3600:
             self._keys, self._keys_at = self._fetch(), self.clock()
         return self._keys
 
-    def identity(self, code):
-        """Code -> verified Google identity {email, email_verified, hd}. Raises on any failure."""
-        tok = self._exchange(code)
+    # ---- per-page nonce: random value handed to GIS, bound to a signed HttpOnly cookie --------------------------------------------------
+    def _nonce_sig(self, nonce, exp):
+        return _b64e(hmac.new(self.jwt_secret.encode(), f"mrd-nonce|{nonce}|{exp}".encode(), hashlib.sha256).digest())
+
+    def new_nonce(self):
+        """(nonce for GIS, cookie value). Cookie = nonce.exp.sig (HMAC with MRD_JWT_SECRET)."""
+        if not self.configured():
+            raise ValueError("not configured")
+        nonce, exp = secrets.token_hex(32), int(self.clock()) + NONCE_TTL
+        return nonce, f"{nonce}.{exp}.{self._nonce_sig(nonce, exp)}"
+
+    def read_nonce(self, cookie):
+        """The nonce in a valid, unexpired nonce cookie, else None."""
         try:
-            c = verify_google_id_token(tok, self._jwks(), self.client_id, self.clock())
+            nonce, exp, sig = (cookie or "").split(".")
+            if not re.fullmatch(r"[0-9a-f]{64}", nonce) or not exp.isdigit() or int(exp) <= self.clock():
+                return None
+            return nonce if self.configured() and hmac.compare_digest(self._nonce_sig(nonce, exp), sig) else None
+        except Exception:
+            return None
+
+    def identity(self, token, nonce_cookie):
+        """GIS ID token -> verified Google identity {email, email_verified, hd}. Raises ValueError on any failure."""
+        if not self.configured():
+            raise ValueError("config")
+        want = self.read_nonce(nonce_cookie)
+        if not want:
+            raise ValueError("nonce cookie")
+        try:
+            c = verify_google_id_token(token, self._jwks(), self.client_id, self.clock())
         except ValueError as e:
             if str(e) != "kid":
                 raise
-            c = verify_google_id_token(tok, self._jwks(force=True), self.client_id, self.clock())   # key rotation
+            c = verify_google_id_token(token, self._jwks(force=True), self.client_id, self.clock())   # key rotation
+        got = c.get("nonce")
+        if not isinstance(got, str) or not hmac.compare_digest(got.encode(), want.encode()):
+            raise ValueError("nonce")
         return {"email": _email(c.get("email")), "email_verified": c.get("email_verified") is True,
                 "hd": c.get("hd") if isinstance(c.get("hd"), str) else None}
 
@@ -238,22 +247,8 @@ REFUSALS = {
     "revoked": "You were signed out. Please sign in again.",
     "unverified_email": "Google did not confirm this email address. Try another account.",
     "config": "Sign-in is not switched on yet.",
-    "state": "That sign-in attempt expired. Please try again.",
-    "denied": "Sign-in was cancelled.",
     "verify": "Sign-in failed. Please try again.",
 }
-
-
-def landing(to):
-    """200 HTML that navigates to `to` (a server-side constant) from this origin; the caller attaches cookies to the response."""
-    a = html.escape(to, quote=True)
-    return ('<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex">'
-            f'<meta http-equiv="refresh" content="0;url={a}"><title>Signing in</title></head><body>'
-            f'<script>location.replace({json.dumps(to)});</script><noscript><a href="{a}">Continue</a></noscript></body></html>')
-
-
-def new_state():
-    return secrets.token_hex(16)
 
 
 class Auth:

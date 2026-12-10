@@ -14,9 +14,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPEN = urllib.request.build_opener(NoRedirect).open
 
 
-def call(path, body=None, method=None, raw=None, full=False):
+def call(path, body=None, method=None, raw=None, full=False, headers=None):
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-    hd = {"Content-Type": "application/json", "X-Requested-With": "mrd", "Cookie": "; ".join(f"{k}={v}" for k, v in COOKIES.items())}
+    hd = {"Content-Type": "application/json", "X-Requested-With": "mrd", "Cookie": "; ".join(f"{k}={v}" for k, v in COOKIES.items()), **(headers or {})}
     req = urllib.request.Request(URL + path, data=data, headers=hd, method=method or ("POST" if data is not None else "GET"))
     try:
         r = OPEN(req)
@@ -29,13 +29,11 @@ def call(path, body=None, method=None, raw=None, full=False):
 
 
 def sign_in(email, hd=None):
-    """The real flow against the stubbed Google: start -> (Google stub) -> callback with a fake code -> session cookie."""
-    r = call("/auth/google/start?who=" + ("staff" if hd else "vendor"), full=True)
-    assert r.status == 302 and "accounts.google.com" in r.headers["Location"], r.status
-    state = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers["Location"]).query)["state"][0]
-    code = "stub:" + email + (":" + hd if hd else "")
-    cb = call(f"/auth/google/callback?code={urllib.parse.quote(code)}&state={state}", full=True)
-    assert cb.status == 200 and "mrd_session" in COOKIES, "sign-in failed"
+    """The real flow against the stubbed Google: /auth/config (nonce) -> locally signed ID token -> POST /auth/google/idtoken -> session cookie."""
+    cfg = call("/auth/config")
+    assert cfg["configured"] and cfg["nonce"] and "mrd_nonce" in COOKIES
+    tok = call("/__fake_token", {"email": email, "hd": hd, "nonce": cfg["nonce"]})
+    assert call("/auth/google/idtoken", tok, headers={"Origin": URL}, full=True).status == 200 and "mrd_session" in COOKIES, "sign-in failed"
     assert call("/api/me")["email"] == email
 
 

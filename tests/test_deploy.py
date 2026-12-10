@@ -36,6 +36,12 @@ def test_d3_no_localhost_in_production_defaults():
 def test_d4_secrets_come_from_secret_manager_not_env():
     env = {**os.environ, "PRINT_SECRETS_ONLY": "1", "GOOGLE_OAUTH_CLIENT_ID": "cid.apps.example"}
     out = subprocess.run(["bash", os.path.join(ROOT, "deploy/deploy.sh")], env=env, capture_output=True, text=True, check=True).stdout.strip()
-    assert dict(kv.split("=", 1) for kv in out.split(",")) == {"GOOGLE_OAUTH_CLIENT_SECRET": "mrd-google-oauth-client-secret:latest", "MRD_JWT_SECRET": "mrd-jwt-secret:latest"}
+    assert dict(kv.split("=", 1) for kv in out.split(",")) == {"MRD_JWT_SECRET": "mrd-jwt-secret:latest"}
     assert '--set-secrets "$SERVICE_SECRETS"' in open(os.path.join(ROOT, "deploy/deploy.sh")).read()
     assert "SECRET" not in emitted_env("https://a.example")          # no secret name or value in the plain env string
+
+
+def test_d5_service_runs_as_mrd_upload_sa_and_no_client_secret():
+    sh = open(os.path.join(ROOT, "deploy/deploy.sh")).read()
+    assert "--service-account mrd-upload@clinical-infra.iam.gserviceaccount.com" in sh
+    assert "GOOGLE_OAUTH_CLIENT_SECRET" not in sh and "oauth-client-secret" not in sh
