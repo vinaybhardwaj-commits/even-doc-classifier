@@ -1,0 +1,55 @@
+{
+ "multiple": {
+  "key_rows_excluded_error": 0,
+  "titles_on": {
+   "files": 40,
+   "tp": 93,
+   "fp": 19,
+   "fn": 21,
+   "precision": 0.83,
+   "recall": 0.816,
+   "f1": 0.823,
+   "exact_files": 20
+  },
+  "titles_off": {
+   "files": 40,
+   "tp": 89,
+   "fp": 9,
+   "fn": 25,
+   "precision": 0.908,
+   "recall": 0.781,
+   "f1": 0.84,
+   "exact_files": 21
+  },
+  "key_docs_per_file_mean": 3.85,
+  "pred_docs_per_file_mean": 3.8,
+  "key_single_doc_files": 4
+ },
+ "ehrc": {
+  "files": 19905,
+  "segments_per_file": {
+   "1": 16557,
+   "2": 740,
+   "3": 451,
+   "4": 272,
+   "5": 264,
+   "6": 388,
+   "7": 435,
+   "8": 325
+  },
+  "files_ge9_segments": 473,
+  "mean_segments_all": 1.754,
+  "files_ge3_codes": 2523,
+  "mean_segments_ge3_codes": 6.49,
+  "vs_label_key_40": {
+   "files": 40,
+   "tp": 227,
+   "fp": 0,
+   "fn": 0,
+   "precision": 1.0,
+   "recall": 1.0,
+   "f1": 1.0,
+   "exact_files": 40
+  }
+ }
+}
