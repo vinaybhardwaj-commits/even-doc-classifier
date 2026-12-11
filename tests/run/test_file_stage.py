@@ -357,3 +357,29 @@ def test_stage_registered_and_off_by_default():
     a = cli.build_parser().parse_args(["--source", "s", "--hospital", "EHRC", "--out", "o", "--stages", "file", "--filing-dir", "d", "--filing-limit", "5", "--filing-uid-map", "m.csv", "--filing-synthetic-uids", "--filing-app-bucket", "b"])
     ctx = cli.build_ctx(a)
     assert (ctx.filing_dir, ctx.filing_limit, ctx.filing_uid_map, ctx.filing_synthetic_uids, ctx.filing_app_bucket, ctx.stages) == ("d", 5, "m.csv", True, "b", ["file"])
+
+
+def test_uid_map_multi_row_choice_ambiguity_and_keys(run_dir):
+    c, sha, rel, tp = run_dir
+    row = lambda kx, ind, mem, acc, ms: [kx, ind, mem, acc, ms]
+    # individual with two member rows (different accounts): the larger membership_id wins and the choice is recorded; an empty row is not usable
+    write_map(c, [row("AH0000/000123", "ind-uid-1", "mem-old", "acc-old", "100000000009"), row("AH0000/000123", "ind-uid-1", "mem-new", "acc-new", "100000000123"), row("AH0000/000123", "ind-uid-1", "", "", "")])
+    FS.run(c); st, ev = staged(c.filing_dir); d = next(iter(st.values()))
+    assert d["B"]["member_uid"] == "mem-new" and d["B"]["account_uid"] == "acc-new" and d["A_path"].startswith("accounts/acc-new/members/mem-new/")
+    assert d["A"]["additional_metadata"]["uid_choice"] == "max_membership_id;candidates=2;accounts=2;ipd_owner_determinable=false"
+    assert d["prov"]["even_ids"] == {"source": "mrd_uid_map", "candidates": 2, "accounts": 2, "chosen_by": "max_membership_id", "ipd_owner_determinable": False}
+    assert next(iter(ev.values()))["data"]["membership_id"] == "100000000123"
+    # one UHID that maps to two individuals is never guessed: the document is unmapped
+    write_map(c, [row("AH0000/000123", "ind-uid-1", "m1", "a1", "1"), row("AH0000/000123", "ind-uid-2", "m2", "a2", "2")])
+    info = FS.run(c); t = tree(c.filing_dir)
+    assert info["by_status"] == {"unmapped": 2, "unlinked": 2} and info["unmapped_ambiguous_uhid"] == 2 and not [p for p in t if "/firestore/A/" in p]
+    # the resolver's individual_id is used when it is an individuals._id present in the map (UHID alone would be ambiguous here)
+    res = [json.loads(l) for l in open(c.p("resolve", "results.jsonl"))]
+    for r in res:
+        if r["file"] == rel["A"]: r["individual_id"] = "ind-uid-2"
+    write_jsonl_atomic(c.p("resolve", "results.jsonl"), res)
+    FS.run(c); st, _ = staged(c.filing_dir)
+    assert all(d["B"]["individual_uid"] == "ind-uid-2" and d["prov"]["even_ids"]["chosen_by"] == "single_row" for d in st.values()) and len(st) == 2
+    # ... but only if the map agrees on the UHID
+    write_map(c, [row("AH0000/000777", "ind-uid-2", "m2", "a2", "2")])
+    assert FS.run(c)["unmapped_uhid_mismatch"] == 2

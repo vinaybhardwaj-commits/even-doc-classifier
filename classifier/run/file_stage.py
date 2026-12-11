@@ -391,7 +391,9 @@ def run(ctx, sink=None, fetch=None, validate=None):
             old = prev_rows.get(prov["doc_id"])
             iso = (old or {}).get("created_at") or iso_now(); ts = go_ts(iso)      # the first-run timestamp is kept, so a rerun is byte-identical
             prov["created_at"] = iso
-            kx = prov["kx_uhid"]; ids = uids.get(kx) if prov["link"]["status"] == "linked" else None
+            kx = prov["kx_uhid"]; ids, why = uids.resolve(kx, prov["individual_id"]) if prov["link"]["status"] == "linked" else (None, None)
+            if why and why not in ("ok", "synthetic"): info["unmapped_" + why] += 1
+            if ids: prov["even_ids"] = ids["choice"]; info["uid_choice_" + ids["choice"]["chosen_by"]] += 1; info["accounts_differ"] += ids["choice"]["accounts"] > 1
             status = "unlinked" if prov["link"]["status"] != "linked" else ("filed" if ids else "unmapped")
             A = B = ev = obj = None
             if status == "filed":

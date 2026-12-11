@@ -32,27 +32,49 @@ def go_time(dt=None):
 
 
 class UidMap:
-    """kx_uhid -> {individual_uid, member_uid, account_uid, membership_id}. From a CSV (--filing-uid-map); synthetic ids only for a local dry run."""
+    """Even ids from a CSV (--filing-uid-map: individual_uid,kx_uhid,account_uid,member_uid,membership_id; mrd_uid_map_1211.csv from db13).
+    Lookup is by the resolver's individual_id when that is an individuals._id present in the map, else by kx_uhid (the resolver's individual_id is the UHID when the registry
+    export carried no individuals._id). One UHID that maps to several individuals is never guessed. An individual with several member rows: the row whose account owns the
+    patient's IPD history if that is determinable (it is not from our data: `ipd_owner_determinable` is recorded false), else the largest membership_id (assumed most recent).
+    Synthetic ids only for a local dry run."""
     COLS = ("kx_uhid", "individual_uid", "member_uid", "account_uid", "membership_id")
 
     def __init__(self, rows=(), synthetic=False):
-        self.m, self.synthetic = {}, synthetic
+        self.by_ind, self.by_kx, self.synthetic = {}, {}, synthetic
         for r in rows:
-            k = (r.get("kx_uhid") or "").strip().upper()
-            if k and all((r.get(c) or "").strip() for c in self.COLS[1:]): self.m[k] = {c: r[c].strip() for c in self.COLS[1:]}
+            k, iu = (r.get("kx_uhid") or "").strip().upper(), (r.get("individual_uid") or "").strip()
+            if not (k and iu and all((r.get(c) or "").strip() for c in self.COLS[2:])): continue        # a row without member/account/membership cannot be filed to
+            row = {c: r[c].strip() for c in self.COLS[1:]}; row["_kx"] = k
+            self.by_ind.setdefault(iu, []).append(row); self.by_kx.setdefault(k, set()).add(iu)
 
     @classmethod
     def load(cls, path, synthetic=False):
         if not path: return cls(synthetic=synthetic)
         with open(path, newline="", encoding="utf-8") as f: return cls(list(csv.DictReader(f)), synthetic)
 
-    def get(self, kx_uhid):
+    @staticmethod
+    def _recency(r):
+        m = r["membership_id"]; return (int(m) if m.isdigit() else -1, m)
+
+    def resolve(self, kx_uhid, individual_id=None):
+        """-> (ids dict | None, why). why: ok | synthetic | no_row | ambiguous_uhid."""
         k = (kx_uhid or "").strip().upper()
-        if k in self.m: return self.m[k]
+        if individual_id in self.by_ind: inds = {individual_id}
+        else: inds = self.by_kx.get(k, set())
+        if len(inds) > 1: return None, "ambiguous_uhid"
+        if inds:
+            iu = next(iter(inds)); rows = self.by_ind[iu]
+            if k and any(r["_kx"] != k for r in rows): return None, "uhid_mismatch"       # the resolver's UHID is not the one the map holds for this individual
+            ch = {c: v for c, v in max(rows, key=self._recency).items() if c != "_kx"}
+            return {**ch, "choice": {"source": "mrd_uid_map", "candidates": len(rows), "accounts": len({r["account_uid"] for r in rows}),
+                                     "chosen_by": "single_row" if len(rows) == 1 else "max_membership_id", "ipd_owner_determinable": False}}, "ok"
         if self.synthetic and k:
             h = uid_of("dryrun", k, n=12)
-            return {"individual_uid": f"dry-ind-{h}", "member_uid": f"dry-mem-{h}", "account_uid": f"dry-acc-{h}", "membership_id": f"dry-mship-{h}"}
-        return None
+            return {"individual_uid": f"dry-ind-{h}", "member_uid": f"dry-mem-{h}", "account_uid": f"dry-acc-{h}", "membership_id": f"dry-mship-{h}",
+                    "choice": {"source": "synthetic", "candidates": 1, "accounts": 1, "chosen_by": "synthetic", "ipd_owner_determinable": False}}, "synthetic"
+        return None, "no_row"
+
+    def get(self, kx_uhid, individual_id=None): return self.resolve(kx_uhid, individual_id)[0]
 
 
 def ip_of(adm, visits_row):
@@ -84,6 +106,8 @@ def build(prov, ids, ip_uid, has_event, adm_date, dis_date, pdf, ts, app_bucket,
     doc = {"uid": uid, "name": prov["canonical_name"], "upload_uri": f"https://storage.googleapis.com/{app_bucket}/{obj}", "upload_timestamp": ts,
            "last_status": {"status": "ACTIVE", "timestamp": ts}, "classification": {"types": [typ], "timestamp": ts}, "md5": hashlib.md5(pdf).hexdigest(), "ip_uid": ip_uid}
     meta = {"ip_uid": ip_uid, "drive_file_id": prov["doc_id"], "group_name": prov["form"].get("code") or "UNLABELLED", "modified_by": MODIFIED_BY, PROV_KEY: provenance_string(prov)}
+    ch = ids.get("choice")
+    if ch: meta["uid_choice"] = f"{ch['chosen_by']};candidates={ch['candidates']};accounts={ch['accounts']};ipd_owner_determinable={str(ch['ipd_owner_determinable']).lower()}"
     if prov.get("doc_date"): meta["document_received_date"] = prov["doc_date"]
     A = {"uid": uid, "upload_timestamp": ts, "document": doc, "custodian": "EVEN", "additional_metadata": meta}
     uid2 = get_uid_from_string(uid + uid)

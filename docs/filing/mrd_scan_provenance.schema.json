@@ -476,6 +476,37 @@
     "extracted_fields_dropped": {
       "type": "boolean",
       "description": "extracted_fields removed to keep the Firestore document small"
+    },
+    "even_ids": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "how the Even ids were chosen from the uid map (a UHID row, or the largest membership_id of an individual's several member rows)",
+      "properties": {
+        "source": {
+          "enum": [
+            "mrd_uid_map",
+            "synthetic"
+          ]
+        },
+        "candidates": {
+          "type": "integer"
+        },
+        "accounts": {
+          "type": "integer"
+        },
+        "chosen_by": {
+          "enum": [
+            "single_row",
+            "max_membership_id",
+            "synthetic"
+          ]
+        },
+        "ipd_owner_determinable": {
+          "type": "boolean"
+        }
+      }
     }
   },
   "allOf": [
