@@ -99,7 +99,7 @@ def build(ctx):
            "mixed_folders": mixed_folders(link, folder),
            "vendors": vendor_scorecard(pages, link, pending),
            "read_coverage": _jload(ctx.read_summary, None), "read_pending_pages": len(pending),
-           "link": {"status": dict(st), "no_result": len(files) - len(link), "rungs": dict(rungs), "scorecard": card},
+           "link": {"profile": (_jload(ctx.p("resolve", "progress.json"), {}) or {}).get("profile"), "status": dict(st), "no_result": len(files) - len(link), "rungs": dict(rungs), "scorecard": card},
            "cost": costs(ctx)}
     rep["duplicates"] = dupes_section(ctx, files)
     for k, n in rep["duplicates"]["by_vendor"].items():
@@ -129,7 +129,7 @@ def render_md(rep):
     L += ["", f"## Misfiled copies: {len(d.get('misfiled_copies', []))}", ""] + [f"- file {m['sha256']} in folder {m['folder_id']}" for m in d.get("misfiled_copies", [])]
     L += ["", "## Folder hints", "", f"Agree {h.get('agree', 0)}, disagree {h.get('disagree', 0)}, hint but unlinked {h.get('unlinked_with_hint', 0)}, disagreement rate {h.get('disagree_rate', 0.0)}"]
     if rep.get("catalogue"): L += ["", "## Catalogue", "", f"{rep['catalogue']}"]
-    L += ["", "## Linking", "", f"Status: {rep['link']['status']}; no resolver result: {rep['link']['no_result']}", f"Rungs: {rep['link']['rungs']}",
+    L += ["", "## Linking", "", f"Status: {rep['link']['status']}; no resolver result: {rep['link']['no_result']}", f"Rungs: {rep['link']['rungs']}", f"Resolver profile: {rep['link'].get('profile')}",
           "", f"## Mixed folders: {len(rep['mixed_folders'])}", ""]
     ut = rep["unknown_titles"]
     L += [f"## Unknown titles: {len(ut) if hasattr(ut, '__len__') else ut}", "", f"## Read coverage", "", f"Pending pages: {rep['read_pending_pages']}", f"Summary: {rep['read_coverage']}",

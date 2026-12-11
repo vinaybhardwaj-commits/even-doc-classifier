@@ -31,6 +31,7 @@ class Ctx:
     resolver_offline: bool = True                       # no resolver model calls unless --resolver-online
     objects_dir: str = None                             # local dir of already-downloaded objects <sha256> (else GCS)
     seed_dir: str = None                                # pipeline batch dir whose titles/panel outputs may be reused
+    resolver_profile: str = "batch"                     # resolver profile name (classifier.resolver.config.PROFILES); same default as run-batch
     log: object = print
 
     @property

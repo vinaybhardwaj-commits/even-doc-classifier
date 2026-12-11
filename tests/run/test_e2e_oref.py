@@ -29,7 +29,7 @@ def test_resolver_called_with_reviewed_defaults(resolver_ctx, tmp_path):
     write_jsonl_atomic(resolver_ctx.identity_jsonl, [{"sha256": "a" * 64, "uhid": "U1", "pages": []}])
     resolve_stage.run(resolver_ctx)
     cmd = open(tmp_path / "stub.log").read()
-    assert "--reviewed-defaults" in cmd
+    assert "--reviewed-defaults" not in cmd and cmd.split("--resolver-profile")[1].split()[0] == "batch"
 
 
 # ---------------------------------------------------------------- MAJOR: PHI in git (real identifiers in tests/docstrings)

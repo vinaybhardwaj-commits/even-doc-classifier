@@ -21,3 +21,19 @@ BATCH_PROFILE = {"family": True, "r4_name_date": True, "reread_pages": 6, "admis
 
 def load_batch(path=None, **overrides):
     return load(path, **{**BATCH_PROFILE, **overrides})
+
+
+# Named profiles: the single source of truth for what run-batch and the pipeline's resolve stage run with.
+PROFILES = {"batch": BATCH_PROFILE, "reviewed": {}}
+DEFAULT_PROFILE = "batch"
+
+
+def load_profile(name=DEFAULT_PROFILE, path=None):
+    if name not in PROFILES: raise ValueError(f"unknown resolver profile {name!r}; choose from {sorted(PROFILES)}")
+    return load(path, **PROFILES[name])
+
+
+def profile_info(name, cfg):
+    """{name, hash}: hash of the effective config (weights + thresholds + profile keys), so a changed weights.json shows too."""
+    import hashlib
+    return {"name": name, "hash": hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()[:16]}

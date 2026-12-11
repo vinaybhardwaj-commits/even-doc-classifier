@@ -27,6 +27,12 @@ class Ledger:
         with self.lock, open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps({"stage": stage, "usd": round(usd, 6), "estimate": estimate, "note": note}) + "\n")
 
+    def record(self, stage, **fields):
+        """zero-cost audit row (e.g. the resolver profile name + hash a stage ran with)"""
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        with self.lock, open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"stage": stage, "usd": 0.0, "estimate": False, "note": "audit", **fields}) + "\n")
+
     def afford(self, unit_usd, n):
         """how many of n units (each unit_usd) fit in what is left"""
         return n if unit_usd <= 0 else min(n, int((self.remaining() + 1e-9) // unit_usd))

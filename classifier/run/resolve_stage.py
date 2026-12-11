@@ -2,6 +2,7 @@
 import csv, hashlib, json, os, subprocess, sys
 from .config import read_jsonl, write_jsonl_atomic
 from .folders import folder_flags
+from . import ledger as LG
 from .identity_stage import resolver_env, spent_usd
 
 
@@ -94,7 +95,7 @@ def run(ctx):
     if not offline and remaining <= 0: offline = True; info["forced_offline"] = "no budget"
     cap = round(max(min(5.0, remaining), 0.0), 4) if not offline else 0.0
     res = ctx.p("resolve", "results.jsonl")
-    sig = _sha_of([ctx.files_jsonl, ctx.identity_jsonl, paths["registry"], paths["visits"], paths["pages"]], f"offline={offline}")
+    sig = _sha_of([ctx.files_jsonl, ctx.identity_jsonl, paths["registry"], paths["visits"], paths["pages"]], f"offline={offline}|profile={ctx.resolver_profile}")
     shaf, prog = ctx.p("resolve", "inputs.sha"), ctx.p("resolve", "progress.json")
     complete = True
     if os.path.exists(prog):
@@ -106,7 +107,7 @@ def run(ctx):
     env, cwd = resolver_env(ctx)
     A = os.path.abspath
     cmd = [sys.executable, "-m", "classifier.resolver", "run-batch", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
-           "--registry", A(paths["registry"]), "--out-dir", A(ctx.resolve_dir), "--pages", A(paths["pages"]), "--reviewed-defaults"]
+           "--registry", A(paths["registry"]), "--out-dir", A(ctx.resolve_dir), "--pages", A(paths["pages"]), "--resolver-profile", ctx.resolver_profile]
     if paths["visits"]: cmd += ["--visits", A(paths["visits"])]
     if offline: cmd += ["--offline"]
     else: cmd += ["--cap-usd", str(cap)]
@@ -119,6 +120,9 @@ def run(ctx):
     if cp.returncode == 3: info["cap_reached"] = True
     open(shaf, "w").write(sig)
     info["results"] = len(read_jsonl(res)); info["offline"] = offline; info["cap_usd"] = cap
+    try: info["profile"] = json.load(open(ctx.p("resolve", "progress.json"))).get("profile")
+    except (OSError, ValueError): pass
+    if info.get("profile"): LG.for_ctx(ctx).record("resolve", profile=info["profile"])
     try: info["cost_usd"] = float(json.load(open(ctx.p("resolve", "state", "cost.json"))).get("usd", 0))
     except (OSError, ValueError): pass
     _flag_info(ctx, info)

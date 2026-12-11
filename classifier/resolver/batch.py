@@ -46,8 +46,10 @@ def build_hooks(a, state, meter):
 def run_batch(a):
     out = a.out_dir; os.makedirs(out, exist_ok=True)
     state = a.state_dir or os.path.join(out, "state"); os.makedirs(state, exist_ok=True)
-    cfg = C.load(a.config) if a.reviewed_defaults else C.load_batch(a.config)
-    if a.no_family: cfg["family"] = False
+    pname = "reviewed" if a.reviewed_defaults else (getattr(a, "resolver_profile", None) or C.DEFAULT_PROFILE)
+    cfg = C.load_profile(pname, a.config)
+    if a.no_family: cfg["family"] = False; pname += "-nofamily"
+    pinfo = C.profile_info(pname, cfg)
     reg = Registry.from_files(a.registry, a.visits)
     idrows = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
     files, missing = [], 0
@@ -69,7 +71,7 @@ def run_batch(a):
             if str(v.get("reason", "")).startswith("hook_error"): herr[v["reason"]] = herr.get(v["reason"], 0) + 1
     linked = sum(r["status"] == "linked" for r in recs)
     prog = {"files": len(recs), "linked": linked, "unresolved": len(recs) - linked, "no_identity_row": missing, "complete": not capped and not herr, "hook_errors": herr,
-            "usd": round(meter.cost["usd"], 4), "cap_usd": a.cap_usd, "offline": bool(a.offline)}
+            "usd": round(meter.cost["usd"], 4), "cap_usd": a.cap_usd, "offline": bool(a.offline), "profile": pinfo}
     json.dump(prog, open(os.path.join(out, "progress.json"), "w"), indent=1)
     if a.pages:
         from . import sheet as SH
