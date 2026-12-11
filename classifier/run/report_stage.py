@@ -64,6 +64,24 @@ def costs(ctx):
     return c
 
 
+def _fid(x): return hashlib.sha256((x or "").encode()).hexdigest()[:10]
+
+
+def dupes_section(ctx, files):
+    fl = _jload(ctx.p("resolve", "folder_flags.json"), None) or {}
+    pairs = fl.get("folder_pairs") or []
+    byv = collections.Counter()
+    for f in files:
+        if f.get("duplicate_across_folders"):
+            for b in (f.get("batches") or [f.get("batch") or "unknown"]): byv[b or "unknown"] += 1
+    return {"duplicate_files": sum(bool(f.get("duplicate_across_folders")) for f in files),
+            "extra_paths": sum(max(len(f.get("paths") or [1]) - 1, 0) for f in files),
+            "same_file_under_two_case_folders": [[_fid(a), _fid(b)] for a, b in pairs],
+            "by_vendor": dict(sorted(byv.items())),
+            "misfiled_copies": [{"sha256": m["sha256"][:12], "folder_id": _fid(m["folder"])} for m in fl.get("misfiled_copies") or []],
+            "folder_hint": fl.get("hint") or {}}
+
+
 def build(ctx):
     pages = read_jsonl(ctx.pages_jsonl)
     files = read_jsonl(ctx.files_jsonl)
@@ -83,6 +101,13 @@ def build(ctx):
            "read_coverage": _jload(ctx.read_summary, None), "read_pending_pages": len(pending),
            "link": {"status": dict(st), "no_result": len(files) - len(link), "rungs": dict(rungs), "scorecard": card},
            "cost": costs(ctx)}
+    rep["duplicates"] = dupes_section(ctx, files)
+    for k, n in rep["duplicates"]["by_vendor"].items():
+        if k in rep["vendors"]: rep["vendors"][k]["same_file_under_two_case_folders"] = n
+    try:
+        from . import catalogue_learn
+        if hasattr(catalogue_learn, "report_section"): rep["catalogue"] = catalogue_learn.report_section(ctx)
+    except ImportError: pass
     return rep
 
 
@@ -96,6 +121,14 @@ def render_md(rep):
     L += _table(list(c["by_form"].items()), ["form", "pages"]) + ["", "## Decided by", ""] + _table(list(c["by_decided_by"].items()), ["decided_by", "pages"])
     L += ["", "## Vendors", ""] + _table([(k, v["files"], v["pages"], v["linked_pct"], v["unlabelled_pct"], v["pending_pct"], v["blank_pct"]) for k, v in rep["vendors"].items()],
                                        ["vendor", "files", "pages", "linked %", "unlabelled %", "pending %", "blank %"])
+    d = rep.get("duplicates") or {}
+    h = d.get("folder_hint") or {}
+    L += ["", "## Duplicate copies", "", f"Files under more than one folder/batch: {d.get('duplicate_files', 0)}; extra paths: {d.get('extra_paths', 0)}",
+          f"Same file filed under two case folders: {len(d.get('same_file_under_two_case_folders', []))} folder pairs"]
+    L += [f"- {a} / {b}" for a, b in d.get("same_file_under_two_case_folders", [])]
+    L += ["", f"## Misfiled copies: {len(d.get('misfiled_copies', []))}", ""] + [f"- file {m['sha256']} in folder {m['folder_id']}" for m in d.get("misfiled_copies", [])]
+    L += ["", "## Folder hints", "", f"Agree {h.get('agree', 0)}, disagree {h.get('disagree', 0)}, hint but unlinked {h.get('unlinked_with_hint', 0)}, disagreement rate {h.get('disagree_rate', 0.0)}"]
+    if rep.get("catalogue"): L += ["", "## Catalogue", "", f"{rep['catalogue']}"]
     L += ["", "## Linking", "", f"Status: {rep['link']['status']}; no resolver result: {rep['link']['no_result']}", f"Rungs: {rep['link']['rungs']}",
           "", f"## Mixed folders: {len(rep['mixed_folders'])}", ""]
     ut = rep["unknown_titles"]

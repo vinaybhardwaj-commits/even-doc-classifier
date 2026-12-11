@@ -1,5 +1,6 @@
 """Stage `ingest`: source -> ctx.ingest_manifest (+ ctx.files_jsonl). Dedupe by sha256, hospital filter, vendor. Idempotent, atomic rewrite."""
 import hashlib, os, re
+from .folders import hints_of_folders
 from .config import HOSPITALS, read_jsonl, write_jsonl_atomic
 
 KINDS = {".pdf": "pdf", ".png": "image", ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image"}
@@ -30,6 +31,8 @@ def _sha_file(path):
 def _dir_rows(root, previous):
     """Hash the files under a directory. A file whose rel/size/mtime matches the previous manifest keeps its sha (no re-hash)."""
     prev = {(r.get("rel"), r.get("size"), r.get("mtime")): r.get("sha256") for r in previous}
+    for r in previous:
+        for rel, (sz, mt) in (r.get("path_stats") or {}).items(): prev[(rel, sz, mt)] = r.get("sha256")
     out = []
     for d, dirs, files in os.walk(root):
         dirs.sort()
@@ -64,21 +67,48 @@ def load_rows(ctx, previous=(), gcs_read=None):
     raise SystemExit(f"ingest: source not found: {s}")
 
 
+def _folder(rel): return os.path.dirname((rel or "").replace("\\", "/"))
+
+
 def run(ctx, gcs_read=None, **_):
     rows = load_rows(ctx, read_jsonl(ctx.ingest_manifest), gcs_read)
-    seen, out, dup, other, unknown, bad = set(), [], 0, 0, 0, 0
+    groups, dup, other, unknown, bad = {}, 0, 0, 0, 0
     for r in rows:
         sha = r.get("sha256")
         if not (isinstance(sha, str) and SHA_OK.match(sha)): bad += 1; continue
-        if sha in seen: dup += 1; continue
         hs = hospitals_of(r.get("rel"))
-        if hs and ctx.hospital not in hs: other += 1; continue          # belongs only to another hospital: dropped (before the sha is marked seen)
-        seen.add(sha)
-        if not hs: unknown += 1
-        out.append({**r, "hospital": ctx.hospital if hs else (r.get("hospital") or None), "vendor": vendor_of(r.get("rel"), ctx.hospital)})
+        if hs and ctx.hospital not in hs: other += 1; continue          # belongs only to another hospital: dropped
+        rels = list(r.get("paths") or [r.get("rel")])
+        g = groups.get(sha)
+        if g is None:
+            if not hs: unknown += 1
+            groups[sha] = g = {"row": r, "hs": bool(hs), "paths": [], "stats": {}}
+        else: dup += 1
+        for rel in rels:
+            if rel not in g["paths"]: g["paths"].append(rel)
+        g["stats"].update(r.get("path_stats") or {})
+        if r.get("rel") is not None: g["stats"].setdefault(r["rel"], [r.get("size"), r.get("mtime")])
+    out = []
+    for sha, g in groups.items():
+        r, paths = g["row"], sorted(p for p in g["paths"] if p)
+        if not paths: paths = [r.get("rel")]
+        folders = list(dict.fromkeys(_folder(p) for p in paths))
+        batches = list(dict.fromkeys(vendor_of(p, ctx.hospital) or "" for p in paths))
+        row = {**r, "rel": paths[0], "paths": paths, "folders": folders, "batches": batches,
+               "duplicate_across_folders": len(folders) > 1 or len(batches) > 1,
+               "hospital": ctx.hospital if g["hs"] else (r.get("hospital") or None), "vendor": vendor_of(paths[0], ctx.hospital)}
+        if len(paths) > 1 and g["stats"]: row["path_stats"] = {p: g["stats"][p] for p in paths if p in g["stats"]}
+        out.append(row)
     out.sort(key=lambda r: (r.get("rel") or "", r["sha256"]))
     write_jsonl_atomic(ctx.ingest_manifest, out)
-    write_jsonl_atomic(ctx.files_jsonl, [{"file": r.get("rel"), "sha256": r["sha256"], "batch": r.get("vendor") or "", "rel": r.get("rel"), "source": ctx.source} for r in out])
-    info = {"rows": len(out), "duplicates": dup, "dropped_other_hospital": other, "hospital_unknown": unknown, "bad_sha": bad}
+    frows = []
+    for r in out:
+        hints = hints_of_folders(r["folders"])
+        frows.append({"file": r["rel"], "sha256": r["sha256"], "batch": r.get("vendor") or "", "rel": r["rel"], "source": ctx.source,
+                      "paths": r["paths"], "folders": r["folders"], "batches": r["batches"], "duplicate_across_folders": r["duplicate_across_folders"],
+                      "folder_hint": hints[0] if hints else None, "folder_hints": hints})
+    write_jsonl_atomic(ctx.files_jsonl, frows)
+    info = {"rows": len(out), "duplicates": dup, "duplicate_across_folders": sum(r["duplicate_across_folders"] for r in out),
+            "dropped_other_hospital": other, "hospital_unknown": unknown, "bad_sha": bad}
     ctx.log(f"ingest: {info}")
     return info

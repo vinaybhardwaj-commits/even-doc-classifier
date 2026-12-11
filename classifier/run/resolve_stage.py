@@ -1,6 +1,7 @@
 """resolve stage: filter registry/visits to the hospital, run `classifier.resolver run-batch` as a subprocess; skip when inputs unchanged."""
 import csv, hashlib, json, os, subprocess, sys
 from .config import read_jsonl, write_jsonl_atomic
+from .folders import folder_flags
 from .identity_stage import resolver_env, spent_usd
 
 
@@ -25,6 +26,23 @@ def pages_file(ctx):
     return path, len(rows)
 
 
+def hints_file(ctx):
+    """resolve/folder_hints.jsonl {sha256, hints}: recorded for the resolver as weak corroboration only; never an anchor."""
+    rows = [{"sha256": f["sha256"], "hints": f.get("folder_hints") or []} for f in read_jsonl(ctx.files_jsonl) if f.get("folder_hints")]
+    path = ctx.p("resolve", "folder_hints.jsonl")
+    write_jsonl_atomic(path, rows)
+    return path, len(rows)
+
+
+def write_flags(ctx):
+    flags = folder_flags(read_jsonl(ctx.files_jsonl), read_jsonl(ctx.p("resolve", "results.jsonl")))
+    path = ctx.p("resolve", "folder_flags.json")
+    tmp = path + ".tmp"
+    json.dump(flags, open(tmp, "w"), indent=1)
+    os.replace(tmp, path)
+    return flags
+
+
 def prepare(ctx):
     """filtered registry/visits + pages; -> dict of absolute paths"""
     if not ctx.registry: raise RuntimeError("resolve needs ctx.registry (--registry)")
@@ -44,9 +62,16 @@ def _sha_of(paths, extra):
     return h.hexdigest()
 
 
+def _flag_info(ctx, info):
+    f = write_flags(ctx)
+    info["misfiled_copies"] = len(f["misfiled_copies"]); info["hint_disagree_rate"] = f["hint"]["disagree_rate"]
+
+
 def run(ctx):
     info = {}
     paths, counts = prepare(ctx); info.update(counts)
+    info["folder_hints"] = hints_file(ctx)[1]
+    info["resolver_unsupported"] = "folder_hints.jsonl written; resolver run-batch has no flag for it"
     offline = ctx.resolver_offline
     remaining = ctx.max_usd - spent_usd(ctx)
     if not offline and remaining <= 0: offline = True; info["forced_offline"] = "no budget"
@@ -60,7 +85,7 @@ def run(ctx):
         except ValueError: complete = False
     if os.path.exists(res) and os.path.exists(shaf) and open(shaf).read().strip() == sig and complete:
         info["skipped"] = "inputs unchanged"
-        info["results"] = len(read_jsonl(res)); return info
+        info["results"] = len(read_jsonl(res)); _flag_info(ctx, info); return info
     env, cwd = resolver_env(ctx)
     A = os.path.abspath
     cmd = [sys.executable, "-m", "classifier.resolver", "run-batch", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
@@ -79,4 +104,5 @@ def run(ctx):
     info["results"] = len(read_jsonl(res)); info["offline"] = offline; info["cap_usd"] = cap
     try: info["cost_usd"] = float(json.load(open(ctx.p("resolve", "state", "cost.json"))).get("usd", 0))
     except (OSError, ValueError): pass
+    _flag_info(ctx, info)
     return info
