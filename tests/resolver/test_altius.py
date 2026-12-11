@@ -1,0 +1,192 @@
+"""Altius / EHBR UHID convention (AHyyyy/nnnnnn). Synthetic data only: no real names, UHIDs or dates of birth."""
+import csv, json
+import pytest
+from classifier.identity import normalize as N
+from classifier.resolver import uhid as U, config as C, ladder as L
+from classifier.resolver.registry import Registry
+from classifier.resolver import registry_altius as RA
+from helpers import idrow
+
+BR = "F8jrPHlVTWsvNtB1Iz0k"
+HOSP = "Even Hospitals Brigade Road"
+
+
+# ---------- canonicalisation ----------
+@pytest.mark.parametrize("raw,want", [
+    ("AH2122-000381", "AH2122/000381"),          # hyphen (scans, folders)
+    ("AH2122/000381", "AH2122/000381"),          # already canonical
+    ("AH2122_381", "AH2122/000381"),             # underscore, unpadded
+    ("ah2122 381", "AH2122/000381"),             # lowercase, space
+    ("AH2122000381", "AH2122/000381"),           # no separator at all
+    ("AH21-22/381", "AH2122/000381"),            # FY written 21-22
+    ("AH 2223 . 12", "AH2223/000012"),           # dot + spaces
+    ("AH2223-4O1", "AH2223/000401"),             # letter O in the sequence
+    ("AH2223-OOO401", "AH2223/000401"),          # several O's
+    ("UHID: AH2122-5", "AH2122/000005"),         # UHID label in front
+    ("AH2122-1", "AH2122/000001"),               # 1-digit sequence
+    ("AH2122-999999", "AH2122/999999"),          # 6-digit sequence
+    ("AH9900-12", "AH9900/000012"),              # century wrap of the FY (99 -> 00)
+    ("AH2124-000381", "AH2124-000381"),          # bad FY (24 != 21+1): verbatim upper, never "fixed"
+    ("ah2124-000381", "AH2124-000381"),          # ... also lower-case
+    ("AH2122-0000381", "AH2122-0000381"),        # 7-digit sequence: not canonical, verbatim
+    ("AH2122", "AH2122"),                        # FY only, no sequence
+    ("AH5002", "AH5002"),                        # legacy short AH id stays as before
+    ("AHO1", "AHO1"),                            # legacy: letters of AH untouched, not an Altius shape
+    ("AH2122.381.7", None),                      # trailing junk with a non-allowed shape
+    ("", None), (None, None),
+])
+def test_normalize_ah_table(raw, want):
+    assert N.normalize_uhid(raw) == want
+
+
+def test_uhid_prefix_behaviour_unchanged():
+    for raw, want in [("123456", "UHID-123456"), ("UHID-12O45", "UHID-12045"), ("UHID No 12345", "UHID-12345"), ("UHID-12A45", None)]:
+        assert N.normalize_uhid(raw) == want
+
+
+def test_canonical_is_idempotent():
+    for raw in ("AH2122-381", "AH2223_000012", "ah2324 7"):
+        c = N.normalize_uhid(raw)
+        assert N.normalize_uhid(c) == c
+
+
+# ---------- near misses ----------
+KNOWN = {"AH2122/000381", "AH2122/000361", "AH2122/000388", "AH2223/000381", "AH2122/000382"}
+
+
+def test_near_miss_on_sequence_digit():
+    assert U.near_misses("AH2122-000386", KNOWN) == {"AH2122/000388": 1}         # 6<->8 in the table
+    assert U.near_misses("AH2122-000381", {"AH2122/000361"}) == {"AH2122/000361": 1}   # 8<->6
+
+
+def test_near_miss_never_edits_the_financial_year():
+    # same sequence, FY 2122 vs 2223 vs 2123: no edit may reach another FY (6<->8, 1<->7 are in the table)
+    assert U.near_misses("AH2122-000381", {"AH2223/000381"}) == {}
+    assert U.near_misses("AH2822-000381", {"AH2622/000381"}) == {}
+    assert U.near_misses("AH2122-000381", {"AH2122/000381"}) == {}                # exact is not a near miss
+    assert not U.equivalent("AH2122/000381", "AH2223/000381")
+    assert not U.equivalent("AH2122/000381", "AH2128/000381")
+    assert U.equivalent("AH2122/000381", "AH2122/000361")
+
+
+def test_near_miss_budget_is_two_edits():
+    assert U.near_misses("AH2122-000386", {"AH2122/000388"}) == {"AH2122/000388": 1}
+    assert U.near_misses("AH2122-000386", {"AH2122/000888"}) == {"AH2122/000888": 2}           # 3<->8 and 6<->8
+    assert U.near_misses("AH2122-000386", {"AH2122/080889"}) == {}                 # three edits
+
+
+def test_letter_o_in_sequence_is_exact_not_a_confusion():
+    assert U.parse("AH2122-0O0381") == ("AH", "2122/000381", 0)
+
+
+# ---------- registry adapter ----------
+SRC_HEAD = ["_id", "kx_uhid", "first_name", "last_name", "display_name", "dob", "gender", "old"]
+SRC = [
+    ["p1", "AH2122/000010", "Asha", "Test", "Asha Test", "1990-05-01", "FEMALE", "{}"],
+    ["p2", "AH2223/000020", "Ravi", "Sample", "", "1975-01-31", "MALE", "{AH2122/000021}"],
+    ["p3", "UHID-900003", "", "", "Mira Demo", "2001-12-12", "FEMALE", "{AH2122-30,UHID-900004}"],
+    ["p4", "AH2122/000040", "Kiran", "Example", "K. Example", "", "1", "{}"],
+    ["", "AH2122/000050", "No", "Id", "", "1980-01-01", "MALE", "{}"],
+]
+
+
+def test_registry_adapter_five_rows(tmp_path):
+    src, dst = tmp_path / "in.csv", tmp_path / "out.csv"
+    with open(src, "w", newline="") as f:
+        w = csv.writer(f); w.writerow(SRC_HEAD); w.writerows(SRC)
+    stats = RA.convert(str(src), str(dst))
+    assert stats == {"rows_in": 5, "rows_out": 4, "without_dob": 1}          # the row without _id is dropped, never invented
+    rows = {r["individual_id"]: r for r in csv.DictReader(open(dst))}
+    assert rows["p1"]["name"] == "Asha Test" and rows["p1"]["alt_names"] == "[]" and rows["p1"]["gender"] == "F"
+    assert rows["p1"]["age"] == "" and rows["p1"]["dob"] == "1990-05-01" and rows["p1"]["hospital_uid"] == BR
+    assert json.loads(rows["p2"]["old_kx_uhids"]) == ["AH2122/000021"]
+    assert rows["p3"]["name"] == "Mira Demo"                                   # display_name when no first/last
+    assert json.loads(rows["p3"]["old_kx_uhids"]) == ["AH2122/000030", "UHID-900004"]   # old AH canonicalised
+    assert rows["p4"]["alt_names"] == '["K. Example"]' and rows["p4"]["dob"] == ""
+    reg = Registry.from_files(str(dst))
+    assert reg.by_uhid["AH2122/000030"] == ["p3"] and reg.inds["p1"]["dob"].isoformat() == "1990-05-01"
+    assert reg.inds["p1"]["age"] is None
+
+
+# ---------- end to end (EHBR, synthetic) ----------
+def _reg():
+    r = lambda i, u, n, g, dob, old="": {"individual_id": i, "kx_uhid": u, "old_kx_uhids": old, "name": n, "gender": g, "age": "", "dob": dob, "hospital_uid": BR}
+    return Registry([
+        r("a1", "AH2122/000381", "Meena Sample", "F", "1980-06-15"),
+        r("a2", "AH2122/000388", "Karthik Demo", "M", "1990-02-02"),
+        r("a3", "AH2223/000012", "Latha Example", "F", "1960-09-09"),
+        r("a4", "AH2122/000361", "Zoya Fakename", "F", "2001-03-03"),
+    ], [])
+
+
+def _run(rows, cfg=None):
+    recs, _ = L.Resolver(_reg(), cfg or C.load()).resolve([{"file": f, "batch": b, "row": r} for f, b, r in rows])
+    return {r["file"]: r for r in recs}
+
+
+def _row(uhid, name, age_sex, date="2022-02-10", ip="", sha="s"):
+    return idrow(uhid=uhid, name=name, age_sex=age_sex, hospital=HOSP, date=date, ip=ip, sha=sha)
+
+
+def test_exact_read_in_any_spelling_links_pre_kx():
+    for i, raw in enumerate(["AH2122-000381", "ah2122_381", "AH2122381", "AH21-22/381"]):
+        r = _run([("f", "", _row(raw, "Meena Sample", "41/F"))])["f"]
+        assert r["status"] == "linked" and r["patient_uhid"] == "AH2122/000381", raw
+        assert r["admission_match_by"] == "pre_kx_altius" and "pre_kx_altius" in r["flags"]
+
+
+def test_altius_era_ip_number_does_not_block_patient_link():
+    r = _run([("f", "", _row("AH2122-000381", "Meena Sample", "41/F", ip="IPNO-777"))])["f"]
+    assert r["status"] == "linked" and r["admission_ip"] is None
+
+
+def test_near_miss_confirmed_by_name_links_and_is_flagged():
+    r = _run([("f", "", _row("AH2122-000386", "Karthik Demo", "32/M"))])["f"]      # 6 for 8 -> a2
+    assert r["status"] == "linked" and r["patient_uhid"] == "AH2122/000388" and "uhid_corrected" in r["flags"]
+
+
+def test_near_miss_with_other_name_never_links():
+    # page UHID is a confusion neighbour of a2 but the name is someone else's
+    r = _run([("f", "", _row("AH2122-000386", "Someone Different", "32/M"))])["f"]
+    assert r["status"] == "unresolved"
+    # name agrees with a4 but the UHID is only a neighbour of a2 (a4 is 000361: 6<->8 away from 000381, not from 000386)
+    r = _run([("f", "", _row("AH2122-000386", "Zoya Fakename", "21/F"))])["f"]
+    assert r["status"] == "unresolved"
+
+
+def test_wrong_financial_year_does_not_link():
+    r = _run([("f", "", _row("AH2223-000381", "Meena Sample", "41/F"))])["f"]
+    assert r["status"] == "unresolved"
+
+
+def test_sex_contradiction_blocks():
+    r = _run([("f", "", _row("AH2122-000381", "Meena Sample", "41/M"))])["f"]
+    assert r["status"] == "unresolved"
+
+
+def test_age_is_taken_at_the_document_date_not_today():
+    # born 1980-06-15: 41 in Feb 2022 (links); the same page claiming 41 on a 2026 date would be 45 -> contradiction
+    assert _run([("f", "", _row("AH2122-000381", "Meena Sample", "41/F", date="2022-02-10"))])["f"]["status"] == "linked"
+    assert _run([("f", "", _row("AH2122-000381", "Meena Sample", "43/F", date="2022-02-10"))])["f"]["status"] == "linked"   # within 2 y
+    assert _run([("f", "", _row("AH2122-000381", "Meena Sample", "47/F", date="2022-02-10"))])["f"]["status"] == "unresolved"
+    assert _run([("f", "", _row("AH2122-000381", "Meena Sample", "41/F", date="2026-02-10"))])["f"]["status"] == "unresolved"
+
+
+def test_no_document_date_skips_age_check_instead_of_using_today():
+    r = _run([("f", "", _row("AH2122-000381", "Meena Sample", "41/F", date=""))])["f"]
+    assert r["status"] == "linked"
+
+
+def test_folder_alone_never_links():
+    # a page with no UHID and no name in a folder whose other file links: the existing family rules decide, folder name never does
+    rows = [("a", "AH2122-000381", _row("AH2122-000381", "Meena Sample", "41/F", sha="a")),
+            ("b", "AH2122-000381", _row("", "", "", date="", sha="b"))]
+    out = _run(rows)                                       # default config: family linking off
+    assert out["a"]["status"] == "linked" and out["b"]["status"] == "unresolved"
+
+
+def test_folder_family_still_checks_contradictions():
+    cfg = C.load(family=True)
+    rows = [("a", "F1", _row("AH2122-000381", "Meena Sample", "41/F", sha="a")),
+            ("b", "F1", _row("", "Other Person", "41/F", date="", sha="b"))]
+    assert _run(rows, cfg)["b"]["status"] == "unresolved"          # different_name_on_page

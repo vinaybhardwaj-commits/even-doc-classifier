@@ -6,9 +6,31 @@ from datetime import date, datetime
 _UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D)(?:NUMBER|NO)?)?[\-:#./]*", re.I)
 
 
+# Altius / EHBR convention: db13 kx_uhid is AHYYYY/NNNNNN (YYYY = two consecutive Indian-FY years, e.g. 2122;
+# NNNNNN = zero-padded sequence). Scans write it with any separator or none, so every such read is canonicalised.
+_AH_SEP = r"[\-_/.]*"
+_AH_CANON = re.compile(r"AH" + _AH_SEP + r"(\d{2})" + _AH_SEP + r"(\d{2})" + _AH_SEP + r"(\d{1,6})")
+
+
+def canonical_ah(body):
+    """'AH...' (upper-case, spaces stripped) -> 'AHyyyy/nnnnnn', or None when it is not a well-formed Altius UHID
+    (second FY year must be first+1 mod 100; sequence 1-6 digits). O -> 0 inside the digit part only."""
+    if not body.startswith("AH"):
+        return None
+    fixed = "AH" + body[2:].replace("O", "0")
+    m = _AH_CANON.fullmatch(fixed)
+    if not m:
+        return None
+    y1, y2, seq = m.groups()
+    if int(y2) != (int(y1) + 1) % 100:
+        return None
+    return f"AH{y1}{y2}/{int(seq):06d}"
+
+
 def normalize_uhid(raw):
     """-> canonical UHID string or None.
-    digits -> UHID-<digits>; UHID-n -> upper; AH... -> upper verbatim (spaces stripped).
+    digits -> UHID-<digits>; UHID-n -> upper; AH<FY><seq> (Altius) -> AHyyyy/nnnnnn (see canonical_ah);
+    any other AH... -> upper verbatim (spaces stripped).
     O->0 only inside the digit run (so the letters of 'UHID'/'AH' are never touched)."""
     if not raw:
         return None
@@ -16,8 +38,13 @@ def normalize_uhid(raw):
     if not s:
         return None
     body = _UHID_PREFIX.sub("", s, count=1)
-    if body.startswith("AH") and len(body) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", body):
-        return body
+    if body.startswith("AH"):
+        c = canonical_ah(body)
+        if c:
+            return c
+        if len(body) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", body):
+            return body
+        return None
     if not body or not re.fullmatch(r"[0-9O]+", body) or not re.search(r"[0-9]", body):
         return None
     return "UHID-" + body.replace("O", "0")

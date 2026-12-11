@@ -57,9 +57,13 @@ class Resolver:
         v1, dec = r1(row, self.reg, ev) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
         if dec and dec.uhid not in ev["uhids"]:
             v1, dec = {"linked": False, "reason": "external_issuer", "detail": "UHID not printed by Even"}, None
+        f["cands"] = S.rank(ev, self.reg, self.cfg)
+        if dec:         # Altius people have a dob (age at the document date) the R1 floor rule cannot see: their hard blocks apply here too
+            c = next((c for c in f["cands"] if c["individual_id"] == dec.individual_id), None)
+            if c and any(b.startswith("ah_") for b in c["blocks"]):
+                v1, dec = {"linked": False, "reason": "name_mismatch", "detail": c["blocks"][0]}, None
         f["verdicts"]["R1"] = v1
         f["dec"] = dec
-        f["cands"] = S.rank(ev, self.reg, self.cfg)
         f["r2"] = S.r2_verdict(f["cands"], self.cfg) if not f["conflict"] else {"link": False, "reason": "mixed_identity", "top": None, "score": 0.0, "margin": 0.0}
         f["verdicts"]["R2"] = self._r2_summary(f["r2"])
 

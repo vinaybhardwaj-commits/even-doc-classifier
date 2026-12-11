@@ -109,6 +109,8 @@ def _admission(src, uhids, ident, hospital_uid):
     ip = N.normalize_ip(ident.get("ip_number"), hospital_uid)
     if ip:
         hits = [x for x in adms if x[1] == ip]
+        if not hits and uhids and all(u.startswith("AH") for u in uhids):
+            return {"encounter_id": "", "admission": "pre_kx"}      # Altius era: its IP numbers are not in KX (KX starts 2025); patient link stands
         if not hits: return "admission_not_found", f"no admission {ip}"
         if len({(x[1], x[0].get("hospital_uid")) for x in hits}) > 1: return "admission_not_found", "ip matches several hospitals"
         a, _, adm_d, dis_d = hits[0]

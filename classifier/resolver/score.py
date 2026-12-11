@@ -55,6 +55,29 @@ def _name_feature(ev, ind, cfg):
     return "weak", s, None
 
 
+def is_ah(ind):
+    """Altius-era registry person (kx_uhid AHyyyy/nnnnnn): their pre-2025 admissions are not in KX."""
+    return str(ind.get("kx_uhid") or "").startswith("AH")
+
+
+def age_at(dob, d): return (d - dob).days / 365.25
+
+
+def age_check(ev, ind, cfg):
+    """-> (ok|None, note). With a dob the registry age is computed at each document date (never today); no document date
+    or no page age -> None (not compared). Without a dob the fixed registry age is used with the asymmetric tolerances."""
+    if ev["age"] is None: return None, ""
+    if ind.get("dob"):
+        if not ev["dates"]: return None, ""
+        tol = cfg.get("dob_age_tolerance", 2.0)
+        ages = [age_at(ind["dob"], d) for d in ev["dates"]]
+        ok = any(abs(ev["age"] - a) <= tol for a in ages)
+        return ok, f"page {ev['age']:.0f} dob-age {min(ages):.0f}"
+    if ind["age"] is None: return None, ""
+    ok = ind["age"] - cfg["age_younger_tolerance"] <= ev["age"] <= ind["age"] + cfg["age_older_tolerance"]
+    return ok, f"page {ev['age']:.0f} reg {ind['age']:.0f}"
+
+
 def admission_for(ev, ind, cfg):
     """Pick the visit this document belongs to. -> {admission_ip, admission_match_by, flags}.
     match_by: ip_number | date_window (IP admission) | visit_date (OPD / older visit) | none."""
@@ -83,6 +106,8 @@ def admission_for(ev, ind, cfg):
         if vh and not any(in_win(v, d) for v in ip_visits): return {"admission_ip": None, "admission_match_by": "visit_date", "flags": flags}
     if cfg.get("admission_single_no_date") and not ev["dates"] and not ev["ips"] and len({v["ip"] for v in ip_visits}) == 1 and len(ip_visits) == 1:
         return {"admission_ip": ip_visits[0]["ip"], "admission_match_by": "only_admission_no_date", "flags": flags + ["admission_assumed"]}
+    if is_ah(ind) and not ip_visits:        # Altius era: the admission is simply not in KX; the patient link stands
+        return {"admission_ip": None, "admission_match_by": "pre_kx_altius", "flags": flags + ["pre_kx_altius"]}
     return {"admission_ip": None, "admission_match_by": "none", "flags": flags}
 
 
@@ -114,17 +139,19 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     if ev["baby"] and not cand_baby and (ind["age"] is None or ind["age"] >= 2): blocks.append("baby_page_vs_adult_record")
     if not ev["baby"] and cand_baby and ev["age"] is not None and ev["age"] >= 14: blocks.append("adult_page_vs_baby_record")
     # --- age / sex ---
-    if ev["age"] is not None and ind["age"] is not None:
-        ok = ind["age"] - cfg["age_younger_tolerance"] <= ev["age"] <= ind["age"] + cfg["age_older_tolerance"]
-        add("age", "age_agree" if ok else "age_disagree", f"page {ev['age']:.0f} reg {ind['age']:.0f}"); age_ok = ok
+    ok, note = age_check(ev, ind, cfg)
+    if ok is not None:
+        add("age", "age_agree" if ok else "age_disagree", note); age_ok = ok
+        if not ok and is_ah(ind): blocks.append("ah_age_contradiction")       # Altius link: age may not contradict (>2 y at document date)
     if ev["sex"] and ind["gender"] in ("M", "F"):
         sex_ok = ev["sex"] == ind["gender"]; add("sex", "sex_agree" if sex_ok else "sex_disagree")
+        if not sex_ok and is_ah(ind): blocks.append("ah_sex_contradiction")
     # --- IP number ---
     if ev["ips"]:
         ip_visits = [v for v in ind["visits"] if v["ip"]]
         if any(v["ip"] in ev["ips"] for v in ip_visits): add("ip", "ip_match", ",".join(ev["ips"]))
-        elif ip_visits: add("ip", "ip_no_match")
-        else: add("ip", "ip_no_visits")
+        elif ip_visits and not is_ah(ind): add("ip", "ip_no_match")      # an Altius-era IP number is not in KX: no penalty
+        elif not is_ah(ind): add("ip", "ip_no_visits")
     ip_anchor = bool(ev["ips"]) and any(p["feature"] == "ip" and p["weight"] > 0 for p in parts)
     # --- date vs all visits (admissions AND OPD / older visits) ---
     if ev["dates"] and ind["visits"]:
@@ -149,7 +176,7 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     if sibling_agree: add("sibling", "sibling_agree", "sibling files link here")
     return {"individual_id": ind["individual_id"], "uhid": ind["kx_uhid"], "score": round(sum(p["weight"] for p in parts), 3),
             "parts": parts, "anchor": anchor or ip_anchor, "page_anchor": anchor or ip_anchor, "exact_uhid": exact_uhid, "indel": indel, "age_ok": age_ok, "sex_ok": sex_ok, "ip_anchor": ip_anchor,
-            "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "name_ok": name_ok, "name_date": name_date, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
+            "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "pre_kx": is_ah(ind) and not any(v["ip"] for v in ind["visits"]), "name_ok": name_ok, "name_date": name_date, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
 
 
 def rank(ev, reg, cfg, sibling_ids=()):
@@ -166,6 +193,7 @@ def corroborated(c, cfg):
     of neighbours in a dense registry). Used by R2 and by the R4 candidate filter."""
     if not cfg.get("confusable_needs_ip_or_date") or c["exact_uhid"] or c["ip_anchor"]: return True
     if not c["page_anchor"]: return True            # name/sibling-only candidates are handled by the anchor gate
+    if c.get("pre_kx") and c["name_ok"] and not c["indel"]: return True    # Altius: no KX visit can corroborate; the agreeing name does (age/sex gates are hard blocks)
     return c["date_ok"] and not c["indel"]
 
 
