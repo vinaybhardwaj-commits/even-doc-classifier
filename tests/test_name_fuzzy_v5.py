@@ -18,3 +18,8 @@ def test_v5_rule_rejects_short_edits_one_hit_and_relationships():
 def test_profile_flag_only_in_batch():
     assert C.load_profile("batch").get("name_fuzzy_v5") is True
     assert not C.load_profile("reviewed").get("name_fuzzy_v5")
+
+
+def test_family_v5_flag_only_in_batch():
+    assert C.load_profile("batch").get("family_v5") is True
+    assert not C.load_profile("reviewed").get("family_v5")

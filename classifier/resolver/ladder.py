@@ -239,6 +239,7 @@ class Resolver:
         r4, r5 = v.get("R4") or {}, v.get("R5") or {}
         positive_elsewhere = (r4.get("verdict") == "same" and r4.get("chosen_individual") != fiid) or \
                              (r5.get("verdict") == "same" and str(r5.get("candidate") or "") not in fuhids | {fiid})
+        v5 = bool(self.cfg.get("family_v5"))      # v5 folder-family rule has no sex check; every other reviewed gate here stays (each has its own test)
         bad_model = any(x.get("verdict") == "different" or str(x.get("reason", "")).startswith(("hook_error", "cap_reached")) or "no cached answer" in str(x.get("reason", "")) for x in (r4, r5))
         if f.get("cap") or positive_elsewhere or bad_model:
             v["FAMILY"] = {"linked": False, "reason": "model_said_different_or_unavailable"}; return
@@ -255,7 +256,7 @@ class Resolver:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "blocked:" + cand["blocks"][0]}; return
         bad = None
         if f["ev"]["age"] is not None and ind["age"] is not None and not cand["age_ok"]: bad = "age_mismatch"
-        if f["ev"]["sex"] and ind["gender"] in ("M", "F") and f["ev"]["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
+        if not v5 and f["ev"]["sex"] and ind["gender"] in ("M", "F") and f["ev"]["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
         bad = bad or FM.check(f, ind, self.reg, fb["dates"], self.cfg)
         f["verdicts"]["FAMILY"] = {"linked": bad is None, "reason": bad or ""}
         if bad is None: f["link"] = ("FAMILY", cand)
