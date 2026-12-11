@@ -1,0 +1,48 @@
+"""Folder family: a file with no usable page-level link joins the ONE patient that the other files of its folder link to
+from their own pages, only if nothing in the file contradicts it. Folders with more than one page-linked patient never
+link this way. A wrong link is worse than none, so every contradiction ends unlinked with a reason.
+
+Contradictions (all fail closed):
+  different_uhid_on_page  an Even-printed UHID that is not the folder patient's, unless it is an OCR misread of it
+                          (table-confusable, <=2 edits) and the page name is not the other registered person's name
+  different_name_on_page  a non-relative page name sharing no token (within one edit) with the folder patient
+  date_outside_admissions a document date more than +-family_date_slack_days from every visit of the patient AND from
+                          the dates of the folder's own linked files
+Reads: row['reads'] (alternative reads of the same pages, e.g. earlier passes) if given, else the evidence pages."""
+from datetime import timedelta
+from ..identity import normalize as N
+from . import names as NM, uhid as U
+
+
+def name_ok(a, b):
+    """True when the two names share a token of >=3 letters within one edit (a 'no contradiction' test, not a match)."""
+    ta = [t for t in N.name_tokens(a) if len(t) >= 3]
+    tb = [t for t in N.name_tokens(b) if len(t) >= 3]
+    return any(NM.lev(x, y) <= 1 for x in ta for y in tb)
+
+
+def check(f, folder_ind, reg, folder_dates, cfg):
+    """-> contradiction reason or None. f: ladder file state; folder_ind: registry individual of the folder patient."""
+    ev, row = f["ev"], f["row"]
+    reads = row.get("reads") or ev["pages"]
+    U0 = folder_ind["kx_uhid"]
+    bad = None
+    for i, r in enumerate(reads):
+        issuer = ev["page_issuer"].get(i) if reads is ev["pages"] else "even"
+        ru = N.normalize_uhid(r.get("uhid")) if issuer == "even" else None
+        n = r.get("patient_name") or ""
+        if ru and ru not in folder_ind["uhids"]:
+            other = reg.by_uhid.get(ru) and any(name_ok(n, nm) for iid in reg.by_uhid[ru] for nm in reg.inds[iid]["names"])
+            misread = U.equivalent(ru, U0, 2) and not other and (not n or N.has_relationship(n) or not N.name_tokens(n)
+                                                                 or any(name_ok(n, nm) for nm in folder_ind["names"]))
+            if not misread: bad = "different_uhid_on_page"
+        if n and not N.has_relationship(n) and N.name_tokens(n) and folder_ind["names"] and not any(name_ok(n, nm) for nm in folder_ind["names"]):
+            bad = bad or "different_name_on_page"
+    dates = ev["dates"]
+    if dates:
+        W = timedelta(days=cfg["family_date_slack_days"])
+        d = dates[0]
+        in_adm = any(v["start"] and v["start"] - W <= d <= (v["end"] or v["start"]) + W for v in folder_ind["visits"])
+        in_fold = bool(folder_dates) and min(folder_dates) - W <= d <= max(folder_dates) + W
+        if not in_adm and not in_fold: bad = bad or "date_outside_admissions"
+    return bad

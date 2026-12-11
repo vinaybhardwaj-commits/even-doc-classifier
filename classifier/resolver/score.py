@@ -81,6 +81,8 @@ def admission_for(ev, ind, cfg):
     for d in ev["dates"]:
         vh = [v for v in visits if not v["ip"] and v["start"] and abs((d - v["start"]).days) <= osl.days]
         if vh and not any(in_win(v, d) for v in ip_visits): return {"admission_ip": None, "admission_match_by": "visit_date", "flags": flags}
+    if cfg.get("admission_single_no_date") and not ev["dates"] and not ev["ips"] and len({v["ip"] for v in ip_visits}) == 1 and len(ip_visits) == 1:
+        return {"admission_ip": ip_visits[0]["ip"], "admission_match_by": "only_admission_no_date", "flags": flags + ["admission_assumed"]}
     return {"admission_ip": None, "admission_match_by": "none", "flags": flags}
 
 
@@ -133,6 +135,13 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
             first = min((v["start"] for v in ind["visits"] if v["start"]), default=None)
             if first and all(d < first - timedelta(days=cfg["ip_date_slack_days"]) for d in ev["dates"]): add("date", "date_before_first_visit")
             else: add("date", "date_no_match")
+    # --- name + date anchor (the adjudication run's rule): name agrees AND a document date is inside a visit window
+    # (+-name_date_days_even around any Even visit; outside reports use the wider pre/post-admission window)
+    name_date = False
+    if name_ok and ev["dates"] and ind["visits"]:
+        b = timedelta(days=cfg["outside_days_before_admission"] if ev["outside"] else cfg["name_date_days_even"])
+        a = timedelta(days=cfg["outside_days_after_discharge"] if ev["outside"] else cfg["name_date_days_even"])
+        name_date = any(v["start"] and d >= v["start"] - b and d <= (v["end"] or v["start"]) + a for v in ind["visits"] for d in ev["dates"])
     # --- hospital ---
     if ev["hospital_uid"]:
         hs = {v["hospital_uid"] for v in ind["visits"] if v["hospital_uid"]} | ({ind["hospital_uid"]} - {""})
@@ -140,7 +149,7 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     if sibling_agree: add("sibling", "sibling_agree", "sibling files link here")
     return {"individual_id": ind["individual_id"], "uhid": ind["kx_uhid"], "score": round(sum(p["weight"] for p in parts), 3),
             "parts": parts, "anchor": anchor or ip_anchor, "page_anchor": anchor or ip_anchor, "exact_uhid": exact_uhid, "indel": indel, "age_ok": age_ok, "sex_ok": sex_ok, "ip_anchor": ip_anchor,
-            "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "name_ok": name_ok, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
+            "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "name_ok": name_ok, "name_date": name_date, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
 
 
 def rank(ev, reg, cfg, sibling_ids=()):

@@ -2,7 +2,8 @@
 confirm -> R6 unresolved. Each rung records its verdict. A wrong link is worse than no link: every doubt ends at R6."""
 from collections import Counter, defaultdict
 from ..identity import match as M, normalize as N
-from . import evidence as E, score as S, config as C
+from . import evidence as E, score as S, config as C, family as FM
+from .meter import CapReached
 
 SCHEMA_KEYS = ("file", "patient_uhid", "individual_id", "admission_ip", "admission_match_by", "status", "rung", "score",
                "margin", "evidence", "flags")
@@ -102,7 +103,7 @@ class Resolver:
         for b, members in by_batch.items():
             linked = [m for m in members if m["link"] and m["link"][1]["anchor"]]
             cnt = Counter(m["link"][1]["individual_id"] for m in linked)
-            folder[b] = {"patients": cnt, "mixed": bool(b) and len(cnt) > 1}
+            folder[b] = {"patients": cnt, "mixed": bool(b) and len(cnt) > 1, "dates": [d for m in linked for d in m["ev"]["dates"]]}
         # ---- pass 2: siblings, R3, R4, R5 ----
         for f in fs:
             if f["link"]: continue
@@ -118,6 +119,8 @@ class Resolver:
             if not f["conflict"]: self._r3(f, sib)
             if f["link"]: continue
             if not f["conflict"]: self._r4_r5(f)
+            if f["link"]: continue
+            if self.cfg["family"] and not f["conflict"]: self._family(f, fb)
         recs = [self._finish(f, folder) for f in fs]
         return recs, self.scorecard(fs, recs, folder)
 
@@ -125,12 +128,21 @@ class Resolver:
     def _r3(self, f, sib):
         if self.reread is None:
             f["verdicts"]["R3"] = {"linked": False, "reason": "skipped_no_hook"}; return
+        have = {p["page"] for p in f["ev"]["pages"]}
         pages = [p["page"] for i, p in enumerate(f["ev"]["pages"]) if f["ev"]["page_issuer"][i] != "other_institution" and N.normalize_uhid(p.get("uhid")) not in self.reg.known_uhids]
         pages = pages[: self.cfg["reread_max_pages"]]
-        if not pages:
+        # pages the identity row does not carry (rows often hold page 1 only) are read too, up to reread_pages in all
+        extra = [n for n in range(1, self.cfg["reread_pages"] + 1) if n not in have][: max(0, self.cfg["reread_pages"] - len(have))]
+        if not pages and not extra:
             f["verdicts"]["R3"] = {"linked": False, "reason": "no_pages_to_reread"}; return
-        got = self.reread({"file": f["file"], "row": f["row"]}, pages) or {}
-        new = [dict(p, **{k: v for k, v in (got.get(p["page"]) or {}).items() if k in E.FIELDS and v}) for p in f["ev"]["pages"]]
+        try: got = self.reread({"file": f["file"], "row": f["row"], "sha256": f["row"].get("sha256")}, pages + extra) or {}
+        except CapReached: f["verdicts"]["R3"] = {"linked": False, "reason": "cap_reached"}; f["cap"] = True; return
+        except Exception as e: f["verdicts"]["R3"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
+        keep = E.FIELDS + ("issuer",)
+        new = [dict(p, **{k: v for k, v in (got.get(p["page"]) or {}).items() if k in keep and v}) for p in f["ev"]["pages"]]
+        for n in extra:
+            g = {k: v for k, v in (got.get(n) or {}).items() if k in keep and v}
+            if g: new.append({"page": n, **g})
         row = dict(f["row"], pages=new)
         f["row"], f["ev"] = row, E.build(row, self.cfg["unknown_issuer_is_even"])
         f["flags_extra"] = f.get("flags_extra", []) + ["reread"]
@@ -139,34 +151,46 @@ class Resolver:
         f["cands"] = S.rank(f["ev"], self.reg, self.cfg, sib)
         f["r2"] = S.r2_verdict(f["cands"], self.cfg) if not f["conflict"] else f["r2"]
         res = self._try_link(f, False, ()) if not f["conflict"] else None
-        f["verdicts"]["R3"] = {"linked": bool(res), "reason": "" if res else f["r2"]["reason"], "pages": pages,
+        f["verdicts"]["R3"] = {"linked": bool(res), "reason": "" if res else f["r2"]["reason"], "pages": pages + extra,
                                 "R1": v["R1"]["linked"], "R2": self._r2_summary(f["r2"])}
         if res: f["link"] = ("R3", res[1])
 
     # ---- R4 / R5 ----
     def _r4_r5(self, f):
-        live = [c for c in f["cands"] if not c["blocks"] and c["page_anchor"] and S.corroborated(c, self.cfg)][:3]   # folder/name-only candidates never reach R4
+        nmax = self.cfg["r4_max_candidates"]
+        # page-anchored (UHID / IP) candidates, or name + date inside a visit window (needs the name; never a folder alone)
+        live = [c for c in f["cands"] if not c["blocks"] and ((c["page_anchor"] and S.corroborated(c, self.cfg))
+                or (self.cfg["r4_name_date"] and c["name_date"] and c["sex_ok"] is not False and not f["ev"]["outside"]))][:nmax]
         if f["ev"]["outside"]:
             # outside document: no Even anchor of its own. It may reach R4+R5 only for a patient already linked on page
             # evidence in the same (non-mixed) folder, and only with name + age + sex + date all agreeing.
             live = [c for c in f["cands"] if not c["blocks"] and "sibling" in c["sources"] and c["name_ok"] and c["age_ok"]
-                    and c["sex_ok"] and c["date_ok"]][:3]
+                    and c["sex_ok"] and c["date_ok"]][:nmax]
         if self.adjudicate is None:
             f["verdicts"]["R4"] = {"linked": False, "reason": "skipped_no_hook"}; return
         if not live:
             f["verdicts"]["R4"] = {"linked": False, "reason": "no_candidates"}; return
         pack = self._pack(f, live)
-        a = self.adjudicate(pack["evidence"], pack["candidates"]) or {}
+        ctx = {"file": f["file"], "sha256": f["row"].get("sha256")}
+        try: a = self._call(self.adjudicate, pack, ctx) or {}
+        except CapReached: f["verdicts"]["R4"] = {"linked": False, "reason": "cap_reached"}; f["cap"] = True; return
+        except Exception as e: f["verdicts"]["R4"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
         chosen = self._pick(a.get("candidate"), live)
         ok = a.get("verdict") == "same" and chosen is not None
         f["verdicts"]["R4"] = {"linked": ok, "verdict": a.get("verdict"), "candidate": a.get("candidate"), "chosen_individual": chosen["individual_id"] if chosen else None, "reason": a.get("reason", "")[:200]}
         if not ok: return
         if self.confirm is None:
             f["verdicts"]["R5"] = {"linked": False, "reason": "skipped_no_hook"}; return
-        b = self.confirm(pack["evidence"], pack["candidates"]) or {}
+        try: b = self._call(self.confirm, pack, ctx) or {}
+        except CapReached: f["verdicts"]["R5"] = {"linked": False, "reason": "cap_reached"}; f["cap"] = True; return
+        except Exception as e: f["verdicts"]["R5"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
         ok5 = b.get("verdict") == "same" and self._pick(b.get("candidate"), live) is chosen
         f["verdicts"]["R5"] = {"linked": ok5, "verdict": b.get("verdict"), "candidate": b.get("candidate"), "reason": b.get("reason", "")[:200]}
         if ok5: f["link"] = ("R4+R5", chosen)
+
+    @staticmethod
+    def _call(hook, pack, ctx):
+        return hook(pack["evidence"], pack["candidates"], ctx=ctx) if getattr(hook, "wants_ctx", False) else hook(pack["evidence"], pack["candidates"])
 
     @staticmethod
     def _pick(ref, live):
@@ -184,10 +208,23 @@ class Resolver:
         cands = []
         for c in live:
             ind = self.reg.inds[c["individual_id"]]
-            cands.append({"id": ind["individual_id"], "uhid": ind["kx_uhid"], "names": ind["names"][:3], "gender": ind["gender"], "age": ind["age"],
-                          "visits": [{"type": v["type"], "ip": v["ip"], "start": str(v["start"] or ""), "end": str(v["end"] or "")} for v in ind["visits"][-6:]],
+            cands.append({"id": ind["individual_id"], "uhid": ind["kx_uhid"], "names": ind["names"][:3], "gender": ind["gender"], "age": ind["age"], "age_raw": ind.get("age_raw", ""), "gender_raw": ind.get("gender_raw", ""),
+                          "visits": [{"type": v["type"], "ip": v["ip"], "start": str(v["start"] or ""), "end": str(v["end"] or "")} for v in ind["visits"][-40:]],
                           "resolver_score": c["score"]})
         return {"evidence": evd, "candidates": cands}
+
+    # ---- folder family ----
+    def _family(self, f, fb):
+        if not f["batch"] or fb["mixed"] or len(fb["patients"]) != 1:
+            f["verdicts"]["FAMILY"] = {"linked": False, "reason": "no_single_patient_folder"}; return
+        iid = next(iter(fb["patients"]))
+        ind = self.reg.inds[iid]
+        cand = S.score_candidate(f["ev"], ind, {"sibling"}, self.cfg, sibling_agree=True)
+        if cand["blocks"]:
+            f["verdicts"]["FAMILY"] = {"linked": False, "reason": "blocked:" + cand["blocks"][0]}; return
+        bad = FM.check(f, ind, self.reg, fb["dates"], self.cfg)
+        f["verdicts"]["FAMILY"] = {"linked": bad is None, "reason": bad or ""}
+        if bad is None: f["link"] = ("FAMILY", cand)
 
     # ---- output ----
     def _finish(self, f, folder):
@@ -214,7 +251,7 @@ class Resolver:
             margin = round(score - (max(second) if second else 0.0), 3)
             return _record(f["file"], f["ev"], self.reg, self.cfg, rung, cand, f["verdicts"], flags, [], margin, score, "linked", f["cands"])
         reasons = []
-        for k in ("R1", "R2", "R3", "R4", "R5"):
+        for k in ("R1", "R2", "R3", "R4", "R5", "FAMILY"):
             v = f["verdicts"].get(k)
             if v and not v.get("linked") and v.get("reason") and not str(v["reason"]).startswith("skipped"): reasons.append(f"{k}:{v['reason']}")
         if not f["ev"]["uhids"] and f["ev"]["uhid_raw"]: reasons.append("uhid_unparseable")

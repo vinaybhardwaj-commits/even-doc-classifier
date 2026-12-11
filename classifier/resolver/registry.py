@@ -18,7 +18,7 @@ class Registry:
             old = [x.strip().upper() for x in M._as_list(r.get("old_kx_uhids"))]
             names = [n for n in [r.get("name") or r.get("full_name") or "", *M._as_list(r.get("alt_names"))] if n]
             ind = {"individual_id": iid, "kx_uhid": kx, "uhids": sorted({kx, *old} - {""}), "names": names,
-                   "gender": str(r.get("gender") or "").strip()[:1].upper(), "age": N.parse_registry_age(r.get("age")),
+                   "gender": str(r.get("gender") or "").strip()[:1].upper(), "age": N.parse_registry_age(r.get("age")), "age_raw": str(r.get("age") or ""), "gender_raw": str(r.get("gender") or ""),
                    "hospital_uid": r.get("hospital_uid") or "", "visits": []}
             self.inds[iid] = ind
             ind_rows.append({"individual_id": iid, "kx_uhid": kx, "old_kx_uhids": old, "name": r.get("name") or r.get("full_name") or ""})
