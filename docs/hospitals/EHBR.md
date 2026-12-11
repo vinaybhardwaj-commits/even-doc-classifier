@@ -20,6 +20,13 @@ Scans, folder names and vendors write it many ways: `AH2122-000417`, `AH2122_417
 Near-miss (OCR confusion) matching works on the canonical form: edits apply to the 6-digit sequence only, the FY must match
 exactly (`uhid.near_misses`, `uhid.equivalent`). Same table and budget as `UHID-`.
 
+## Path A, EHBR profile (`config.load_ehbr`, `relaxed_conflicts: true`)
+
+Default and batch profiles keep the strict page-mix rule. For EHBR the mixed-identity block is relaxed (`evidence._relaxed_conflicts`; the R1
+floor rule's own flag_pages check is replaced by it): a differing IP/admission number is not a conflict; a UHID that is unregistered, or
+registered without its owner's name beside it, is a misread. Still blocking: two different registered people each shown with their own
+matching name, clashing page names, relationship-name pages. Files linked despite a strict conflict carry `relaxed_conflict_ignored`.
+
 ## Path B: folder-number anchor, page-verified
 
 Folder level: every EHBR path is `<AH-folder>/<numeric subfolder>/<file>` (a few `<AH>/<AH>/<file>`). The TOP-level folder is the AH number (406 folders, 353 in the registry); key on `rel.split('/')[0]`, never the first two components. (`classifier/resolver/folder_anchor.py`)
@@ -87,3 +94,7 @@ be used to pick a patient.
   A's `mixed_identity` (1,152): 1,051 are page-conflict files. Files containing each trigger: IP number differs between pages 736 (a chart
   spanning several admissions), garbled/unregistered UHID read 416, another registered person's UHID 354, name differs 197+ (neither name is the
   folder patient's: reading variance, relatives, doctors), 87 first page differs from folder patient; a 'Dr' name only 6. Detail: link-altius/mixed_identity_causes.txt.
+* 2026-12-11 (relaxed Path A): A linked 236 -> 596 (R1 301, R2 239, FAMILY 56; 540 by page UHID); 331 carry relaxed_conflict_ignored, of which
+  260 are confirmed by Path B (same patient), 0 name another patient, 71 are A-only (58 where B refuses on `other_registered_uhid`: a page
+  shows another registered number without its owner's name; audit these). A/B: both agree 477, A only 119, B only 489, neither 584,
+  disagreements 0, final A+B linked 1,085.

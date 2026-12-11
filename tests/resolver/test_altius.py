@@ -196,3 +196,49 @@ def test_altius_letterhead_is_ehbr():
     for h in ("Altius Hospitals, HBR Layout, Bengaluru", "ALTIUS HOSPITAL PVT. LTD.", "Altius Multispeciality Hospital"):
         assert N.normalize_hospital(h)[0] == BR
     assert N.normalize_hospital("Some Other Hospital")[0] == ""
+
+
+# ---------- EHBR profile: relaxed page-mix rules ----------
+def _pg(n, uhid, name, ip="", age_sex="41/F", date="2022-02-10"):
+    return {"page": n, "uhid": uhid, "ip_number": ip, "patient_name": name, "age_sex": age_sex, "hospital": HOSP, "document_date": date}
+
+
+def _multi(pages, sha="m"):
+    p = pages[0]
+    return idrow(uhid=p["uhid"], name=p["patient_name"], age_sex=p["age_sex"], hospital=p["hospital"], ip=p["ip_number"], date=p["document_date"], sha=sha, pages=pages)
+
+
+def _both(pages):
+    row = _multi(pages)
+    return _run([("f", "", row)], C.load_batch())["f"], _run([("f", "", row)], C.load_ehbr())["f"]
+
+
+def test_different_ip_numbers_with_agreeing_names_are_not_a_conflict():
+    strict, relaxed = _both([_pg(1, "AH2122-000417", "Meena Sample", "IPNO-11"), _pg(2, "AH2122-000417", "Meena Sample", "IPNO-98")])
+    assert strict["status"] == "unresolved" and "mixed_pages" in strict["flags"]
+    assert relaxed["status"] == "linked" and relaxed["patient_uhid"] == "AH2122/000417" and "relaxed_conflict_ignored" in relaxed["flags"]
+
+
+def test_unregistered_or_garbled_uhid_on_a_page_is_a_misread():
+    strict, relaxed = _both([_pg(1, "AH2122-000417", "Meena Sample"), _pg(2, "AH2122-000999", "Meena Sample"), _pg(3, "AH2122-0004I7", "Meena Sample")])
+    assert strict["status"] == "unresolved"
+    assert relaxed["status"] == "linked" and relaxed["patient_uhid"] == "AH2122/000417"
+
+
+def test_two_registered_patients_each_with_their_own_name_still_block():
+    _, relaxed = _both([_pg(1, "AH2122-000417", "Meena Sample"), _pg(2, "AH2122-000477", "Karthik Demo", age_sex="32/M")])
+    assert relaxed["status"] == "unresolved" and "mixed_pages" in relaxed["flags"]
+
+
+def test_page_names_that_clash_still_block_even_when_uhid_is_shared():
+    _, relaxed = _both([_pg(1, "AH2122-000417", "Meena Sample"), _pg(2, "AH2122-000417", "Karthik Demo")])
+    assert relaxed["status"] == "unresolved"
+
+
+def test_relationship_name_pages_still_do_not_link():
+    _, relaxed = _both([_pg(1, "AH2122-000417", "W/o Meena Sample")])
+    assert relaxed["status"] == "unresolved"
+
+
+def test_default_profile_is_unchanged():
+    assert C.load()["relaxed_conflicts"] is False and C.load_batch()["relaxed_conflicts"] is False and C.load_ehbr()["relaxed_conflicts"] is True

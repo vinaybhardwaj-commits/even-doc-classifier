@@ -31,14 +31,15 @@ def _record(file, ev, reg, cfg, rung, cand, verdicts, flags, reasons, margin=Non
     return rec
 
 
-def r1(ev_row, reg, ev):
-    """Floor rule: identity.match.decide on the file's page identity. -> (verdict dict, Decision|None)."""
-    d = M.decide(ev_row, reg.src)
+def r1(ev_row, reg, ev, relaxed=False):
+    """Floor rule: identity.match.decide on the file's page identity. -> (verdict dict, Decision|None).
+    relaxed (EHBR profile): the page-mix check is evidence.page_conflicts(relaxed) done by the caller, not identity.family.flag_pages."""
+    d = M.decide(ev_row, reg.src, pages=[] if relaxed else None)
     return ({"linked": d.status == "linked", "reason": d.reason, "detail": d.detail}, d if d.status == "linked" else None)
 
 
 def _hard_conflict(ev, cfg, reg):
-    return E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg, ev["page_issuer"])
+    return E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg, ev["page_issuer"], relaxed=bool(cfg.get("relaxed_conflicts")))
 
 
 class Resolver:
@@ -54,7 +55,9 @@ class Resolver:
         if not f["conflict"] and f["row"].get("reads"):          # other passes show another registered patient: never an automatic link
             own = {u for u in ev["uhids"]}
             f["conflict"] = FM.other_patient_read(list(f["row"]["reads"]) + [p for i, p in enumerate(ev["pages"][1:], 1)], own, self.reg) if own else False
-        v1, dec = r1(row, self.reg, ev) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
+        if self.cfg.get("relaxed_conflicts"):          # audit: would the strict rule have blocked this file?
+            f["strict_conflict"] = bool(E.page_conflicts(ev["pages"], self.cfg["near_miss_max_ops"], self.reg, ev["page_issuer"]))
+        v1, dec = r1(row, self.reg, ev, bool(self.cfg.get("relaxed_conflicts"))) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
         if dec and dec.uhid not in ev["uhids"]:
             v1, dec = {"linked": False, "reason": "external_issuer", "detail": "UHID not printed by Even"}, None
         f["cands"] = S.rank(ev, self.reg, self.cfg)
@@ -269,6 +272,7 @@ class Resolver:
         fb = folder.get(f["batch"], {"patients": Counter(), "mixed": False})
         flags = list(f.get("flags_extra", []))
         if f["conflict"]: flags.append("mixed_pages")
+        if f.get("strict_conflict") and not f["conflict"] and f["link"]: flags.append("relaxed_conflict_ignored")
         if fb["mixed"]: flags.append("mixed_folder")
         if not f["ev"]["uhids"] and not f["ev"]["uhid_raw"]: flags.append("no_readable_uhid")
         if f["ev"]["baby"]: flags.append("baby_record")

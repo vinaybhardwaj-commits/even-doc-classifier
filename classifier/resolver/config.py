@@ -23,8 +23,16 @@ def load_batch(path=None, **overrides):
     return load(path, **{**BATCH_PROFILE, **overrides})
 
 
+# EHBR (Altius) profile: the batch profile plus relaxed page-mix rules (see evidence._relaxed_conflicts).
+EHBR_PROFILE = {**BATCH_PROFILE, "relaxed_conflicts": True}
+
+
+def load_ehbr(path=None, **overrides):
+    return load(path, **{**EHBR_PROFILE, **overrides})
+
+
 # Named profiles: the single source of truth for what run-batch and the pipeline's resolve stage run with.
-PROFILES = {"batch": BATCH_PROFILE, "reviewed": {}}
+PROFILES = {"batch": BATCH_PROFILE, "reviewed": {}, "ehbr": EHBR_PROFILE}
 DEFAULT_PROFILE = "batch"
 
 

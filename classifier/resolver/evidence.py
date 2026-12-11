@@ -63,9 +63,10 @@ def build(row, unknown_issuer_is_even=False):
             "rel": any(N.has_relationship(n) for n in names) or N.has_relationship(row.get("patient_name"))}
 
 
-def page_conflicts(pages, max_ops=2, reg=None, issuers=None):
+def page_conflicts(pages, max_ops=2, reg=None, issuers=None, relaxed=False):
     """0-based indexes of pages whose identity conflicts with the first values seen. Like identity.family.flag_pages
     but a UHID within OCR-confusion distance of the reference is the same UHID (a misread, not another patient)."""
+    if relaxed and reg is not None: return _relaxed_conflicts(pages, reg, issuers)
     ref_u = ref_ip = ref_n = None
     bad = []
     for i, p in enumerate(pages or []):
@@ -83,3 +84,30 @@ def page_conflicts(pages, max_ops=2, reg=None, issuers=None):
         ref_u, ref_ip = ref_u or u, ref_ip or ip
         ref_n = ref_n if N.name_tokens(ref_n) else n
     return bad
+
+
+def _relaxed_conflicts(pages, reg, issuers):
+    """EHBR (Altius) profile. A differing IP/admission number is not a different patient (several admissions, misreads); a UHID that
+    is unregistered, or registered but without its owner's name beside it, is a misread, not a conflict. STILL a conflict:
+      * two different registered people, each page printing that person's number WITH a name that matches them;
+      * two page names that share nothing (as before). Relationship names never count (as before).
+    -> 0-based page indexes in conflict (pages after the first anchored person that name another anchored person, and name clashes)."""
+    anchors, bad, ref_n = {}, [], None
+    for i, p in enumerate(pages or []):
+        if issuers is not None and issuers.get(i) != "even": continue
+        n = p.get("patient_name")
+        u = N.normalize_uhid(p.get("uhid"))
+        own = set()
+        if u and u in reg.by_uhid and N.name_tokens(n) and not N.has_relationship(n):
+            own = {iid for iid in reg.by_uhid[u] if any(N.name_agrees(n, rn) for rn in reg.inds[iid]["names"])}
+        if own: anchors[i] = own
+    first = min(anchors, default=None)
+    for i in sorted(anchors):
+        if i != first and not (anchors[i] & anchors[first]): bad.append(i)
+    for i, p in enumerate(pages or []):
+        if issuers is not None and issuers.get(i) != "even": continue
+        n = p.get("patient_name")
+        if i and N.name_tokens(n) and N.name_tokens(ref_n) and not N.has_relationship(n) and not N.has_relationship(ref_n) \
+                and (NM.similarity(n, ref_n) or 0) < 0.5 and i not in bad: bad.append(i)
+        ref_n = ref_n if N.name_tokens(ref_n) else n
+    return sorted(bad)
