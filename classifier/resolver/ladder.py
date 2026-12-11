@@ -165,8 +165,10 @@ class Resolver:
     def _r4_r5(self, f):
         nmax = self.cfg["r4_max_candidates"]
         # page-anchored (UHID / IP) candidates, or name + date inside a visit window (needs the name; never a folder alone)
-        live = [c for c in f["cands"] if not c["blocks"] and ((c["page_anchor"] and S.corroborated(c, self.cfg))
-                or (self.cfg["r4_name_date"] and c["name_date"] and c["sex_ok"] is not False and not f["ev"]["outside"]))][:nmax]
+        # a candidate whose name or sex disagrees with the page never goes to the models (they would be asked to overrule the registry)
+        live = [c for c in f["cands"] if not c["blocks"] and c["name_label"] != "disagree" and not (f["ev"]["sex"] and c["sex_ok"] is False)
+                and ((c["page_anchor"] and S.corroborated(c, self.cfg))
+                or (self.cfg["r4_name_date"] and c["name_date"] and not f["ev"]["outside"]))][:nmax]
         if f["ev"]["outside"]:
             # outside document: no Even anchor of its own. It may reach R4+R5 only for a patient already linked on page
             # evidence in the same (non-mixed) folder, and only with name + age + sex + date all agreeing.
