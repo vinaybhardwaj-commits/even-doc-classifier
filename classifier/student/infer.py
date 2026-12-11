@@ -38,10 +38,15 @@ def timing(run, n, threads):
     ms = (time.time() - t) / n * 1000; print(json.dumps(dict(threads=threads, pages=n, ms_per_page=round(ms, 1))))
 
 def check(run, n):
-    s = session(run, 4); z = np.load(f"{run}/logits_test.npz"); err = 0; agree = 0
+    """onnx vs saved torch logits: argmax agreement, max calibrated-confidence diff (T from policy_v2.json), and pages whose decision flips across the 0.991 floor."""
+    s = session(run, 4); z = np.load(f"{run}/logits_test.npz"); T = json.load(open(f"{run}/policy_v2.json"))["temperature"]
+    def conf(l): e = np.exp((l - l.max()) / T); return float((e / e.sum()).max())
+    err = 0; agree = 0; cd = 0; flips = 0
     for i in range(n):
-        o = s.run(None, feeds(s, str(z["keys"][i])))[0][0]; err = max(err, float(np.abs(o - z["form"][i]).max())); agree += int(o.argmax() == z["form"][i].argmax())
-    print(json.dumps(dict(pages=n, max_abs_logit_diff=round(err, 3), argmax_agree=agree / n)))
+        o = s.run(None, feeds(s, str(z["keys"][i])))[0][0]; t = z["form"][i]
+        err = max(err, float(np.abs(o - t).max())); agree += int(o.argmax() == t.argmax())
+        a, b = conf(o), conf(t); cd = max(cd, abs(a - b)); flips += int((a >= 0.991) != (b >= 0.991))
+    print(json.dumps(dict(pages=n, max_abs_logit_diff=round(err, 3), argmax_agree=agree / n, max_conf_diff=round(cd, 4), decision_flips_at_0p991=flips)))
 
 if __name__ == "__main__":
     c = sys.argv[1]

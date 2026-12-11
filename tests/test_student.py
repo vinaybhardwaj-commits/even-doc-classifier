@@ -42,3 +42,21 @@ def test_threshold_for_and_temperature():
     assert calibrate.threshold_for(conf, ok, 0.97, min_n=60) is None
     rng = np.random.default_rng(0); y = rng.integers(0, 5, 2000); z = rng.normal(size=(2000, 5)); z[np.arange(2000), y] += 2; z *= 4   # overconfident
     assert calibrate.fit_temperature(z, y) > 1.5
+
+def test_content_groups_keep_duplicate_files_together():
+    from common import content_groups, split_files_grouped
+    fh = {"a": {"h1", "h2"}, "b": {"h2", "h3"}, "c": {"h4"}, "d": {"h3"}, "e": {"h5"}}
+    g = content_groups(fh); assert g["a"] == g["b"] == g["d"] and g["c"] != g["a"] and g["e"] != g["c"]
+    shas = list(fh) + [f"x{i}" for i in range(60)]; fh.update({f"x{i}": {f"u{i}"} for i in range(60)})
+    g = content_groups(fh); strat = {s: "F" for s in shas}
+    sp = split_files_grouped(shas, strat, {"a"}, g)
+    assert sp["a"] == sp["b"] == sp["d"] == "test_blind"                  # a group touching a blind file is blind
+    assert all(sp[s] != "test_blind" for s in shas if g[s] != g["a"])
+
+def test_family_threshold_uses_lower_bound():
+    import policy
+    rng = np.random.default_rng(1); conf = np.sort(rng.uniform(0.99, 1, 400))[::-1]
+    ok = np.ones(400); assert policy.family_threshold(conf, ok, 0.99, 200) is not None
+    ok[:5] = 0                                    # 5 errors in the top ranks: point estimate 98.7% at n=400 -> no threshold reaches LB 0.99
+    assert policy.family_threshold(conf, ok, 0.99, 200) is None
+    assert policy.family_threshold(conf[:100], np.ones(100), 0.99, 200) is None   # too few decisions: unset, not a point estimate

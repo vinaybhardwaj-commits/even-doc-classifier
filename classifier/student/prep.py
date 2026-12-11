@@ -109,6 +109,25 @@ def manifest():
                    by_src=collections.Counter(r["src"] for r in out), by_decided=collections.Counter(r["decided_by"] for r in out),
                    by_family=collections.Counter(r["family"] for r in out)), open(f"{DATA}/counts.json", "w"), indent=1)
 
+def hashes():
+    """md5 of every thumbnail's bytes -> DATA/ihash.json {page key: md5}. Identical hashes = same page image uploaded under different file shas."""
+    import hashlib
+    out = {f[:-4]: hashlib.md5(open(f"{TH}/{f}", "rb").read()).hexdigest() for f in os.listdir(TH)}
+    json.dump(out, open(f"{DATA}/ihash.json", "w")); print("hashed", len(out), "distinct", len(set(out.values())))
+
+def manifest_grouped():
+    """Same as manifest() but split by content group (files sharing any page image stay together). Writes manifest_grouped.jsonl; used for any retrain."""
+    ih = json.load(open(f"{DATA}/ihash.json")); rows = [json.loads(l) for l in open(f"{DATA}/manifest.jsonl")]
+    fh = collections.defaultdict(set); c = collections.defaultdict(collections.Counter)
+    for r in rows: fh[r["sha"]].add(ih[r["key"]]); c[r["sha"]][r["form_code"]] += 1
+    blind = {r["sha"] for r in rows if r["blind"]}; strat = {s: v.most_common(1)[0][0] for s, v in c.items()}
+    sp = split_files_grouped(list(fh), strat, blind, content_groups(fh))
+    with open(f"{DATA}/manifest_grouped.jsonl", "w") as f:
+        for r in rows: r["split"] = sp[r["sha"]]; f.write(json.dumps(r) + "\n")
+    print(collections.Counter(r["split"] for r in rows))
+
 if __name__ == "__main__":
+    if sys.argv[1] == "hash": hashes(); sys.exit()
+    if sys.argv[1] == "grouped": manifest_grouped(); sys.exit()
     if sys.argv[1] == "render": render(int(sys.argv[2]) if len(sys.argv) > 2 else 12)
     else: manifest()

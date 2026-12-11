@@ -44,3 +44,25 @@ def class_maps(train_rows, fam_of):
     for f in {r["form_code"] for r in train_rows} | set(fam_of):
         f2c[f] = f if cnt[f] >= MIN_TRAIN else f"RARE_{fam_of.get(f, 'OTHER')}"
     return f2c, sorted(set(f2c.values()))
+
+def content_groups(file_hashes):
+    """file_hashes: sha -> set(image hashes of its pages). Files sharing any page image are one group (union-find). Returns sha -> group id."""
+    par = {s: s for s in file_hashes}
+    def f(x):
+        while par[x] != x: par[x] = par[par[x]]; x = par[x]
+        return x
+    owner = {}
+    for s, hs in sorted(file_hashes.items()):
+        for h in hs:
+            if h in owner: par[f(s)] = f(owner[h])
+            else: owner[h] = s
+    return {s: f(s) for s in file_hashes}
+
+def split_files_grouped(shas, strat, blind_shas, groups, seed=7, frac=(0.8, 0.1, 0.1)):
+    """Like split_files but whole content groups move together; a group touching a blind file goes to test_blind."""
+    bg = {groups[s] for s in blind_shas if s in groups}
+    gsha = collections.defaultdict(list)
+    for s in shas: gsha[groups[s]].append(s)
+    gstrat = {g: strat[min(v)] for g, v in gsha.items()}
+    sp = split_files(list(gsha), gstrat, bg, seed, frac)
+    return {s: sp[groups[s]] for s in shas}
