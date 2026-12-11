@@ -8,6 +8,7 @@ linking to a candidate mother when
 A baby page outside that window (e.g. a 7-month-old) is untouched: it still blocks as a different patient.
 `view(ev, ind, cfg)` returns the evidence as seen for that candidate: the passing newborn pages no longer make the file a 'baby' file,
 their age/sex are not the patient's, and their 'Baby of X' name counts as the mother's name (X)."""
+import re
 from datetime import timedelta
 from ..identity import normalize as N
 from . import names as NM
@@ -15,7 +16,28 @@ from . import names as NM
 MAX_DAYS = 28.5
 
 
+_AGE_UNIT = re.compile(r"(\d+(?:\.\d+)?)\s*(d|days?|w|wks?|weeks?|m|mos?|mths?|months?|y|yrs?|years?)(?![a-z])", re.I)
+_UNIT_DAYS = {"d": 1, "w": 7, "m": 30.4, "y": 365.25}
+
+
+def age_days(raw):
+    """Age on the page in days, or None when none is written. Reads shorthand the shared parser does not ('3d/M', '7m/Male'); a bare
+    'm' is months (a month is already > 28 days, so reading 'M' = male here can only make the test stricter)."""
+    a = N.parse_age_sex(raw)[0]
+    if a is not None: return a * 365.25
+    m = _AGE_UNIT.search(str(raw or ""))
+    return float(m.group(1)) * _UNIT_DAYS[m.group(2)[0].lower()] if m else None
+
+
 def _is_baby_record(ind): return any(NM.is_baby(n) for n in ind["names"])
+
+
+def _is_child(ev, ind):
+    """The candidate is itself a child (a baby's own chart is not a mother's chart): age at the earliest document date, else the fixed age, < 14."""
+    from datetime import date
+    if ind.get("dob"): age = ((min(ev["dates"]) if ev["dates"] else date.today()) - ind["dob"]).days / 365.25
+    else: age = ind.get("age")
+    return age is not None and age < 14
 
 
 def _parent_ok(name, ind):
@@ -26,9 +48,10 @@ def _parent_ok(name, ind):
 
 def _window_ok(page, other_dates, ind, cfg):
     d = N.parse_date(page.get("document_date"))
+    age = age_days(page.get("age_sex"))
+    if age is not None and age > MAX_DAYS: return False                  # a newborn is <= 28 days old, dated page or not
     if d is None:
-        age = N.parse_age_sex(page.get("age_sex"))[0]
-        return age is not None and age * 365.25 <= MAX_DAYS
+        return age is not None
     slack = timedelta(days=cfg.get("ip_date_slack_days", 1))
     ip_visits = [v for v in ind["visits"] if v["ip"] and v["start"]]
     if ip_visits: return any(v["start"] - slack <= d <= (v["end"] or v["start"]) + slack for v in ip_visits)
@@ -38,7 +61,7 @@ def _window_ok(page, other_dates, ind, cfg):
 def pages(ev, ind, cfg):
     """-> set of 0-based page indexes (into ev['pages']) that are newborn pages of THIS candidate mother; the pseudo index -1 is the
     row-level identity when it is such a page. Empty when the rule is off."""
-    if not cfg.get("newborn_in_mother_chart") or _is_baby_record(ind): return set()
+    if not cfg.get("newborn_in_mother_chart") or _is_baby_record(ind) or _is_child(ev, ind): return set()
     pg = ev["pages"]
     others = [d for p in pg if not NM.is_baby(p.get("patient_name")) for d in [N.parse_date(p.get("document_date"))] if d]
     out = set()

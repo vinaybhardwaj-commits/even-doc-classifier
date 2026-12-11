@@ -188,6 +188,11 @@ def link_b(files, ids, reg, cfg=None):
     return recs
 
 
+# A link that B REFUSES for one of these is a conflict between two independent paths: the file is unlinked. (Reasons B gives for
+# "cannot tell" - not_in_kx, nameless_*, duplicate_*, no_identity_row, folder_not_ah_named - are not a refusal and leave A's link alone.)
+B_CONTRADICTIONS = {"age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page"}
+
+
 def combine(recs_a, recs_b):
     """A (ladder results) + B -> final records. Both link the same individual: linked (both). Different individuals: unlinked
     `ab_disagree` (listed). One path only: linked with its path flag."""
@@ -203,6 +208,10 @@ def combine(recs_a, recs_b):
             else:
                 rec.update(status="unresolved", patient_uhid=None, individual_id=None, paths="A!=B", reasons=["ab_disagree"], rung="AB6")
                 rec["a_individual"], rec["b_individual"] = a["individual_id"], b["individual_id"]; cnt["disagree"] += 1
+        elif al and b["status"] != "linked" and (b.get("reasons") or [""])[0] in B_CONTRADICTIONS:
+            rec.update(status="unresolved", patient_uhid=None, individual_id=None, paths="A!B-refused", rung="AB6",
+                       reasons=["a_b_conflict"], b_refusal=b["reasons"][0], a_individual=a["individual_id"])
+            cnt["a_dropped_b_contradiction"] += 1
         elif al: rec["paths"] = "A"; cnt["a_only"] += 1
         elif bl and a and ("mixed_pages" in a.get("flags", []) or any("mixed_identity" in str(x) for x in a.get("reasons") or [])):
             rec.update(status="unresolved", patient_uhid=None, individual_id=None, paths="B!A-mixed", rung="AB6",

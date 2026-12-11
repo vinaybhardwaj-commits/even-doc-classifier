@@ -83,3 +83,38 @@ def test_path_b_lets_the_newborn_page_through_and_flags_it():
     ok = go(baby())
     assert ok["status"] == "linked" and "newborn_in_mother_chart" in ok["flags"]
     assert go(baby(age="7m/Male", date="2022-04-20"))["status"] == "unlinked"            # the 7-month-old still blocks
+
+
+def test_baby_age_is_checked_even_on_a_dated_page():
+    assert _run_altius([baby(age="7m/Male", date="2022-02-11"), MOTHER, DELIVERY])["status"] == "unresolved"     # dated in the admission, still 7 months
+    assert _run_altius([baby(age="3d/Male", date="2022-02-11"), MOTHER, DELIVERY])["status"] == "linked"
+
+
+def test_a_child_candidate_never_gets_the_newborn_flag():
+    from classifier.resolver import evidence as E, newborn as NB
+    child = {"individual_id": "c1", "kx_uhid": "AH2122/000600", "uhids": ["AH2122/000600"], "names": ["Meena Sample"], "gender": "F", "age": None,
+             "dob": __import__("datetime").date(2015, 1, 1), "visits": [], "hospital_uid": BR}
+    ev = E.build(_multi([baby(), MOTHER, DELIVERY]), False)
+    assert NB.pages(ev, child, C.load_ehbr()) == set()
+    adult = dict(child, dob=__import__("datetime").date(1980, 6, 15))
+    assert NB.pages(ev, adult, C.load_ehbr()) == {0, -1}            # -1 = the row-level identity, which is the baby page here
+
+
+def test_a_link_that_b_refuses_for_a_contradiction_is_unlinked():
+    A = {"file": "x", "status": "linked", "individual_id": "p1", "patient_uhid": "AH2122/000417", "flags": [], "rung": "R2"}
+    for why in ("age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page"):
+        B = {"file": "x", "sha256": "s", "status": "unlinked", "reasons": [why], "flags": [], "individual_id": None}
+        final, cnt = FA.combine([A], [B])
+        assert final[0]["status"] == "unresolved" and final[0]["reasons"] == ["a_b_conflict"] and final[0]["individual_id"] is None, why
+        assert cnt == {"a_dropped_b_contradiction": 1}
+    for why in ("not_in_kx", "nameless_no_verified_sibling", "duplicate_ambiguous", "folder_not_ah_named", "no_identity_row", "page_name_disagrees"):
+        B = {"file": "x", "sha256": "s", "status": "unlinked", "reasons": [why], "flags": [], "individual_id": None}
+        final, cnt = FA.combine([A], [B])
+        assert final[0]["status"] == "linked" and cnt == {"a_only": 1}, why                  # "cannot tell" is not a refusal
+
+
+def test_newborn_age_reader_handles_shorthand():
+    from classifier.resolver import newborn as NB
+    import pytest
+    assert NB.age_days("3d/Male") == 3 and NB.age_days("2 weeks/F") == pytest.approx(14, abs=0.1) and NB.age_days("10 days") == pytest.approx(10, abs=0.1)
+    assert NB.age_days("7m/Male") > 200 and NB.age_days("40 days/F") == pytest.approx(40, abs=0.1) and NB.age_days("") is None and NB.age_days("F") is None

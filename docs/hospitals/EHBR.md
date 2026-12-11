@@ -35,7 +35,7 @@ Independent of the resolver ladder (Path A); run both and compare (`python -m cl
 The AH folder number picks the candidate individual; a file links only when at least one non-relationship page name agrees with the registry name AND no other patient name (not a relationship name, not a doctor) on any page disagrees (`page_name_disagrees` blocks), no page shows another registered UHID, and on EVERY page that has them sex does not contradict and age at that page's document date is within 3 years. B never overrides an A `mixed_identity` (`b_link_refused_a_mixed_identity`). Nameless files join only
 behind a name-verified sibling and the family contradiction check. A file in two anchored folders links only to the folder whose patient
 matches (both/neither -> `duplicate_ambiguous`). A folder number not in the registry (`not_in_kx`) falls back to a unique AH-series
-name+sex+age search. Where A and B name different patients the file is unlinked (`ab_disagree`). Phone is not read by identity extraction, so it is not used.
+name+sex+age search. Where A and B name different patients the file is unlinked (`ab_disagree`). Where A links and B REFUSES the same file for a contradiction (age_contradiction, sex_contradiction, other_registered_uhid, name_disagrees, different_uhid_on_page) the file is unlinked (`a_b_conflict`); B answers that only mean "cannot tell" (not_in_kx, nameless, duplicate_*, page_name_disagrees) leave A's link alone. Phone is not read by identity extraction, so it is not used.
 
 ## Letterhead
 
@@ -104,3 +104,6 @@ be used to pick a patient.
   other than the folder's number (misfiled pages or wrong links: audit). 328 A links carry relaxed_conflict_ignored; 51 are confirmed by B, 277 are not.
 * 2026-12-11 (newborn ruling, see docs/learning-log.md): 0 files move to linked on this data; 132 files have a "baby of" page, only 3 pass the ruling
   (parent named with >= 2 tokens agreeing with the folder mother and dated in her admission); 207 baby pages name a parent with < 2 tokens. Final A+B unchanged at 694.
+* 2026-12-11 (final): a_b_conflict rule + newborn age checked on dated pages and never on a child's own chart. A linked 595, B 251; both agree 152, A only 302,
+  B only 99, neither 975, A-only links DROPPED because B refused for a contradiction 141 (age 56, other_registered_uhid 40, name_disagrees 28, sex 17); A/B disagreements 0;
+  FINAL linked 553/1,669 (was 694). A links that B refuses only with page_name_disagrees (227) are kept: adding that reason would drop them too.
