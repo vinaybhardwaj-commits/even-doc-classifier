@@ -1,0 +1,166 @@
+form_code,form_name,pulse_class,medical_document_type,enum_number,catalogue
+NOT_A_FORM_TITLE,"Not a form title (running header, hospital/vendor name, section heading)",PATIENT_CHART,OTHER,10,form_catalogue.csv
+FACESHEET,Face sheet,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ADMISSION_SLIP,Admission slip / admission intimation slip,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INFO_ADMISSION_DISCHARGE,Information for admission and discharges (patient information sheet),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PATIENT_RIGHTS_RESPONSIBILITIES,Patient rights and responsibilities,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+FALL_PREVENTION_EDUCATION,Patient's education and responsibilities for fall prevention,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PATIENT_EDUCATION_OTHER,"Other patient education sheets (Even Bell intro, developmental milestones)",PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ROOM_READINESS_CHECKLIST,In-patient room readiness checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ORIENTATION_CHECKLIST,In-patient orientation checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INPATIENT_CHECKLIST,In-patient checklist (generic),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ID_DOCUMENT_COPY,"ID document copy (Aadhaar, PAN, visa and similar)",MISC_IMAGES,MISC_IMAGES,12,form_catalogue.csv
+DISCHARGE_SUMMARY,Discharge summary,DISCHARGE_SUMMARY,DISCHARGE_SUMMARY,5,form_catalogue.csv
+DISCHARGE_HANDOVER_FORM,Discharge hand over form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+DISCHARGE_CLEARANCE_SLIP,Discharge intimation / clearance slip,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+DISCHARGE_AGAINST_MEDICAL_ADVICE,Discharge or leave against medical advice (DAMA/LAMA),CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_ANAESTHESIA,Informed consent for anaesthesia,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_HOSPITALIZATION,Consent for hospitalization and conditions of service,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_PROCEDURE_TREATMENT,Consent form for procedure and treatment,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_HIV_TESTING,Consent for HIV testing (English and Kannada),CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_ICU_ADMISSION,Informed consent for ICU admission and procedures,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_BLOOD_TRANSFUSION,Informed consent to receive blood / blood components,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_AUDIO_VIDEO_RECORDING,Consent for audio-video recording,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_PHOTOGRAPHS_TESTIMONIALS,Patient consent for use of photographs and testimonials,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_HIGH_RISK,High risk consent form,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_SELF_ADMISSION_WITHOUT_ATTENDER,Patient self-consent for admission without attender,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_GI_ENDOSCOPY,Informed consent for GI endoscopic procedures,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_CHEMOTHERAPY,Informed consent for chemotherapy,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_LSCS,Informed consent for lower segment caesarean section,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_EPIDURAL_LABOUR,Informed consent for epidural analgesia for labour,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_INDUCTION_OF_LABOUR,Informed consent for induction of labour,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_IMAGING,Consent for CT imaging / radio-diagnostics requisition and consent,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_STRESS_ECHO,Consent for stress echocardiography,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_PHYSIOTHERAPY,Consent form for physiotherapy,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_SPINE_SURGERY,Spine surgery consent form (English and Kannada),CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CONSENT_PREOP_INFORMATION_SHEET,Pre-operative information sheet and consent form,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+RESTRAINT_CONSENT,Multi-disciplinary restraint form,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CASHLESS_REQUEST_PART_C,Request for cashless hospitalisation for health insurance (Part C),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+CASHLESS_AUTHORIZATION_NOTE,Cashless authorization request note,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INSURANCE_DECLARATION,Declaration by patient / representative; letter of consent (insurance),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INSURANCE_POLICY_DOCUMENT,Insurance policy / certificate of insurance,MISC_IMAGES,MISC_IMAGES,12,form_catalogue.csv
+INSURANCE_PATIENT_INFORMATION,Information for patients covered under insurance,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ACTIVITY_RECORD_BILLING,Activity record for (IP) billing,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+EQUIPMENT_USAGE_LOG,"Equipment usage log (alpha bed, monitor, pumps) / GRBS-oxygen-ventilator",PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HOSPITAL_RECEIPT,Hospital receipt (debit / advance),INVOICE,INVOICE,6,form_catalogue.csv
+INVOICE_OR_BILL,Invoice details / outpatient bill / bill details,INVOICE,INVOICE,6,form_catalogue.csv
+FINANCIAL_ESTIMATION_FORM,Financial estimation counselling form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+DISCOUNT_DISCLOSURE,Discount disclosure,INVOICE,INVOICE,6,form_catalogue.csv
+MLC_INTIMATION,Medico-legal case intimation,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+POLICE_INTIMATION,Police intimation,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+DEATH_CERTIFICATE_OR_REPORT,Medical certificate of cause of death / death report (incl. Kannada),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+BIRTH_INFORMATION,Birth information (incl. Kannada birth report),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+TO_WHOMSOEVER_LETTER,To whomsoever it may concern (certificate letter),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+REGULAR_DRUG_PRESCRIPTIONS,Regular drug prescriptions,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+WARD_DRUG_CHART,Ward drug chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+IV_INFUSION_THERAPY,Intravenous infusion therapy chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+VARIABLE_DOSE_PRESCRIPTION,Variable dose prescription,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+MEDICATION_ADMINISTRATION_RECORD,Medication administration record (ICU),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+NARCOTIC_PRESCRIPTION,Narcotic prescription form (Form 3E),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+RESTRICTED_ANTIBIOTIC_FORM,Restricted antibiotic request / usage form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+DNAR_FORM,Do not attempt resuscitation (DNAR) form,CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+CHEMOTHERAPY_ADMINISTRATION_RECORD,Chemotherapy administration record,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INTAKE_OUTPUT_CHART,Intake-output chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+BLOOD_SUGAR_MONITORING_CHART,Blood sugar monitoring chart (GRBS),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HOURLY_BLOOD_SUGAR_CHART,Hourly blood sugar monitoring chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+VITALS_CHART,Vital signs / vitals chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PHLEBITIS_MONITORING_CHART,Phlebitis monitoring chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+NURSES_HANDOFF_COMMUNICATION,Nurses hand-off communication,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+TRANSFER_HANDOVER_CHECKLIST,Transfer handover checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+TRANSFER_NOTE_DIAGNOSTICS,Transfer note to shift patients for diagnostic procedures,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+RISK_ASSESSMENT_CAPS,"CAPS risk assessment tool (falls, pressure sore)",PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+RISK_ASSESSMENT_APS,APS risk assessment tool,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+GENERAL_COUNSELLING_FORM,General counselling form / counselling sheet,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+NEONATAL_INITIAL_ASSESSMENT,Initial assessment - neonatal,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ICU_OBSERVATION_CHART,ICU observation chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+NICU_OBSERVATION_CHART,NICU observation chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+APACHE_II,APACHE II physiologic variable table / scoring calculation,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+SOFA_ASSESSMENT,Sequential organ failure assessment (SOFA),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ER_ASSESSMENT_AND_OBSERVATION,ER assessment and observation chart (combined),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ER_INITIAL_ASSESSMENT_DISCHARGE,ER initial assessment and discharge form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ER_TRIAGE_FORM,Emergency room triage form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+SURGERY_CLEARANCE_SLIP,Surgery clearance slip,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PRE_POST_ANAESTHESIA_RECORD,Post anaesthesia record / pre anaesthesia record (combined sheet),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+POST_ANAESTHESIA_RECORD,Post anaesthesia record,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PRE_ANAESTHESIA_CHECKUP,Pre anaesthesia check-up (pre-operative anaesthesia note / PAC),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ANAESTHESIA_INTRAOP_RECORD,Anaesthesia record (intra-operative),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INTRAOP_NURSING_RECORD,Intra operative nursing record,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+SPONGE_COUNT_RECORD,Sponge count record / instruments,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+IMPLANT_STICKER_SHEET,Implant details / implant sticker sheet,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+SURGICAL_SAFETY_TIME_OUT,Surgical safety (time out) checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PRE_SURGERY_CHECKLIST,Pre surgery / pre-op checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PREOPERATIVE_INSTRUCTIONS,Pre-operative instructions (English and Kannada),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+SSI_TRACKING_SHEET,SSI tracking sheet,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HAI_CHECKLIST_SSI,HAI prevention checklist for SSI,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HAI_CHECKLIST_VAP,HAI prevention checklist for VAP,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HAI_CHECKLIST_CAUTI,HAI prevention checklist for CAUTI,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HAI_CHECKLIST_CRBSI,HAI prevention checklist for CRBSI,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+MRR_PROVIDER_CHECKLIST,Medical record review (MRR) provider checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+BLOOD_VERIFICATION_FORM,Blood verification form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+BLOOD_TRANSFUSION_MONITORING,Blood transfusion monitoring sheet / transfusion report,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+BLOOD_COMPATIBILITY_ISSUE_REPORT,Blood component / product compatibility and issue report,DIAGNOSTIC_REPORT,DIAGNOSTIC_REPORT,3,form_catalogue.csv
+BLOOD_CENTRE_DOCUMENT,Karnataka Red Cross blood centre issue document,DIAGNOSTIC_REPORT,DIAGNOSTIC_REPORT,3,form_catalogue.csv
+BLOOD_ISSUE_COLLECTION_SLIP,Blood component issue and collection slip,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+BLOOD_REQUISITION,Requisition for whole blood and its components,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+TRANSFUSION_REACTION_REPORT,Transfusion reaction report / management,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ECG_TRACING,"ECG tracing (normal, borderline, abnormal, unconfirmed)",DIAGNOSTIC_REPORT,DIAGNOSTIC_REPORT,3,form_catalogue.csv
+ECHO_REPORT,2D echo / stress echo report,RADIOLOGY_REPORTS,RADIOLOGY_REPORTS,19,form_catalogue.csv
+ABG_REPORT,ABG / blood gas analyser printout,LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+NERVE_CONDUCTION_STUDY,"Nerve conduction (F-wave, MNC, SNC) test",DIAGNOSTIC_REPORT,DIAGNOSTIC_REPORT,3,form_catalogue.csv
+DIALYSIS_FLOW_SHEET,Dialysis flow sheet,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+OAE_SCREENING_REPORT,OAE screening report,DIAGNOSTIC_REPORT,DIAGNOSTIC_REPORT,3,form_catalogue.csv
+ENDOSCOPY_REPORT,Endoscopy / colonoscopy / colposcopy report,DIAGNOSTIC_REPORT,DIAGNOSTIC_REPORT,3,form_catalogue.csv
+DOPPLER_REPORT,Doppler study report,RADIOLOGY_REPORTS,RADIOLOGY_REPORTS,19,form_catalogue.csv
+ULTRASOUND_REPORT,Ultrasound (USG) report,RADIOLOGY_REPORTS,RADIOLOGY_REPORTS,19,form_catalogue.csv
+MRI_REPORT,MRI / MR angiography report,RADIOLOGY_REPORTS,RADIOLOGY_REPORTS,19,form_catalogue.csv
+CT_REPORT,CT scan / CT angiography report,RADIOLOGY_REPORTS,RADIOLOGY_REPORTS,19,form_catalogue.csv
+XRAY_REPORT,X-ray report,RADIOLOGY_REPORTS,RADIOLOGY_REPORTS,19,form_catalogue.csv
+RADIOLOGY_DEPARTMENT_REPORT,Department of radiology report (generic header),RADIOLOGY_REPORTS,RADIOLOGY_REPORTS,19,form_catalogue.csv
+LAB_REPORT_TERMS,"Laboratory report terms, disclaimer and conditions of reporting",LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+OUTSIDE_REPORT,"Outside report (external lab, clinic or hospital letterhead)",LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_MICROBIOLOGY,"Microbiology (culture, AFB, gram stain, TB PCR, pathogen summary)",LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_BIOCHEMISTRY,Biochemistry report,LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_HEMATOLOGY,Haematology report,LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_SEROLOGY,Serology report,LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_IMMUNOLOGY,Immunology report,LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_CLINICAL_PATHOLOGY,Clinical pathology / urine routine report,LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_HISTOPATHOLOGY,Histopathology case summary,LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+LAB_REPORT_GENERIC,Laboratory report (generic heading),LAB_REPORTS,LAB_REPORTS,20,form_catalogue.csv
+PROGRESS_NOTE,Progress note,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+OPD_RECORD,Outpatient record / OPD card / doctor's notes,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+PULSE_PRESCRIPTION_PRINTOUT,Pulse prescription printout (presenting complaints / follow up),PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+BLANK_OR_STRUCK_THROUGH,Blank template (unfilled or struck-through form page),MISC_IMAGES,MISC_IMAGES,12,form_catalogue.csv
+EMR_PRINTOUT_CONTINUATION,EMR printout continuation page,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HANDWRITTEN_NOTE_UNTITLED,Handwritten note without printed title,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+SEPARATOR_OR_NON_RECORD,Separator sheet or non-record page,MISC_IMAGES,MISC_IMAGES,12,form_catalogue.csv
+REFUSAL_OF_TREATMENT,Refusal of treatment (handwritten refusal by patient or relative),CONSENT_FORM,CONSENT_FORM,32,form_catalogue.csv
+AMBULANCE_MONITORING_CHECKLIST,Ambulance pick up / drop monitoring checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+CREDIT_NOTE,Credit note,INVOICE,INVOICE,6,form_catalogue.csv
+GIRTH_MONITORING_CHART,Abdominal girth monitoring chart,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INVESTIGATION_LOG,Investigation tracking log,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+EQUIPMENT_RENTAL_CHALLAN,Equipment rental challan,INVOICE,INVOICE,6,form_catalogue.csv
+OPERATIVE_NOTE_HANDWRITTEN,Handwritten operative / procedure note,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+CROSS_CONSULT_REPLY,Cross-consultation / referral reply note,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+UNDERSTANDING_HOSPITAL_BILL,Understanding Your Hospital Bill,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+INITIAL_FINANCIAL_COUNSELLING_SHEET,Initial Financial Counselling Sheet,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HOSPITAL_SCOPE_OF_SERVICES,Hospital scope of services,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+MRD_DEFICIENCY_CHECKLIST,Medical Records Department Deficiency Checklist,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+SURGERY_BOOKING_ADDITIONAL_INFO,EVEN HOSPITALS — Additional Information,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+NURSES_PROGRESS_NOTES,Nurses progress notes,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+ICU_DAILY_FAMILY_COUNSELLING_CONSENT,ICU Daily Family Counselling and Consent Form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+HOME_MEDICATION_AUTHORIZATION,Home medication authorization form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+OT_TRACKING_SHEET,OT Tracking Sheet,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+MEDICATION_PACKAGING_SCAN,Drug packaging / pouch label copy (narcotic patch),MISC_IMAGES,MISC_IMAGES,12,form_catalogue.csv
+PEDIATRIC_ER_ASSESSMENT,Pediatric Physician Emergency Assessment Form,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+URGENT_CARE_ADVICE,Urgent care advice,PATIENT_CHART,PATIENT_CHART,31,form_catalogue.csv
+NURSING_INITIAL_ASSESSMENT,Initial nursing assessment on admission,PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+DISCHARGE_TRACKING_SHEET,Discharge tracking sheet (discharge process timings),PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+POST_OPERATIVE_ORDERS,Post-operative orders (printed order set),PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+PRE_OPERATIVE_ORDERS,Pre-operative orders (printed order set),PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+DOCTOR_CARE_PLAN,Care plan (initial doctor's orders; medication orders go in the drug card),PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+DOCTOR_INITIAL_ASSESSMENT,Doctor's initial assessment form (inpatient),PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+ANAESTHESIA_CARE_PATHWAY_COVER,Anaesthesia surgical care pathway (booklet cover),PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+INSURANCE_CLAIM_VERIFICATION_LETTER,Insurance TPA request to verify / obtain copies of medical records,PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+CONSENT_FORMULA_FEED,Consent for giving formula feed (newborn),CONSENT_FORM,CONSENT_FORM,32,form_catalogue_v1.4.csv
+NEWBORN_POSTNATAL_ROUNDS_SHEET,Post natal rounds sheet (newborn day 1-3 rounds),PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv
+NEWBORN_DISCHARGE_CHECKLIST,Newborn discharge check list,PATIENT_CHART,PATIENT_CHART,31,form_catalogue_v1.4.csv

@@ -1,22 +1,23 @@
-"""Stage `file`: turn every processed scan into a ready-to-file package, staged under filing-staging/ so the final copy into even-prod is mechanical.
-
-Per DOCUMENT (a page range inside one scanned file; same segmentation as the read stage):
-  filing-staging/<hospital>/<individual_id | _unlinked>/<admission_key | _no_admission>/<doc_id>.pdf        the split PDF (exactly that page range)
-                                                                                         <doc_id>.json       metadata = the future Firestore `record_scans` doc
-                                                                                         <doc_id>.text.json  full transcription (only when a page has been read)
-  filing-staging/<hospital>/manifest.jsonl, summary.json, index.csv                      per-hospital manifest, counts, MRD index
-Reads only pipeline outputs (classify/pages, ingest, resolve/results, read/*, work/final_labels+titles). No model calls.
-Only LINKED documents get a patient path. A linked file that carries `mixed_pages` is held (unlinked, reason held:mixed_pages): one patient path for a scan that
-holds another registered patient's pages would be a wrong-patient filing. Idempotent: paths are a pure function of the inputs, identical content is not rewritten,
-and a document that moves (e.g. unlinked -> linked on a rerun) has its old staged copy removed. Never writes or deletes outside `filing-staging/`."""
+"""Stage `file`: turn every processed scan into a ready-to-apply Even filing package, staged under filing-staging/ so the final apply/copy is mechanical.
+Built to docs/filing/EVEN-CONTRACT.md + even_scan_doc.schema.json (the ingest.go write set). Per DOCUMENT (a page range of one scanned file; same split as the read stage):
+  linked + known Even uids  ->  filing-staging/<H>/gcs/members/<individualUid>/mrd_scans/<ip_or_noip>/<uid>.pdf     the split PDF at the app-data layout
+                                filing-staging/<H>/firestore/A/<uid>.json    miscellaneous_documents doc   (set, overwrite entire document)
+                                filing-staging/<H>/firestore/B/<uid2>.json   all_documents doc            (upsert)
+                                filing-staging/<H>/firestore/C/<ip-event-id>.json  ip_event               (create if missing, else ArrayUnion misc_document_uids)
+                                filing-staging/<H>/text/<uid>.text.json      transcription (staging only, once a page is read)
+  linked, no Even uids in --filing-uid-map -> filing-staging/<H>/_unmapped/<kx_uhid>/<doc_id>.pdf + .json (our provenance), no Firestore docs
+  not linked / held                         -> filing-staging/<H>/_unlinked/<doc_id>.pdf + .json,                         no Firestore docs
+Per hospital: manifest.jsonl, summary.json, index.csv (MRD). Our provenance lives only in A.additional_metadata.mrd_scan (a JSON string) and in the _unlinked/_unmapped sidecars.
+Reads only pipeline outputs; no model calls. A linked file carrying `mixed_pages` is held (unlinked). Idempotent: ids, paths and timestamps are a function of the inputs and the first run,
+identical content is not rewritten, a document that moves has its old staged files deleted. Never writes or deletes outside `filing-staging/`."""
 import collections, csv, datetime, hashlib, io, json, os, re, subprocess
-from . import readers
+from . import readers, filing_even as FE
 from .config import read_jsonl
 
 BUCKET = "clinical-infra-mrd-drive-mirror"
 ROOT = "filing-staging"
-SCHEMA_VERSION = "record_scans/1"
-SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "filing", "record_scans.schema.json")
+SCHEMA_VERSION = "mrd_scan_provenance/1"
+SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "filing", "mrd_scan_provenance.schema.json")
 HOLD_FLAGS = {"mixed_pages"}                      # a linked file with one of these is filed as unlinked, with the reason
 DATE_FIELDS = (("identity", "document_date"), ("fields", "report_date"), ("fields", "prescription_date"), ("fields", "note_date"), ("fields", "discharge_date"), ("fields", "admission_date"))
 LOW_AGREEMENT = 0.6
@@ -272,6 +273,7 @@ def extracted_block(d, inp):
 
 
 def build_meta(d, inp, ctx, cat_label):
+    """-> (provenance dict, read records). Provenance = everything we know that Even's schema has no field for; it ships inside A.additional_metadata."""
     sha = d["sha256"]; first1, last1 = d["first"] + 1, d["last"] + 1
     doc_id = f"{sha}:{first1}-{last1}"
     f, ing, res = inp.files.get(sha, {}), inp.ingest.get(sha, {}), inp.link.get(sha)
@@ -289,7 +291,7 @@ def build_meta(d, inp, ctx, cat_label):
             "form": {**form}, "pages": pgs, "doc_date": ddate, "extracted_fields": ext, "text_ref": None, "quality": qual,
             "duplicates": [], "created_at": None,
             "pipeline": {"git_commit": git_commit(), "catalogue_version": form.get("catalogue_version") or cat_label, "resolver_profile": resolver_profile(ctx)}}
-    return meta, adm["key"], got
+    return meta, got
 
 
 def add_names(metas):
@@ -302,22 +304,12 @@ def add_names(metas):
         m["canonical_name"] = f"{stem}_{seen[stem]:02d}.pdf"
 
 
-def staging_key(m, adm_key):
-    who = safe(m["individual_id"]) if m["individual_id"] else "_unlinked"
-    return f"{ROOT}/{m['hospital']}/{who}/{adm_key if m['individual_id'] else '_no_admission'}/{m['doc_id']}"
 
 
 def jbytes(o): return (json.dumps(o, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8")
 
 
-def _same_but_created(a, b):
-    try: x, y = json.loads(a), json.loads(b)
-    except (ValueError, TypeError): return False
-    x["created_at"] = y["created_at"] = None
-    return x == y
-
-
-def validator():
+def prov_validator():
     try:
         import jsonschema
         with open(SCHEMA_PATH, encoding="utf-8") as f: sch = json.load(f)
@@ -328,18 +320,36 @@ def validator():
 
 
 def mark_duplicates(metas):
-    """duplicates: other sha256 files that carry the same patient + form + page range signature are NOT inferred here; only the same bytes filed under other paths are (source.paths)."""
+    """duplicates = the same file seen under other Drive paths (source.paths[1:]). Different files with equal content are not inferred."""
     for m in metas:
         m["duplicates"] = [{"sha256": m["source"]["sha256"], "path": p} for p in m["source"]["paths"][1:]]
+
+
+def iso_now(): return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def go_ts(iso): return FE.go_time(datetime.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc))
+
+
+def keys_for(H, status, prov, kx, obj=None, A=None, B=None):
+    """-> (pdf key, [other keys]) for one document."""
+    if status == "filed":
+        return f"{H}/gcs/{obj}", [f"{H}/firestore/A/{A['uid']}.json", f"{H}/firestore/B/{B['uid']}.json"]
+    base = f"{H}/_unmapped/{safe(kx)}/{prov['doc_id']}" if status == "unmapped" else f"{H}/_unlinked/{prov['doc_id']}"
+    return base + ".pdf", [base + ".json"]
 
 
 # ---------------------------------------------------------------- run
 def run(ctx, sink=None, fetch=None, validate=None):
     inp = Inputs(ctx)
     local_dir = getattr(ctx, "filing_dir", None)
+    synth = bool(getattr(ctx, "filing_synthetic_uids", False))
+    if synth and not local_dir: raise SystemExit("file: --filing-synthetic-uids is for a local dry run (--filing-dir) only; a GCS run needs a real --filing-uid-map")
+    uids = FE.UidMap.load(getattr(ctx, "filing_uid_map", None), synthetic=synth)
+    app_bucket = getattr(ctx, "filing_app_bucket", None) or FE.APP_BUCKET_DEFAULT
     sink = sink or (LocalSink(local_dir) if local_dir else GcsSink())
     fetch = fetch or (lambda sha, row: fetch_object(ctx, sha, row, allow_gcs=not local_dir))     # a local (dry-run) sink never touches GCS, not even to read
-    validate = validate if validate is not None else validator()
+    V = {} if validate is False else validate if validate is not None else {**(FE.validators() or {}), "prov": prov_validator()}
     docs = build_docs(inp)
     shas = sorted({d["sha256"] for d in docs})
     lim = getattr(ctx, "filing_limit", None)
@@ -348,15 +358,19 @@ def run(ctx, sink=None, fetch=None, validate=None):
         shas = shas[:lim]
     keep = set(shas); docs = [d for d in docs if d["sha256"] in keep]
     cat_label = next((p.get("catalogue_version") for p in inp.pages if p.get("catalogue_version")), None)
+    H = f"{ROOT}/{ctx.hospital}"
     prev_rows = {}
-    pm = sink.get(f"{ROOT}/{ctx.hospital}/manifest.jsonl")
-    for l in (pm or b"").decode("utf-8", "replace").splitlines():
+    for l in (sink.get(f"{H}/manifest.jsonl") or b"").decode("utf-8", "replace").splitlines():
         try: r = json.loads(l); prev_rows[r["doc_id"]] = r
         except (ValueError, KeyError): pass
     info = collections.Counter(written=0, unchanged=0, moved=0, removed_stale=0); rows, skipped = {}, collections.Counter()
-    built = []
-    for d in docs:
-        meta, adm_key, got = build_meta(d, inp, ctx, cat_label); built.append((d, meta, adm_key, got))
+    touched_c = set()
+
+    def drop(row):
+        for k in row.get("files") or []: sink.delete(k)
+        if (row.get("event") or {}).get("c_key"): touched_c.add(row["event"]["c_key"])
+
+    built = [(d, *build_meta(d, inp, ctx, cat_label)) for d in docs]
     add_names([b[1] for b in built]); mark_duplicates([b[1] for b in built])
     by_sha = collections.defaultdict(list)
     for b in built:
@@ -364,52 +378,90 @@ def run(ctx, sink=None, fetch=None, validate=None):
         by_sha[b[0]["sha256"]].append(b)
     for sha in shas:
         group = by_sha[sha]
-        cur = {m["doc_id"] for _, m, _, _ in group}
+        cur = {m["doc_id"] for _, m, _ in group}
         for did, p in list(prev_rows.items()):       # the file was re-segmented / a document became blank: what it no longer has is removed, never left beside the new ones
-            if p.get("sha256") == sha and did not in cur:
-                for ext in (".pdf", ".json", ".text.json"): sink.delete(p["staging_path"][:-4] + ext)
-                prev_rows.pop(did); info["removed_stale"] += 1
+            if p.get("sha256") == sha and did not in cur: drop(p); prev_rows.pop(did); info["removed_stale"] += 1
         if not group: continue
         data = fetch(sha, inp.ingest.get(sha))
         if data is None: skipped["object_missing"] += len(group); continue
         try: pdfs, npages = split_pdf(data, [(d["first"], d["last"]) for d, *_ in group])
         except Exception as e: skipped["unreadable_object"] += len(group); ctx.log(f"file: {sha[:12]} unreadable ({type(e).__name__})"); continue
-        for (d, meta, adm_key, got), pdf in zip(group, pdfs):
+        for (d, prov, got), pdf in zip(group, pdfs):
             if pdf is None: skipped["range_beyond_file"] += 1; continue
-            base = staging_key(meta, adm_key)
-            meta["staging_path"] = base + ".pdf"
-            if got: meta["text_ref"] = base + ".text.json"
-            meta["created_at"] = now()
-            old = sink.get(base + ".json")
-            if old is not None and _same_but_created(old, jbytes(meta)):
-                try: meta["created_at"] = json.loads(old)["created_at"]
-                except (ValueError, KeyError): pass
-            errs = validate(meta) if validate else []
+            old = prev_rows.get(prov["doc_id"])
+            iso = (old or {}).get("created_at") or iso_now(); ts = go_ts(iso)      # the first-run timestamp is kept, so a rerun is byte-identical
+            prov["created_at"] = iso
+            kx = prov["kx_uhid"]; ids = uids.get(kx) if prov["link"]["status"] == "linked" else None
+            status = "unlinked" if prov["link"]["status"] != "linked" else ("filed" if ids else "unmapped")
+            A = B = ev = obj = None
+            if status == "filed":
+                vrow = inp.visits.get((kx.upper(), str(prov["admission"]["encounter_id"] or "")))
+                ip_uid, has_ev, ad, dd = FE.ip_of(prov["admission"], vrow)
+                A, B, ev, obj = FE.build(prov, ids, ip_uid, has_ev, ad, dd, pdf, ts, app_bucket, ctx.hospital)
+            pdf_key, other = keys_for(H, status, prov, kx, obj, A, B)
+            prov["staging_path"] = pdf_key
+            tkey = f"{H}/text/{(A or {}).get('uid') or prov['doc_id']}.text.json" if got else None
+            prov["text_ref"] = tkey
+            if status == "filed":
+                A["additional_metadata"][FE.PROV_KEY] = FE.provenance_string(prov)       # rebuilt now that staging_path / text_ref are known
+            errs = (V["prov"](prov) if V.get("prov") else []) + (V["A"](A) + V["B"](B) if status == "filed" and V.get("A") else [])
             if errs: skipped["schema_invalid"] += 1; ctx.log(f"file: schema errors for {sha[:12]}: {errs[:2]}"); continue
-            changed = sink.put(base + ".pdf", pdf)
+            changed = sink.put(pdf_key, pdf)
+            if status == "filed":
+                changed |= sink.put(other[0], jbytes(FE.wrap_A(ids["account_uid"], ids["member_uid"], A)))
+                changed |= sink.put(other[1], jbytes(FE.wrap_B(B)))
+            else:
+                changed |= sink.put(other[0], jbytes(prov))
+            files = [pdf_key] + other
             if got:
-                tx = {"doc_id": meta["doc_id"], "pages": [{"n": int(r["id"].rsplit("_", 1)[-1]) + 1 if r["id"].rsplit("_", 1)[-1].isdigit() else None, "id": r["id"], "engine": r.get("engine"), "confidence": r.get("confidence"), "text": r.get("text")} for r in got]}
-                changed |= sink.put(base + ".text.json", jbytes(tx))
-            elif sink.get(base + ".text.json") is not None: sink.delete(base + ".text.json")
-            changed |= sink.put(base + ".json", jbytes(meta))
+                tx = {"doc_id": prov["doc_id"], "pages": [{"n": int(r["id"].rsplit("_", 1)[-1]) + 1 if r["id"].rsplit("_", 1)[-1].isdigit() else None, "id": r["id"], "engine": r.get("engine"), "confidence": r.get("confidence"), "text": r.get("text")} for r in got]}
+                changed |= sink.put(tkey, jbytes(tx)); files.append(tkey)
+            if old:
+                for k in set(old.get("files") or []) - set(files): sink.delete(k)           # moved (unlinked -> linked, new admission ...): the old staged copy goes
+                if {k for k in old.get("files") or [] if not k.endswith(".text.json")} != {k for k in files if not k.endswith(".text.json")}: info["moved"] += 1
+                oc = (old.get("event") or {}).get("c_key")
+                if oc: touched_c.add(oc)
+            event = None
+            if ev:
+                event = {**ev, "c_key": f"{H}/firestore/C/{ev['c_id']}.json"}; touched_c.add(event["c_key"])
             info["written" if changed else "unchanged"] += 1
-            p = prev_rows.get(meta["doc_id"])
-            if p and p.get("staging_path") and p["staging_path"] != meta["staging_path"]:      # moved: remove the old staged copy, never leave two
-                ob = p["staging_path"][:-4]
-                for ext in (".pdf", ".json", ".text.json"): sink.delete(ob + ext)
-                info["moved"] += 1
-            rows[meta["doc_id"]] = manifest_row(meta, adm_key)
+            rows[prov["doc_id"]] = manifest_row(prov, status, A, B, ids, files, event, obj)
     merged = {**prev_rows, **rows}
     ordered = [merged[k] for k in sorted(merged)]
-    h = f"{ROOT}/{ctx.hospital}"
-    sink.put(f"{h}/manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in ordered).encode("utf-8"))
+    nev = write_events(sink, H, ordered, touched_c, V, info, skipped)
+    sink.put(f"{H}/manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in ordered).encode("utf-8"))
     summ = summarize(ordered, ctx, skipped, info)
-    sink.put(f"{h}/summary.json", jbytes(summ))
-    sink.put(f"{h}/index.csv", index_csv(ordered))
-    out = {"documents": len(rows), "manifest_rows": len(ordered), "files": len(shas), **{k: v for k, v in info.items()}, "skipped": dict(skipped), "linked_pct": summ["linked_pct"],
-           "sink": "local:" + local_dir if local_dir else "gcs:" + BUCKET}
+    sink.put(f"{H}/summary.json", jbytes(summ))
+    sink.put(f"{H}/index.csv", index_csv(ordered))
+    out = {"documents": len(rows), "manifest_rows": len(ordered), "files": len(shas), **dict(info), "events": nev, "by_status": dict(collections.Counter(r["status"] for r in rows.values())),
+           "skipped": dict(skipped), "linked_pct": summ["linked_pct"], "sink": "local:" + local_dir if local_dir else "gcs:" + BUCKET, "synthetic_uids": synth}
     ctx.log(f"file: {out}")
     return out
+
+
+def write_events(sink, H, rows, touched, V, info, skipped):
+    """One C file per ip_event, rebuilt from every manifest row of the event (create body + the uids to ArrayUnion). An event no document points to any more is deleted."""
+    groups = collections.defaultdict(list)
+    for r in rows:
+        if (r.get("event") or {}).get("c_key"): groups[r["event"]["c_key"]].append(r)
+    n = 0
+    for ck in sorted(set(groups) | touched):
+        rs = groups.get(ck)
+        if not rs: sink.delete(ck); continue
+        evs = sorted((r["event"] for r in rs), key=lambda e: e["misc_uid"])
+        ds = []
+        for r in rs:
+            if r["event"]["is_ds"]:
+                a = sink.get(r["files"][1])
+                if a: ds.append(json.loads(a)["data"]["document"])
+        old = sink.get(ck)
+        try: created = json.loads(old)["data"]["created_at"] if old else FE.go_time()
+        except (ValueError, KeyError): created = FE.go_time()
+        body = FE.event_doc(evs, ds, created)
+        errs = V["C"](body) if V.get("C") else []
+        if errs: skipped["schema_invalid_event"] += 1; continue
+        sink.put(ck, jbytes(FE.wrap_C(body))); n += 1
+    return n
 
 
 def fetch_probe(ctx, sha, row):
@@ -420,13 +472,14 @@ def fetch_probe(ctx, sha, row):
     return bool(d and os.path.isdir(d) and (os.path.isfile(os.path.join(d, sha)) or any(f.startswith(sha + ".") for f in os.listdir(d))))
 
 
-def manifest_row(m, adm_key):
-    return {"doc_id": m["doc_id"], "hospital": m["hospital"], "sha256": m["source"]["sha256"], "first_page": m["source"]["first_page"], "last_page": m["source"]["last_page"],
-            "page_count": len(m["pages"]), "staging_path": m["staging_path"], "metadata_path": m["staging_path"][:-4] + ".json", "text_ref": m["text_ref"],
-            "canonical_name": m["canonical_name"], "individual_id": m["individual_id"], "kx_uhid": m["kx_uhid"], "link_status": m["link"]["status"], "link_rung": m["link"]["rung"],
-            "admission_key": adm_key if m["individual_id"] else "_no_admission", "admission_match_by": m["admission"]["match_by"], "form_code": m["form"]["code"],
-            "form_name": m["form"]["name"], "doc_date": m["doc_date"], "read_pending": m["quality"]["read_pending"], "pages_readable": m["quality"]["pages_readable"],
-            "pages_read": m["quality"]["pages_read"], "low_agreement": m["quality"]["low_agreement"], "source_paths": m["source"]["paths"]}
+def manifest_row(m, status, A, B, ids, files, event, obj):
+    return {"doc_id": m["doc_id"], "hospital": m["hospital"], "status": status, "sha256": m["source"]["sha256"], "first_page": m["source"]["first_page"], "last_page": m["source"]["last_page"],
+            "page_count": len(m["pages"]), "files": files, "staging_path": m["staging_path"], "text_ref": m["text_ref"], "canonical_name": m["canonical_name"], "created_at": m["created_at"],
+            "uid": (A or {}).get("uid"), "uid2": (B or {}).get("uid"), "individual_uid": (ids or {}).get("individual_uid") if A else None, "object": obj, "ip_uid": (A or {}).get("document", {}).get("ip_uid"),
+            "event": event, "individual_id": m["individual_id"], "kx_uhid": m["kx_uhid"], "link_status": m["link"]["status"], "link_rung": m["link"]["rung"], "link_path": m["link"]["path"],
+            "admission_match_by": m["admission"]["match_by"], "form_code": m["form"]["code"], "form_name": m["form"]["name"],
+            "medical_document_type": ((B or {}).get("document_types") or [None])[0], "doc_date": m["doc_date"], "read_pending": m["quality"]["read_pending"],
+            "pages_readable": m["quality"]["pages_readable"], "pages_read": m["quality"]["pages_read"], "low_agreement": m["quality"]["low_agreement"], "source_paths": m["source"]["paths"]}
 
 
 def _pct(a, b): return round(100.0 * a / b, 1) if b else 0.0
@@ -436,9 +489,11 @@ def summarize(rows, ctx, skipped, info):
     n = len(rows); lk = sum(r["link_status"] == "linked" for r in rows)
     readable = [r for r in rows if r["pages_readable"]]
     return {"hospital": ctx.hospital, "documents": n, "files": len({r["sha256"] for r in rows}), "pages": sum(r["page_count"] for r in rows),
-            "linked": lk, "linked_pct": _pct(lk, n), "by_link_status": dict(collections.Counter(r["link_status"] for r in rows)),
+            "linked": lk, "linked_pct": _pct(lk, n), "by_status": dict(collections.Counter(r["status"] for r in rows)), "by_link_status": dict(collections.Counter(r["link_status"] for r in rows)),
             "by_form": dict(collections.Counter(r["form_code"] or "UNLABELLED" for r in rows).most_common()),
+            "by_medical_document_type": dict(collections.Counter(r["medical_document_type"] for r in rows if r["medical_document_type"]).most_common()),
             "by_admission_match": dict(collections.Counter(r["admission_match_by"] for r in rows if r["link_status"] == "linked")),
+            "with_ip_event": sum(bool(r.get("event")) for r in rows), "ip_events": len({r["event"]["c_key"] for r in rows if r.get("event")}),
             "read_coverage": {"documents_with_readable_pages": len(readable), "fully_read": sum(not r["read_pending"] for r in readable), "read_pending": sum(bool(r["read_pending"]) for r in readable),
                               "pages_readable": sum(r["pages_readable"] for r in rows), "pages_read": sum(r["pages_read"] for r in rows),
                               "docs_with_no_readable_pages": n - len(readable)},
@@ -446,8 +501,8 @@ def summarize(rows, ctx, skipped, info):
 
 
 def index_csv(rows):
-    cols = ["canonical_name", "hospital", "kx_uhid", "admission_key", "doc_date", "form_code", "form_name", "page_count", "link_status", "read_pending", "staging_path", "source_paths"]
+    cols = ["canonical_name", "hospital", "status", "kx_uhid", "ip_uid", "doc_date", "form_code", "form_name", "medical_document_type", "page_count", "link_status", "read_pending", "uid", "individual_uid", "staging_path", "source_paths"]
     buf = io.StringIO(newline=""); w = csv.writer(buf, lineterminator="\n"); w.writerow(cols)
-    for r in sorted(rows, key=lambda r: (r["kx_uhid"] or "~", r["admission_key"], r["doc_date"] or "~", r["canonical_name"] or "")):
+    for r in sorted(rows, key=lambda r: (r["kx_uhid"] or "~", r.get("ip_uid") or "", r["doc_date"] or "~", r["canonical_name"] or "")):
         w.writerow([" | ".join(r[c]) if c == "source_paths" else r.get(c) if r.get(c) is not None else "" for c in cols])
     return buf.getvalue().encode("utf-8")
