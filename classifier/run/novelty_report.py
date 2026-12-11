@@ -1,9 +1,10 @@
 """Stage `novelty`: unknown printed titles grouped with counts, samples, vendors. Never edits the catalogue."""
 import collections, json, os
 from .config import read_jsonl
+from . import catalogue_learn, learning
 
 
-def run(ctx, backends=None, **_):
+def run(ctx, backends=None, confirm=None, images=None, client=None, **_):
     from classifier.pipeline import common as C, stages as S
     P = C.Paths(ctx.work, ctx.hospital)
     vendor = {r["sha256"]: r.get("vendor") for r in read_jsonl(ctx.ingest_manifest)}
@@ -11,8 +12,9 @@ def run(ctx, backends=None, **_):
     prop = None
     if asked:
         from .classify import make_backends
-        prop = S.novelty(P, backends or make_backends(ctx, paid=True), log=ctx.log)
-    groups = S.unknown_titles(P)
+        be = backends or make_backends(ctx, paid=True)
+        client = client or be.proposal_client()
+    with catalogue_learn.use(ctx): groups = S.unknown_titles(P)
     proposals = {r.get("raw_title"): r for r in C.read_jsonl(P.proposals) if r.get("raw_title")}
     items = []
     for t, (ids, codes) in sorted(groups.items(), key=lambda kv: (-len(kv[1][0]), kv[0])):
@@ -22,6 +24,10 @@ def run(ctx, backends=None, **_):
     os.makedirs(os.path.dirname(ctx.novelty_report), exist_ok=True)
     tmp = ctx.novelty_report + ".tmp"; json.dump(rep, open(tmp, "w"), indent=1); os.replace(tmp, ctx.novelty_report)
     ctx.log(f"novelty: {len(items)} unknown titles")
-    info = {"unknown_titles": len(items), "pages": rep["pages"]}
-    if prop: info["proposals"] = prop
+    learned = catalogue_learn.learn(ctx, C, P, client=client if asked else None, confirm=confirm, images=images)
+    rep["catalogue"] = catalogue_learn.report_section(ctx)
+    tmp = ctx.novelty_report + ".tmp"; json.dump(rep, open(tmp, "w"), indent=1); os.replace(tmp, ctx.novelty_report)
+    learning.save(ctx)
+    info = {"unknown_titles": len(items), "pages": rep["pages"], "catalogue_version": rep["catalogue"]["catalogue_version"],
+            "learn_groups": learned["groups"], "new_version": (learned["new_version"] or {}).get("version"), "unresolved": learned["unresolved"], "usd": learned["usd"]}
     return info

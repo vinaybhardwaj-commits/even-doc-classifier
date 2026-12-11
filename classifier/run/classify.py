@@ -1,7 +1,7 @@
 """Stages `route` and `classify`: wrap classifier.pipeline in ctx.work. Model calls (titles, panel, escalate) only when ctx.max_usd > 0."""
 import collections, csv, json, os, shutil
 from .config import read_jsonl, write_jsonl_atomic
-from . import sources, student_gate
+from . import sources, student_gate, catalogue_learn
 
 
 class NoSpendBackends:
@@ -71,9 +71,11 @@ def seed(ctx, C, P):
     return n
 
 
-def catalogue_info():
+def catalogue_info(ctx=None):
+    """form_code -> row of the active catalogue version (newest in ctx.catalogue_dir, else the repo base catalogue)."""
     from title_map import CAT_CSV
-    return {r["form_code"]: r for r in csv.DictReader(open(CAT_CSV))}
+    path = catalogue_learn.active(ctx)[0] if ctx is not None else CAT_CSV
+    return {r["form_code"]: r for r in reversed(list(csv.DictReader(open(path))))}
 
 
 def apply_student(ctx, C, P, predict=None):
@@ -81,7 +83,7 @@ def apply_student(ctx, C, P, predict=None):
     if predict is None:
         if not ctx.student_run: raise SystemExit("--student needs --student-run")
         predict = student_gate.onnx_predictor(ctx.student_run)
-    cat = catalogue_info()
+    cat = catalogue_info(ctx)
     gate = student_gate.StudentGate(predict, student_gate.load_thresholds(ctx.student_thresholds), {k: v["family"] for k, v in cat.items()})
     cache_path = ctx.p("classify", "student_pred.jsonl"); cache = {r["id"]: r for r in read_jsonl(cache_path)}
     pages = C.page_ids(P.pages); t2 = [i for i in open(P.tier2).read().split() if i in pages] if os.path.exists(P.tier2) else []
@@ -104,9 +106,9 @@ def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, **_):
     be = (backends or make_backends(ctx, paid=True)) if paid else NoSpendBackends()
     kw = {"backends": be, "log": ctx.log, "hospital": ctx.hospital}
     if sleep: kw["sleep"] = sleep
-    info = {"seeded": seed(ctx, C, P)}
+    info = {"seeded": seed(ctx, C, P), "catalogue_version": catalogue_learn.active(ctx)[1]}
     if paid: PC.run(ctx.work, stages=["titles"], **kw)
-    PC.run(ctx.work, stages=["tier"], **kw)
+    with catalogue_learn.use(ctx): PC.run(ctx.work, stages=["tier"], **kw)
     info["student"] = apply_student(ctx, C, P, predict)
     if paid: PC.run(ctx.work, stages=["panel", "escalate"], **kw)
     PC.run(ctx.work, stages=["assemble"], **kw)
@@ -124,10 +126,10 @@ def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, **_):
 
 
 def write_pages(ctx, C, P, final, paid):
-    cat = catalogue_info(); by = {r["id"]: r for r in final}
+    cat = catalogue_info(ctx); by = {r["id"]: r for r in final}
     vendor = {r["sha256"]: r.get("vendor") for r in read_jsonl(ctx.ingest_manifest)}
     blank = {r["id"]: r.get("blank") for r in C.read_jsonl(os.path.join(ctx.work, "blank.jsonl"))}
-    rows, cnt = [], collections.Counter()
+    rows, cnt = [], collections.Counter(); label = catalogue_learn.active(ctx)[1]
     for i, path in sorted(C.page_ids(P.pages).items()):
         sha, idx = C.split_id(i); f = by.get(i); code = f.get("form_code") if f else None
         if code: dec = f["decided_by"]
@@ -135,6 +137,6 @@ def write_pages(ctx, C, P, final, paid):
         else: dec = "pending_model" if not paid else "unresolved"      # no model ran: the page is waiting for one
         c = cat.get(code) or {}
         rows.append({"id": i, "sha256": sha, "page": idx, "path": path, "form_code": code, "form_name": c.get("form_name"), "family": c.get("family"),
-                     "pulse_class": c.get("pulse_class"), "decided_by": dec, "blank": blank.get(i), "vendor": vendor.get(sha)}); cnt[dec] += 1
+                     "pulse_class": c.get("pulse_class"), "decided_by": dec, "blank": blank.get(i), "vendor": vendor.get(sha), "catalogue_version": label}); cnt[dec] += 1
     write_jsonl_atomic(ctx.pages_jsonl, rows)
     return {"pages": len(rows), "decided_by": dict(cnt)}
