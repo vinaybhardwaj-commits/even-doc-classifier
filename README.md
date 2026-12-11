@@ -10,6 +10,7 @@ Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may s
 | `taxonomy/even_document_lexicon_l1.csv` | 24 Even-wide classes (v1.1: IMAGING split into RADIOLOGY_IMAGE, CLINICAL_PHOTO, NON_MEDICAL), folded from monorepo `medicalpb.MedicalDocumentType` (38 values), with Firestore counts |
 | `taxonomy/even_document_lexicon_l2_ehrc_paper.csv` | EHRC printed paper forms mapped to level 1 |
 | `taxonomy/form_catalogue.csv` | 134 EHRC paper forms with title variants and untitled-page cues |
+| `taxonomy/form_catalogue_v1.4.csv` | Catalogue v1.4: v1.3.1 plus 11 EHBR forms and 64 EHBR-only title variants (`hospital_title_variants`; used with `load_title_map(CAT_CSV_V14, hospital="EHBR")`). Built by `classifier/catalogue_v14.py`; see `taxonomy/CHANGELOG_catalogue_v1.4.md` |
 | `classifier/build_lexicon.py` | Rebuilds the two lexicon CSVs |
 
 ## Pipeline
