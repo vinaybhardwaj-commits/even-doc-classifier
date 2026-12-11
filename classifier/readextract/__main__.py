@@ -19,7 +19,7 @@ def main(argv=None):
     r.add_argument("--flags", choices=["auto", "none"], default="auto", help="auto: page fields, label hints, else Gemini Flash yes/no; none: unknown -> Sonnet")
     r.add_argument("--docai-fallback", action="store_true", help="use Document AI only when the primary reader fails (needs DOCAI_PROCESSOR_ID)")
     r.add_argument("--medgemma-key", default=None, help='enable engine "medgemma-ft": model dir on the mrd-medgemma volume, e.g. ft/e4b-v1')
-    r.add_argument("--medgemma-gpu", default="A100", choices=["A100", "A10G", "L40S"])
+    r.add_argument("--medgemma-gpu", default="A100", choices=["A100", "L40S"])
     r.add_argument("--medgemma-read", default="", help="route reasons read by medgemma-ft, comma list of handwritten,kannada,printed,unknown")
     r.add_argument("--medgemma-extract", default="", help="classes extracted by medgemma-ft (no escalation), comma list e.g. LAB_REPORT,PRESCRIPTION")
     a = ap.parse_args(argv)

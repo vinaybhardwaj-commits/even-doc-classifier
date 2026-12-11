@@ -39,6 +39,15 @@ def main(names):
         for e, res in ocr.items():
             m = res.get(s)
             if m: L.append(f"| {e} | {m['n']} | {os_.fmt(m['cer'],1)} | {os_.fmt(m['cer_median'],1)} | {os_.fmt(m['cer_over50'],1)} | {os_.fmt(m['wer'],1)} | {os_.fmt(m['field_acc'],1)} | {os_.fmt(m['kannada_cer'],1)} | {os_.fmt(m['layout'],1)} | {m['latency_s']:.2f} | {m['cost_per_page']:.4f} |")
+    # loop/truncation diagnostics: zero-shot small models often repeat a dotted line until max_tokens. Raw scores above include those pages.
+    L += ["\n### Truncation diagnostics (OCR, all 200 pages)\n", "Pages that hit the 5000-token output cap (repetition loop) and CER with every page's CER clipped at 100% (a runaway page counts as 100%, not 1000%).\n",
+          "| engine | pages at token cap | CER clipped at 100% | median CER |", "|---|---|---|---|"]
+    ref = {r["id"]: r["text"] for r in oc.read_jsonl(os.path.join(oc.WORK, "out", "reference.jsonl")) if "error" not in r}
+    for n in REF_ENGINES + names:
+        rows = [r for r in oc.read_jsonl(os.path.join(oc.WORK, "out", f"{n}.text.jsonl")) if "error" not in r and r["id"] in ref]
+        cs = [metrics.cer(r["text"], ref[r["id"]]) for r in rows]
+        cap = sum(r.get("finish") == "length" for r in rows) if n in names else "-"
+        L.append(f"| {n} | {cap} / {len(rows)} | {sum(min(c, 1.0) for c in cs) / len(cs) * 100:.1f}% | {sorted(cs)[len(cs) // 2] * 100:.1f}% |")
     ex = ext_scores_for(names + ["sonnet"])
     cols = {"LAB_REPORT": ["patient_name", "uhid", "report_date", "test_names_f1", "test_name+value_f1"], "DISCHARGE_SUMMARY": ["patient_name", "uhid", "admission_date", "discharge_date", "diagnoses_f1", "medicines_f1"],
             "PRESCRIPTION": ["patient_name", "uhid", "doctor_name", "prescription_date", "medicines_f1"]}

@@ -130,7 +130,7 @@ class MedGemmaFT(Engine):
         self.key, self.max_tokens = key, max_tokens
         if client is None:
             import modal
-            client = modal.Cls.from_name(app, {"L40S": "ReaderL40S", "A10G": "ReaderA10G", "A100": "ReaderA100"}[gpu])(key=key)
+            client = modal.Cls.from_name(app, {"L40S": "EngineL40S", "A100": "EngineA100"}[gpu])(key=key)
         self.c = client
 
     def _call(self, system, images, user_text, max_tokens):

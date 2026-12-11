@@ -50,8 +50,7 @@ class _Base:
                        limit_mm_per_prompt={"image": 4}, max_num_seqs=48, trust_remote_code=False)
         self.t_load = time.time() - self.t_load
 
-    @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
+    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
         """items: [{id, system, user, jpegs:[bytes]}] -> {results:[{id,text,in_tok,out_tok,finish}], wall_s, n}"""
         import base64
         from vllm import SamplingParams
@@ -69,14 +68,6 @@ class _Base:
                 "finish": o.outputs[0].finish_reason} for it, o in zip(items, outs)]
         return {"results": res, "wall_s": wall, "n": len(items), "load_s": self.t_load}
 
-    @modal.batched(max_batch_size=32, wait_ms=400)
-    def infer(self, system: list, user: list, jpegs: list, max_tokens: list) -> list:
-        """Production entry for the readextract router (engine "medgemma-ft"): one page/document per call, Modal batches concurrent callers.
-        Returns one {text, in_tok, out_tok, finish} per call."""
-        items = [dict(id=str(k), system=system[k], user=user[k], jpegs=jpegs[k]) for k in range(len(system))]
-        r = self.run_batch.local(items, max_tokens=max(max_tokens))
-        return [{k: x[k] for k in ("text", "in_tok", "out_tok", "finish")} for x in r["results"]]
-
 
 _common = dict(image=infer_image, secrets=[hf], volumes={VOL_PATH: vol}, timeout=3600, scaledown_window=120, max_containers=1)
 
@@ -86,15 +77,57 @@ class ReaderL40S(_Base):
     key: str = modal.parameter(default="e4b")
     max_len: int = modal.parameter(default=16384)
 
+    @modal.method()
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
+        return self._run_batch(items, max_tokens, temperature)
+
+
 @app.cls(gpu="A10G", **_common)
 class ReaderA10G(_Base):
     key: str = modal.parameter(default="e4b")
     max_len: int = modal.parameter(default=16384)
 
+    @modal.method()
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
+        return self._run_batch(items, max_tokens, temperature)
+
+
 @app.cls(gpu="A100-80GB", **_common)
 class ReaderA100(_Base):
     key: str = modal.parameter(default="e4b")
     max_len: int = modal.parameter(default=16384)
+
+    @modal.method()
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
+        return self._run_batch(items, max_tokens, temperature)
+
+
+def _infer(self, system, user, jpegs, max_tokens):
+    items = [dict(id=str(k), system=system[k], user=user[k], jpegs=jpegs[k]) for k in range(len(system))]
+    r = self._run_batch(items, max_tokens=max(max_tokens))
+    return [{k: x[k] for k in ("text", "in_tok", "out_tok", "finish")} for x in r["results"]]
+
+
+# Production entry for the readextract router (engine "medgemma-ft"): one page/document per call, Modal batches concurrent callers server-side.
+# Modal forbids a batched method next to other methods, hence separate Engine* classes.
+@app.cls(gpu="A100-80GB", **_common)
+class EngineA100(_Base):
+    key: str = modal.parameter(default="ft/e4b-v1")
+    max_len: int = modal.parameter(default=16384)
+
+    @modal.batched(max_batch_size=32, wait_ms=400)
+    def infer(self, system: list, user: list, jpegs: list, max_tokens: list) -> list:
+        return _infer(self, system, user, jpegs, max_tokens)
+
+@app.cls(gpu="L40S", **_common)
+class EngineL40S(_Base):
+    key: str = modal.parameter(default="ft/e4b-v1")
+    max_len: int = modal.parameter(default=16384)
+
+    @modal.batched(max_batch_size=32, wait_ms=400)
+    def infer(self, system: list, user: list, jpegs: list, max_tokens: list) -> list:
+        return _infer(self, system, user, jpegs, max_tokens)
+
 
 READERS = {"L40S": ReaderL40S, "A10G": ReaderA10G, "A100": ReaderA100}
 GPU_USD_HR = {"L4": 0.80, "A10G": 1.10, "L40S": 1.95, "A100": 2.50, "H100": 3.95}  # Modal list, verify on the billing page
