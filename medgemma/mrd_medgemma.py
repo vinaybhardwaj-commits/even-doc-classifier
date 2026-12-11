@@ -50,7 +50,7 @@ class _Base:
                        limit_mm_per_prompt={"image": 4}, max_num_seqs=48, trust_remote_code=False)
         self.t_load = time.time() - self.t_load
 
-    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
+    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
         """items: [{id, system, user, jpegs:[bytes]}] -> {results:[{id,text,in_tok,out_tok,finish}], wall_s, n}"""
         import base64
         from vllm import SamplingParams
@@ -60,7 +60,7 @@ class _Base:
             content.append({"type": "text", "text": it.get("user") or "Process this page."})
             m = ([{"role": "system", "content": it["system"]}] if it.get("system") else []) + [{"role": "user", "content": content}]
             msgs.append(m)
-        sp = SamplingParams(temperature=temperature, max_tokens=max_tokens)
+        sp = SamplingParams(temperature=temperature, max_tokens=max_tokens, repetition_penalty=repetition_penalty)
         t0 = time.time()
         outs = self.llm.chat(msgs, sp, use_tqdm=False)
         wall = time.time() - t0
@@ -78,8 +78,8 @@ class ReaderL40S(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
-        return self._run_batch(items, max_tokens, temperature)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty)
 
 
 @app.cls(gpu="A10G", **_common)
@@ -88,8 +88,8 @@ class ReaderA10G(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
-        return self._run_batch(items, max_tokens, temperature)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty)
 
 
 @app.cls(gpu="A100-80GB", **_common)
@@ -98,13 +98,13 @@ class ReaderA100(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
-        return self._run_batch(items, max_tokens, temperature)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty)
 
 
 def _infer(self, system, user, jpegs, max_tokens):
     items = [dict(id=str(k), system=system[k], user=user[k], jpegs=jpegs[k]) for k in range(len(system))]
-    r = self._run_batch(items, max_tokens=max(max_tokens))
+    r = self._run_batch(items, max_tokens=max(max_tokens), repetition_penalty=float(__import__('os').environ.get('MG_REP', '1.0')))
     return [{k: x[k] for k in ("text", "in_tok", "out_tok", "finish")} for x in r["results"]]
 
 

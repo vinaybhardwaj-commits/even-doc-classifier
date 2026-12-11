@@ -23,7 +23,7 @@ def reader(model_key, gpu):
 def drive(rd, items, max_tokens, tag):
     out, gpu_s = [], 0.0
     for s in range(0, len(items), CHUNK):
-        r = rd.run_batch.remote(items[s:s + CHUNK], max_tokens=max_tokens)
+        r = rd.run_batch.remote(items[s:s + CHUNK], max_tokens=max_tokens, repetition_penalty=float(os.environ.get('MG_REP', '1.0')))
         out += [dict(x, latency_s=r["wall_s"] / r["n"]) for x in r["results"]]; gpu_s += r["wall_s"]
         print(tag, len(out), "/", len(items), f"wall {r['wall_s']:.0f}s", flush=True)
     return out, gpu_s
