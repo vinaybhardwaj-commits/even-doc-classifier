@@ -18,7 +18,7 @@ data = modal.Volume.from_name("mrd-medgemma-data", create_if_missing=True)
 hf = modal.Secret.from_name("ddi-hf")
 
 base = modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH, "HF_HUB_ENABLE_HF_TRANSFER": "1"})
-infer_image = base.pip_install("vllm", "huggingface_hub[hf_transfer]", "pillow").env({"VLLM_USE_FLASHINFER_SAMPLER": "0"})
+infer_image = base.pip_install("vllm", "huggingface_hub[hf_transfer]", "pillow").env({"VLLM_USE_FLASHINFER_SAMPLER": "0"}).add_local_python_source("loopguard")
 train_image = base.pip_install("torch", "torchvision", "transformers", "peft", "accelerate", "huggingface_hub[hf_transfer]", "pillow", "bitsandbytes", "safetensors")
 
 
@@ -50,7 +50,7 @@ class _Base:
                        limit_mm_per_prompt={"image": 4}, max_num_seqs=48, trust_remote_code=False)
         self.t_load = time.time() - self.t_load
 
-    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
+    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False):
         """items: [{id, system, user, jpegs:[bytes]}] -> {results:[{id,text,in_tok,out_tok,finish}], wall_s, n}"""
         import base64
         from vllm import SamplingParams
@@ -63,9 +63,20 @@ class _Base:
         sp = SamplingParams(temperature=temperature, max_tokens=max_tokens, repetition_penalty=repetition_penalty)
         t0 = time.time()
         outs = self.llm.chat(msgs, sp, use_tqdm=False)
-        wall = time.time() - t0
         res = [{"id": it["id"], "text": o.outputs[0].text, "in_tok": len(o.prompt_token_ids), "out_tok": len(o.outputs[0].token_ids),
-                "finish": o.outputs[0].finish_reason} for it, o in zip(items, outs)]
+                "finish": o.outputs[0].finish_reason, "loop": False, "retried": False} for it, o in zip(items, outs)]
+        if loop_guard:
+            import loopguard
+            bad = [k for k, r in enumerate(res) if loopguard.detect(r["text"], r["finish"])]
+            if bad:  # one retry, sampled with a repetition penalty and a tighter token cap; else keep the original with the loop tail trimmed
+                sp2 = SamplingParams(temperature=0.5, top_p=0.95, max_tokens=min(max_tokens, 2500), repetition_penalty=1.08)
+                outs2 = self.llm.chat([msgs[k] for k in bad], sp2, use_tqdm=False)
+                for k, o2 in zip(bad, outs2):
+                    r, t2, f2 = res[k], o2.outputs[0].text, o2.outputs[0].finish_reason
+                    r["retried"] = True; r["out_tok"] += len(o2.outputs[0].token_ids)
+                    if not loopguard.detect(t2, f2): r["text"], r["finish"] = t2, f2
+                    else: r["loop"] = True; r["text"] = loopguard.clean(r["text"])
+        wall = time.time() - t0
         return {"results": res, "wall_s": wall, "n": len(items), "load_s": self.t_load}
 
 
@@ -78,8 +89,8 @@ class ReaderL40S(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard)
 
 
 @app.cls(gpu="A10G", **_common)
@@ -88,8 +99,8 @@ class ReaderA10G(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard)
 
 
 @app.cls(gpu="A100-80GB", **_common)
@@ -98,13 +109,13 @@ class ReaderA100(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard)
 
 
 def _infer(self, system, user, jpegs, max_tokens):
     items = [dict(id=str(k), system=system[k], user=user[k], jpegs=jpegs[k]) for k in range(len(system))]
-    r = self._run_batch(items, max_tokens=max(max_tokens), repetition_penalty=float(__import__('os').environ.get('MG_REP', '1.0')))
+    r = self._run_batch(items, max_tokens=max(max_tokens), loop_guard=True, repetition_penalty=float(__import__('os').environ.get('MG_REP', '1.0')))
     return [{k: x[k] for k in ("text", "in_tok", "out_tok", "finish")} for x in r["results"]]
 
 
