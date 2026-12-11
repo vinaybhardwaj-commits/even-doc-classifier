@@ -75,7 +75,7 @@ def check(f, folder_ind, reg, folder_dates, cfg):
     own = {v["ip"] for v in folder_ind["visits"] if v["ip"]}
     for ip in ev["ips"]:
         if ip not in own and reg.ip_any.get(ip) and folder_ind["individual_id"] not in reg.ip_any[ip]: bad = bad or "other_patient_ip"
-    d = next((x for x in (N.parse_date(p.get("document_date")) for p in list(reads) + list(ev["pages"])) if x), None)   # first date read (earlier passes first)
+    d = next((x for x in (N.parse_date(p.get("document_date")) for p in extra + list(ev["pages"])) if x), None)   # first date read (earlier passes first)
     if d:
         W = timedelta(days=cfg["family_date_slack_days"])
         in_adm = any(v["start"] and v["start"] - W <= d <= (v["end"] or v["start"]) + W for v in folder_ind["visits"])
