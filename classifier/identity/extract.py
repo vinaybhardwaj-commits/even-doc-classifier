@@ -1,7 +1,7 @@
-"""Per-file identity reader (Gemini on Vertex). Page 1, plus page 2 when page 1 has no UHID.
+"""Per-file identity reader (Gemini on Vertex). Every page (per-page identity, so mixed scans can be flagged).
 CLI: python -m classifier.identity.extract --in files.jsonl --out ids.jsonl [--regions us-central1,europe-west4]
 Input rows: {sha256, object, src}; output rows: sha256, src, uhid, ip_number, patient_name, age_sex, hospital,
-document_date, pages_read (or error). Resumable: rows already in --out without 'error' are skipped.
+document_date, pages_read, pages[] (or error). Resumable: rows already in --out without 'error' are skipped.
 max_output_tokens=2048: 400 returned empty JSON."""
 import argparse, json, os, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,26 +21,43 @@ def parse_reply(text):
     return {k: str(j.get(k) or "")[:120] for k in FIELDS}
 
 
-def read_identity(page_images, generate, retries=3, sleep=time.sleep):
-    """page_images: callable n -> jpeg bytes|None (1-based). generate: (jpeg, prompt) -> reply text."""
-    out, read = {k: "" for k in FIELDS}, 0
-    for n in (1, 2):
+def read_identity(page_images, generate, retries=3, sleep=time.sleep, max_pages=40):
+    """page_images: callable n -> jpeg bytes|None (1-based). generate: (jpeg, prompt) -> reply text.
+    Reads every page (up to max_pages) so mixed-patient scans can be flagged. File-level fields come from page 1;
+    while no UHID has been found, empty fields are filled from the following pages. 'pages' holds each page's own read."""
+    pages = []
+    for n in range(1, max_pages + 1):
         img = page_images(n)
         if not img: break
-        err = None
+        got, err = None, None
         for a in range(retries):
             try:
                 got = parse_reply(generate(img, PROMPT.format(n=n))); break
             except Exception as e:
-                err = repr(e)[:200]; got = None; sleep(3 * (a + 1))
+                err = repr(e)[:200]; sleep(3 * (a + 1))
         if got is None: raise RuntimeError(err)
-        read = n
-        if n == 1: out = got
-        else:  # page 2 only fills what page 1 lacked
-            for k in FIELDS: out[k] = out[k] or got[k]
+        pages.append({"page": n, **got})
+    if not pages: raise LookupError("no page")
+    out = {k: pages[0][k] for k in FIELDS}
+    for p in pages[1:]:
         if out["uhid"]: break
-    if not read: raise LookupError("no page")
-    return {**out, "pages_read": read}
+        for k in FIELDS: out[k] = out[k] or p[k]
+    return {**out, "pages_read": len(pages), "pages": pages}
+
+
+def compact(path):
+    """Keep one row per sha256 (a success beats an error; later beats earlier). Rewrites the file atomically."""
+    if not os.path.exists(path): return
+    best = {}
+    for l in open(path):
+        try: j = json.loads(l)
+        except Exception: continue
+        old = best.get(j["sha256"])
+        if old is None or "error" not in j or "error" in old: best[j["sha256"]] = j
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        for j in best.values(): f.write(json.dumps(j, ensure_ascii=False) + "\n")
+    os.replace(tmp, path)
 
 
 def render_pages(data):
@@ -74,6 +91,7 @@ def main():
     clients = [genai.Client(vertexai=True, project=a.project, location=r, http_options=types.HttpOptions(timeout=90_000)) for r in regions]
     bucket = storage.Client(project=a.project).bucket(a.bucket)
     rows = [json.loads(l) for l in open(a.inp) if l.strip()]
+    compact(a.out)
     done = set()
     if os.path.exists(a.out):
         for l in open(a.out):
@@ -99,6 +117,7 @@ def main():
             with lock:
                 f.write(json.dumps(fu.result(), ensure_ascii=False) + "\n"); f.flush(); n += 1
                 if n % 500 == 0: print(n, flush=True)
+    compact(a.out)
     print("DONE", flush=True)
 
 

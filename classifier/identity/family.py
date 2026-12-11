@@ -15,16 +15,16 @@ def build_families(files):
 
 
 def flag_pages(pages):
-    """pages: list of identity dicts in page order (uhid, ip_number, patient_name). Returns indexes (0-based) of pages
-    whose identity conflicts with page 1. A page conflicts when it has a UHID that differs, an IP number that differs,
-    or a name that disagrees. Fields a page lacks never conflict."""
-    if not pages: return []
-    first, bad = pages[0], []
-    u0, ip0 = N.normalize_uhid(first.get("uhid")), N.normalize_ip(first.get("ip_number"))
-    for i, p in enumerate(pages[1:], 1):
-        u, ip = N.normalize_uhid(p.get("uhid")), N.normalize_ip(p.get("ip_number"))
-        if (u and u0 and u != u0) or (ip and ip0 and ip != ip0) or \
-           (N.name_tokens(p.get("patient_name")) and N.name_tokens(first.get("patient_name"))
-            and not N.name_agrees(p.get("patient_name"), first.get("patient_name"))):
-            bad.append(i)
+    """pages: identity dicts in page order. Each page is compared with the first value seen so far for each field
+    (uhid, ip number, name), so a page-1 without a UHID still anchors on the first page that has one. A page conflicts
+    when its UHID or IP differs or its name disagrees; fields a page lacks never conflict. Returns 0-based indexes."""
+    ref_u = ref_ip = ref_n = None
+    bad = []
+    for i, p in enumerate(pages or []):
+        u, ip, n = N.normalize_uhid(p.get("uhid")), N.normalize_ip(p.get("ip_number")), p.get("patient_name")
+        if i and ((u and ref_u and u != ref_u) or (ip and ref_ip and ip != ref_ip)
+                  or (N.name_tokens(n) and N.name_tokens(ref_n) and N.normalize_name(n) != N.normalize_name(ref_n) and not N.name_agrees(n, ref_n))):
+            bad.append(i); continue
+        ref_u, ref_ip = ref_u or u, ref_ip or ip
+        ref_n = ref_n if N.name_tokens(ref_n) else n
     return bad

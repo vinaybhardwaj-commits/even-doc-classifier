@@ -4,10 +4,12 @@ import csv, json
 from dataclasses import dataclass, field, asdict
 from datetime import timedelta
 from . import normalize as N
+from . import family as F
 
 REASONS = ("no_uhid", "uhid_not_found", "uhid_ambiguous", "name_mismatch", "admission_not_found",
-           "admission_date_mismatch", "outside_record")
-AGE_TOLERANCE_YEARS = 2.0
+           "admission_date_mismatch", "outside_record", "relationship_name", "mixed_identity")
+AGE_YOUNGER_TOLERANCE = 2.0   # page age below registry age
+AGE_OLDER_TOLERANCE = 5.0     # registry age is a snapshot; the page may be older
 
 
 @dataclass
@@ -51,7 +53,9 @@ class RowsSource:
     def __init__(self, individuals=(), registrations=(), admissions=()):
         self.by_uhid, self.regs, self.adms = {}, {}, {}
         for r in individuals:
-            ind = {"individual_id": str(r.get("individual_id") or r.get("id") or ""), "kx_uhid": (r.get("kx_uhid") or "").strip().upper(),
+            iid = str(r.get("individual_id") or r.get("id") or "").strip()
+            if not iid: raise ValueError("individuals rows need an explicit individual_id (or id) column; refusing to run")
+            ind = {"individual_id": iid, "kx_uhid": (r.get("kx_uhid") or "").strip().upper(),
                    "old": [x.strip().upper() for x in _as_list(r.get("old_kx_uhids"))], "name": r.get("name") or r.get("full_name") or ""}
             for u in {ind["kx_uhid"], *ind["old"]} - {""}:
                 self.by_uhid.setdefault(u, []).append(ind)
@@ -108,6 +112,7 @@ def _admission(src, uhids, ident, hospital_uid):
         if not hits: return "admission_not_found", f"no admission {ip}"
         if len({(x[1], x[0].get("hospital_uid")) for x in hits}) > 1: return "admission_not_found", "ip matches several hospitals"
         a, _, adm_d, dis_d = hits[0]
+        if ddate and not adm_d: return "admission_date_mismatch", "admission has no date to check document date against"
         if ddate and adm_d and not in_window(adm_d, dis_d):
             return "admission_date_mismatch", f"doc date {ddate} outside admission {adm_d}..{dis_d}"
         return {"encounter_id": ip, "admission": "matched"}
@@ -118,7 +123,7 @@ def _admission(src, uhids, ident, hospital_uid):
     return {"encounter_id": "", "admission": "unknown"}
 
 
-def decide(ident, src):
+def decide(ident, src, pages=None):
     """ident: dict with uhid, ip_number, patient_name, age_sex, hospital, document_date (raw page strings)."""
     hospital_uid, hlabel = N.normalize_hospital(ident.get("hospital"))
     uhid = N.normalize_uhid(ident.get("uhid"))
@@ -126,13 +131,19 @@ def decide(ident, src):
         return _unlinked("outside_record", uhid, f"hospital={hlabel[:40]}")
     if not str(ident.get("uhid") or "").strip(): return _unlinked("no_uhid")
     if not uhid: return _unlinked("no_uhid", detail="unparseable")
-    inds = {i["individual_id"] or i["kx_uhid"]: i for i in src.individuals(uhid)}
+    pages = ident.get("pages") if pages is None else pages
+    bad = F.flag_pages(pages) if pages else []
+    if bad: return _unlinked("mixed_identity", uhid, f"pages {[i + 1 for i in bad][:10]} differ from page 1")
+    inds = {i["individual_id"]: i for i in src.individuals(uhid) if i["individual_id"]}
+    if len(inds) < len(src.individuals(uhid)): return _unlinked("uhid_ambiguous", uhid, "individual without id")
     if not inds: return _unlinked("uhid_not_found", uhid)
     if len(inds) > 1: return _unlinked("uhid_ambiguous", uhid, f"{len(inds)} individuals")
     ind = next(iter(inds.values()))
     uhids = sorted({ind["kx_uhid"], *ind["old"]} - {""})
     regs = src.registrations(uhids)
     page_name = ident.get("patient_name")
+    if N.has_relationship(page_name) or any(N.has_relationship(n) for n in [ind["name"], *[r.get("patient_name") for r in regs]]):
+        return _unlinked("relationship_name", uhid, "relationship marker in page or record name")
     if not any(N.name_agrees(page_name, n) for n in [ind["name"], *[r.get("patient_name") for r in regs]] if n):
         return _unlinked("name_mismatch", uhid, "name differs" if N.name_tokens(page_name) else "name missing")
     age, sex = N.parse_age_sex(ident.get("age_sex"))
@@ -140,8 +151,8 @@ def decide(ident, src):
         g = str(r.get("gender") or "").strip()[:1].upper()
         if sex and g in ("M", "F") and g != sex: return _unlinked("name_mismatch", uhid, "sex conflict")
         ra = N.parse_registry_age(r.get("age"))
-        # registry age is a snapshot at registration, so the page can legitimately be older; only a younger page is suspect
-        if age is not None and ra is not None and age < ra - AGE_TOLERANCE_YEARS: return _unlinked("name_mismatch", uhid, "age conflict")
+        if age is not None and ra is not None and not (ra - AGE_YOUNGER_TOLERANCE <= age <= ra + AGE_OLDER_TOLERANCE):
+            return _unlinked("name_mismatch", uhid, "age conflict")
     res = _admission(src, uhids, ident, hospital_uid)
     if isinstance(res, tuple): return _unlinked(res[0], uhid, res[1])
     return Decision("linked", uhid=uhid, individual_id=ind["individual_id"], **res)

@@ -65,7 +65,7 @@ def test_hospital(raw, uid): assert N.normalize_hospital(raw)[0] == uid
     ("Mr. Test Alpha Kumar", "TEST ALPHA KUMAR", True), ("Kumar Test Alpha", "Test Alpha Kumar", True),
     ("T Alpha Kumar", "Test Alpha Kumar", True), ("Test A Kumar", "Test Alpha Kumar", True), ("Test Kumar", "Test Alpha Kumar", True),
     ("Test", "Test Alpha Kumar", False), ("Test Alpha", "Test Beta", False), ("A B", "Alpha Beta", False),
-    ("Mrs Sample Beta", "Sample Beta", True), ("Baby of Sample Beta", "Sample Beta", True), ("", "Sample", False),
+    ("Mrs Sample Beta", "Sample Beta", True), ("Baby of Sample Beta", "Sample Beta", False), ("", "Sample", False),
     ("Ramesh", "Ramesha", False), ("Dr. Smt. X Y Z", "X Y Z", False)])
 def test_names(a, b, ok): assert N.name_agrees(a, b) is ok
 
@@ -182,17 +182,19 @@ def test_flag_pages():
 
 
 # ---- extract ----
-def test_extract_page2_fallback_and_retry():
+def test_extract_all_pages_and_retry():
     calls = []
-    replies = iter(["not json", json.dumps({"uhid": "", "patient_name": "A B"}), json.dumps({"uhid": "UHID-5", "patient_name": "X"})])
+    replies = iter(["not json", json.dumps({"uhid": "", "patient_name": "A B"}), json.dumps({"uhid": "UHID-5", "patient_name": "A B"}),
+                    json.dumps({"uhid": "UHID-9"})])
     def gen(img, prompt): calls.append(prompt); return next(replies)
-    r = E.read_identity(lambda n: b"img" if n <= 2 else None, gen, sleep=lambda s: None)
-    assert r["uhid"] == "UHID-5" and r["patient_name"] == "A B" and r["pages_read"] == 2 and len(calls) == 3
+    r = E.read_identity(lambda n: b"img" if n <= 3 else None, gen, sleep=lambda s: None)
+    assert r["uhid"] == "UHID-5" and r["patient_name"] == "A B" and r["pages_read"] == 3 and len(r["pages"]) == 3
+    assert F.flag_pages(r["pages"]) == [2]  # page 3 (UHID-9) differs from the first UHID seen
 
 
-def test_extract_page1_enough():
-    r = E.read_identity(lambda n: b"i", lambda i, p: json.dumps([{"uhid": "UHID-5"}]), sleep=lambda s: None)
-    assert r["pages_read"] == 1 and r["uhid"] == "UHID-5"
+def test_extract_page1_complete_still_reads_all():
+    r = E.read_identity(lambda n: b"i" if n < 3 else None, lambda i, p: json.dumps([{"uhid": "UHID-5"}]), sleep=lambda s: None)
+    assert r["pages_read"] == 2 and r["uhid"] == "UHID-5"
 
 
 def test_extract_no_page():
@@ -201,3 +203,50 @@ def test_extract_no_page():
 
 def test_extract_gives_up():
     with pytest.raises(RuntimeError): E.read_identity(lambda n: b"i", lambda i, p: "", sleep=lambda s: None)
+
+
+def test_compact_dedupes(tmp_path):
+    p = tmp_path / "o.jsonl"
+    p.write_text("\n".join(json.dumps(x) for x in [{"sha256": "a", "error": "e"}, {"sha256": "a", "uhid": "1"}, {"sha256": "b", "uhid": "2"}, {"sha256": "b", "error": "e"}]) + "\n")
+    E.compact(str(p))
+    rows = [json.loads(l) for l in p.read_text().splitlines()]
+    assert len(rows) == 2 and all("error" not in r for r in rows)
+
+
+# ---- refuter fixes ----
+@pytest.mark.parametrize("name", ["B/O Test Mother", "Baby of Test Mother", "S/O Test Father", "W/o X Y", "d/o X Y", "C/O X Y",
+                                  "Baby Test Mother", "b.o. Test Mother", "Test Kid Son of Test Father"])
+def test_relationship_markers(name):
+    assert N.has_relationship(name)
+    s = M.RowsSource([{"individual_id": "m", "kx_uhid": "UHID-8001", "name": "Test Mother"}])
+    assert M.decide({"uhid": "8001", "patient_name": name, "hospital": "Even"}, s).reason == "relationship_name"
+
+
+def test_relationship_in_record_name():
+    s = M.RowsSource([{"individual_id": "m", "kx_uhid": "UHID-8001", "name": "Baby of Test Mother"}])
+    assert M.decide({"uhid": "8001", "patient_name": "Test Mother", "hospital": "Even"}, s).reason == "relationship_name"
+
+
+def test_plain_names_have_no_marker():
+    assert not any(N.has_relationship(n) for n in ["Test Alpha Kumar", "Sample Beta", "Dummy Gamma"])
+
+
+@pytest.mark.parametrize("raw,uid", [("City Labs behind Temple", ""), ("Seven Hills", ""), ("Even Hospital (EHIN)", IN), ("ehin", IN)])
+def test_hospital_word_boundary(raw, uid): assert N.normalize_hospital(raw)[0] == uid
+
+
+@pytest.mark.parametrize("raw,want", [("UHID No 12345", "UHID-12345"), ("UHID: AH123", "AH123"), ("UHID No.: 77", "UHID-77"), ("UHID NO 1O2", "UHID-102")])
+def test_uhid_prefix_forms(raw, want): assert N.normalize_uhid(raw) == want
+
+
+def test_mixed_identity_unlinks_file():
+    d = M.decide(ident(), src(), pages=[{"uhid": "UHID-1001", "patient_name": "Test Alpha Kumar"}, {"uhid": "UHID-5005", "patient_name": "Fake Epsilon"}])
+    assert (d.status, d.reason) == ("unlinked", "mixed_identity")
+
+
+def test_older_age_beyond_tolerance_conflicts():
+    assert M.decide(ident(age_sex="60/M"), src()).detail == "age conflict"
+
+
+def test_missing_individual_id_refused():
+    with pytest.raises(ValueError): M.RowsSource([{"kx_uhid": "UHID-1", "name": "X Y"}])

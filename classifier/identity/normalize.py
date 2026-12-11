@@ -3,7 +3,7 @@ import re
 from datetime import date, datetime
 
 # ---------- UHID ----------
-_UHID_PREFIX = re.compile(r"^(?:UHID|UHI|UH1D)?[\s\-:#./]*", re.I)
+_UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D)(?:NUMBER|NO)?)?[\-:#./]*", re.I)
 
 
 def normalize_uhid(raw):
@@ -15,10 +15,9 @@ def normalize_uhid(raw):
     s = re.sub(r"\s+", "", str(raw)).upper()
     if not s:
         return None
-    if s.startswith("AH") and len(s) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", s):
-        return s
     body = _UHID_PREFIX.sub("", s, count=1)
-    body = re.sub(r"^[\-:#./]+", "", body)
+    if body.startswith("AH") and len(body) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", body):
+        return body
     if not body or not re.fullmatch(r"[0-9O]+", body) or not re.search(r"[0-9]", body):
         return None
     return "UHID-" + body.replace("O", "0")
@@ -41,11 +40,11 @@ def normalize_hospital(raw):
         return "", ""
     name = re.sub(r"\s+", " ", str(raw)).strip()
     low = name.lower()
-    is_even = bool(re.search(r"\beven\b|\bev[e]n\b", low)) or any(
-        k in low for _, (_, ks) in HOSPITALS.items() for k in ks if len(k) == 4 and k.startswith("eh"))
+    def has(k): return re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", low) is not None
+    is_even = has("even") or any(has(c.lower()) for c in HOSPITALS)
     if is_even:
         for code, (uid, keys) in HOSPITALS.items():
-            if any(k in low for k in keys):
+            if any(has(k) for k in keys):
                 return uid, name
         return HOSPITALS["EHRC"][0], name
     return "", name
@@ -88,15 +87,21 @@ def ip_uid(canon):
 
 
 # ---------- names ----------
-HONORIFICS = {"mr", "mrs", "ms", "miss", "master", "baby", "dr", "smt", "shri", "sri", "shree", "late", "prof",
-              "bo", "wo", "so", "do", "co", "of", "baba", "mst"}
+HONORIFICS = {"mr", "mrs", "ms", "miss", "master", "dr", "smt", "shri", "sri", "shree", "late", "prof", "mst"}
+# Relationship markers are NEVER stripped: the text after them is someone else's name.
+_REL = re.compile(r"(?<![a-z])[bwsdc]\s*[./]?\s*/\s*o(?![a-z])|(?<![a-z])[bwsdc]\.\s*o\.|"
+                  r"(?<![a-z])(?:baby|infant|newborn|son|daughter|wife|husband|child|mother|father)(?![a-z])|"
+                  r"(?<![a-z])(?:son|daughter|wife|husband|child|mother|father|baby)\s+of(?![a-z])|(?<![a-z])care\s+of(?![a-z])", re.I)
+
+
+def has_relationship(raw):
+    return bool(raw) and _REL.search(str(raw)) is not None
 
 
 def name_tokens(raw):
     if not raw:
         return []
     s = str(raw).lower().replace(".", " ")
-    s = re.sub(r"\b([bwsdc])/o\b", " ", s)
     s = re.sub(r"[^a-z\s]", " ", s)
     return [t for t in s.split() if t not in HONORIFICS]
 
@@ -109,11 +114,15 @@ def name_agrees(a, b):
     """Token match after normalisation. Every token of the shorter name must match a distinct token of the
     longer (exact, or initial <-> token starting with it), at least one non-initial exact match, and at least
     two tokens matched unless both names are single-token. No fuzzy matching: fail closed."""
+    if has_relationship(a) or has_relationship(b):
+        return False
     ta, tb = name_tokens(a), name_tokens(b)
     if not ta or not tb:
         return False
     short, long_ = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
     if len(short) == 1 and len(long_) > 1:
+        return False
+    if len(short) < 2 and len(long_) > 1:
         return False
     pool = list(long_)
     exact = 0
