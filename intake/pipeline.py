@@ -47,7 +47,9 @@ def read_page(jpeg, reader, tmap, codes):
         c = parse_classify(_retry(lambda: reader.classify(jpeg)), codes)
         if c["form_code"]:
             rec.update(form_code=V3.MERGE.get(c["form_code"], c["form_code"]), decided_by="gemini_only")
-            rec["printed_title"] = rec["printed_title"] or c["printed_title"]
+            if not rec["printed_title"] and c["printed_title"]:
+                rec["printed_title"] = c["printed_title"]
+                rec["unknown_title"] = V3.is_unknown_title(c["printed_title"], tmap)
         else:
             rec["error"] = rec["error"] or "classify_invalid"
     except Exception:

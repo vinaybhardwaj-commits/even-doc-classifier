@@ -33,7 +33,7 @@ def _session():
 
 def _caller(model, prompt):
     rt = _session().client("bedrock-runtime", region_name=REGION)
-    system = [{"text": prompt}]
+    system = [{"text": prompt}, {"cachePoint": {"type": "default"}}]   # catalogue prompt is ~6k tokens: bill it cached
 
     def call(jpeg):
         r = rt.converse(**converse_kwargs(model, system, jpeg))

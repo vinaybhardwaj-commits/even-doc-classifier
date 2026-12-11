@@ -176,8 +176,8 @@ def test_v131_unknown_titles_written_to_batch_result(store):
     reader = StubReader([ex("Brand New Gap Form"), ex(known), ex("Consent")], ['{"form_code": "FACESHEET"}'] * 2 + ['{"form_code": "FACESHEET"}'])
     summary = run_batch(store, bid, reader, workers=1)
     rows = [json.loads(l) for l in store.get_bytes(f"work/intake/{bid}/unknown_titles.jsonl").decode().splitlines()]
-    assert [(r["page_id"], r["unknown_title"]) for r in rows] == [(f"{sha}_p001", "Brand New Gap Form"), (f"{sha}_p003", "Consent")]
-    assert summary["unknown_titles"] == 2
+    assert [(r["page_id"], r["unknown_title"]) for r in rows] == [(f"{sha}_p001", "Brand New Gap Form")]
+    assert summary["unknown_titles"] == 1
     pages = [json.loads(l) for l in store.get_bytes(f"work/intake/{bid}/pages.jsonl").decode().splitlines()]
-    assert [p["unknown_title"] for p in pages] == [True, False, True]
+    assert [p["unknown_title"] for p in pages] == [True, False, False]
     assert pages[2]["decided_by"] == "gemini_only"                 # bare Consent did not decide the form

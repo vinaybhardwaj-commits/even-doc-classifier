@@ -368,7 +368,8 @@ def test_v131_bare_consent_does_not_decide():
 
 def test_v131_unknown_title_detection():
     t = V3.title_map()
-    assert V3.is_unknown_title("Some Brand New Form", t) and V3.is_unknown_title("Consent", t)
+    assert V3.is_unknown_title("Some Brand New Form", t)
+    assert not V3.is_unknown_title("Consent", t) and not V3.is_unknown_title(" consent  form", t)   # known-ambiguous: neither decided nor a gap
     assert not V3.is_unknown_title("", t) and not V3.is_unknown_title("  ", t)
     assert not V3.is_unknown_title("Investigations", t)            # known non-form title, not a gap
     assert not V3.is_unknown_title("Consent for HIV testing", t)
