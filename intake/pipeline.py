@@ -26,7 +26,7 @@ def _retry(fn, tries=2):
 def read_page(jpeg, reader, tmap, codes):
     """One page -> dict with form_code, decided_by, identifiers. Never raises."""
     rec = {"form_code": None, "decided_by": None, "tier": None, "uhid": None, "ip_number": None, "admission_date": None,
-           "discharge_date": None, "printed_title": "", "is_blank": False, "error": None}
+           "discharge_date": None, "printed_title": "", "is_blank": False, "unknown_title": False, "error": None}
     try:
         ex = parse_extract(_retry(lambda: reader.extract(jpeg)))
         rec.update({k: ex[k] for k in ("uhid", "ip_number", "admission_date", "discharge_date", "printed_title", "is_blank")})
@@ -34,6 +34,7 @@ def read_page(jpeg, reader, tmap, codes):
             rec["error"] = "extract_unparsed"
     except Exception:
         rec["error"] = "extract_failed"
+    rec["unknown_title"] = V3.is_unknown_title(rec["printed_title"], tmap)   # catalogue gap; recorded per batch, no model call
     form = V3.title_rule(rec["printed_title"], tmap)
     if form:
         rec.update(form_code=form, decided_by="title_rule", tier=1)
@@ -63,7 +64,7 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
     _, codes = V3.catalogue_prompt()
     base = f"work/intake/{batch_id}"
     order = {f["sha256"]: i for i, f in enumerate(m["files"])}
-    all_pages, second, records, status = [], [], [], {}
+    all_pages, second, unknown, records, status = [], [], [], [], {}
     for f in m["files"]:
         sha = f["sha256"]
         if f["status"] not in PROCESSABLE or (only_sha and sha != only_sha):
@@ -82,6 +83,8 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
         for i, p in enumerate(pages, 1):
             row = {"batch_id": batch_id, "sha256": sha, "page": i, **p}
             all_pages.append(row)
+            if p["unknown_title"]:
+                unknown.append({"batch_id": batch_id, "sha256": sha, "page": i, "page_id": f"{sha}_p{i:03d}", "unknown_title": p["printed_title"]})
             if p["decided_by"] == "gemini_only":
                 second.append({"batch_id": batch_id, "sha256": sha, "page": i, "image": f"{base}/{sha}/p{i:03d}.jpg", "gemini_form_code": p["form_code"]})
             elif p["form_code"] is None:
@@ -102,6 +105,7 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
         return rows
     all_rows = merged("pages.jsonl", all_pages)
     second_rows = merged("needs_second_read.jsonl", second)
+    unknown_rows = merged("unknown_titles.jsonl", unknown)
 
     def upd(cur):
         for f in cur["files"]:
@@ -112,7 +116,7 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
     flags = collections.Counter(fl for r in records for fl in r["flags"])
     summary = {"batch_id": batch_id, "completed_at": now(), "files": len(m["files"]), "files_processed": sum(1 for s in status.values() if s == "processed"),
                "files_needs_attention": sum(1 for s in status.values() if s != "processed"), "duplicates": sum(1 for f in m["files"] if f["status"] == "duplicate"),
-               "pages": len(all_rows), "documents": len(records), "pages_needing_second_read": len(second_rows), "flags": dict(flags)}
+               "pages": len(all_rows), "documents": len(records), "pages_needing_second_read": len(second_rows), "unknown_titles": len(unknown_rows), "flags": dict(flags)}
     store.put_json(f"filed/summaries/{batch_id}.json", summary)
     log.info("batch done batch=%s %s", batch_id, json.dumps({k: v for k, v in summary.items() if k != "flags"}))
     return summary

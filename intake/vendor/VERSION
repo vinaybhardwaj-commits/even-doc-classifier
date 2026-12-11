@@ -1,0 +1,5 @@
+source: even-doc-classifier main
+commit: 7d43196 (Panel: Claude models get 600 output tokens)
+catalogue: taxonomy/form_catalogue.csv v1.3.1 (154 forms)
+files: form_catalogue.csv, title_map.py (classifier/title_map.py)
+panel maxTokens fix: Claude models 600 (applied in intake/bedrock_pass.py)

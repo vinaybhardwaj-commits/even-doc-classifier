@@ -15,7 +15,7 @@ REGION = "ap-south-1"
 
 def converse_kwargs(model, system, jpeg):
     """No temperature: Opus 5.5 on Bedrock rejects it."""
-    return dict(modelId=model, system=system, inferenceConfig={"maxTokens": 500},
+    return dict(modelId=model, system=system, inferenceConfig={"maxTokens": 600},
                 messages=[{"role": "user", "content": [{"image": {"format": "jpeg", "source": {"bytes": jpeg}}},
                                                         {"text": "Classify this page. Reply with only the JSON object, no other words."}]}])
 

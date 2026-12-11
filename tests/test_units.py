@@ -340,3 +340,41 @@ def test_f1_taker_crashes_between_takeover_and_finalize():
     assert B.file_done(s, a, sha)["status"] == "received"                  # stale: A takes over and finishes
     assert _queued(s, sha) == [f"work/queue/{a}/{sha}.json"]
     assert B.file_done(s, b, sha)["status"] == "duplicate" and _reg(s, B.create_batch(s, {"email": "a@x.test", "site": "EHRC"})["batch_id"], data)["duplicate"]
+
+
+# --- classifier catalogue v1.3.1 re-vendor ---
+def test_v131_catalogue_and_vendor_version():
+    import os
+    cat = V3.load_catalogue()
+    assert len(cat) == 154
+    v = open(os.path.join(V3.HERE, "VERSION")).read()
+    assert "7d43196" in v and "1.3.1" in v
+
+
+def test_v131_title_rule_ignores_non_form_targets():
+    t = V3.title_map()
+    assert t["INVESTIGATIONS"] == "NOT_A_FORM_TITLE" and V3.title_rule("Investigations", t) is None
+    for target in ("BLANK_OR_STRUCK_THROUGH", "SEPARATOR_OR_NON_RECORD", "NOT_A_FORM_TITLE"):
+        assert V3.title_rule("x title", {"X TITLE": target}) is None
+    assert V3.title_rule("x title", {"X TITLE": "ADVICE_ON_DISCHARGE"}) == "DISCHARGE_SUMMARY"
+
+
+def test_v131_bare_consent_does_not_decide():
+    t = V3.title_map()
+    for s in ("Consent", "CONSENT FORM", " consent  form "):
+        assert V3.title_rule(s, t) is None
+    assert V3.title_rule("Consent for HIV testing", t) == "CONSENT_HIV_TESTING"
+
+
+def test_v131_unknown_title_detection():
+    t = V3.title_map()
+    assert V3.is_unknown_title("Some Brand New Form", t) and V3.is_unknown_title("Consent", t)
+    assert not V3.is_unknown_title("", t) and not V3.is_unknown_title("  ", t)
+    assert not V3.is_unknown_title("Investigations", t)            # known non-form title, not a gap
+    assert not V3.is_unknown_title("Consent for HIV testing", t)
+
+
+def test_v131_bedrock_max_tokens_600():
+    from intake.bedrock_pass import converse_kwargs, SONNET, OPUS
+    for m in (SONNET, OPUS):
+        assert converse_kwargs(m, [{"text": "p"}], b"j")["inferenceConfig"]["maxTokens"] == 600

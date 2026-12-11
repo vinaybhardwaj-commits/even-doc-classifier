@@ -2,15 +2,13 @@
 catalogue prompt (classifier/v3_readers.py catalogue_prompt) and class merge map (classifier/v3_final.py).
 Adapted only to take paths relative to this directory and to avoid running at import time."""
 import csv, os, re
+from .title_map import norm
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAT = os.path.join(HERE, "form_catalogue.csv")
 MERGE = {"ADVICE_ON_DISCHARGE": "DISCHARGE_SUMMARY"}
 NON = {"BLANK_OR_STRUCK_THROUGH", "SEPARATOR_OR_NON_RECORD"}
-
-
-def norm(t):
-    return re.sub(r"\s+", " ", (t or "").strip()).upper()
+NOT_A_FORM = NON | {"NOT_A_FORM_TITLE"}   # title-map targets that never decide a form (v1.3.1)
 
 
 def load_catalogue():
@@ -30,7 +28,13 @@ def title_map(cat=None):
 def title_rule(printed_title, tmap):
     """Tier 1: printed title found in the catalogue -> form code, else None."""
     f = tmap.get(norm(printed_title))
-    return None if (not f or f == "NOT_A_FORM_TITLE") else MERGE.get(f, f)
+    return None if (not f or f in NOT_A_FORM) else MERGE.get(f, f)
+
+
+def is_unknown_title(printed_title, tmap):
+    """A printed title that is not in the catalogue at all (a catalogue gap). Known non-form titles are not gaps."""
+    n = norm(printed_title)
+    return bool(n) and n not in tmap
 
 
 def catalogue_prompt():

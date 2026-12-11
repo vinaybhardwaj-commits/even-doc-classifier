@@ -165,3 +165,19 @@ def test_r2_origin_allowlist_and_fail_closed(store):                  # N3, 7
     bid = dev.post("/api/batches", json={}, headers={"X-Dev-Email": SC}).json()["batch_id"]
     j = dev.post(f"/api/batches/{bid}/files", json=body, headers={"X-Dev-Email": SC, "Origin": "http://localhost:8080"}).json()
     assert store.sessions[j["session_uri"]]["origin"] == "http://localhost:8080"
+
+
+def test_v131_unknown_titles_written_to_batch_result(store):
+    from upload import batches as B
+    bid = B.create_batch(store, {"email": SC, "site": "EHRC"})["batch_id"]
+    sha = ingest(store, bid, make_pdf(3, "u"))
+    ex = lambda t: json.dumps({"uhid": "UHID-000000", "printed_title": t})
+    known = next(v for v in V3.load_catalogue()["FACESHEET"]["title_variants"].split(" | ") if v.strip())
+    reader = StubReader([ex("Brand New Gap Form"), ex(known), ex("Consent")], ['{"form_code": "FACESHEET"}'] * 2 + ['{"form_code": "FACESHEET"}'])
+    summary = run_batch(store, bid, reader, workers=1)
+    rows = [json.loads(l) for l in store.get_bytes(f"work/intake/{bid}/unknown_titles.jsonl").decode().splitlines()]
+    assert [(r["page_id"], r["unknown_title"]) for r in rows] == [(f"{sha}_p001", "Brand New Gap Form"), (f"{sha}_p003", "Consent")]
+    assert summary["unknown_titles"] == 2
+    pages = [json.loads(l) for l in store.get_bytes(f"work/intake/{bid}/pages.jsonl").decode().splitlines()]
+    assert [p["unknown_title"] for p in pages] == [True, False, True]
+    assert pages[2]["decided_by"] == "gemini_only"                 # bare Consent did not decide the form
