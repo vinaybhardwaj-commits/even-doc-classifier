@@ -121,3 +121,17 @@ def test_orchestrator_kill_mid_stage_resumes(tmp_path):
         orchestrator.run(c, hooks={"stage_fns": {"ingest": ok("ingest"), "route": killed}})
     ok_, st = orchestrator.run(c, hooks={"stage_fns": {"ingest": ok("ingest"), "route": ok("route")}})
     assert ok_ and calls == ["ingest", "route"] and st["route"]["done"]
+
+
+# ---------------------------------------------------------------- Round 2
+def test_kill_mid_classify_keeps_spend_on_the_ledger(tmp_path, monkeypatch):
+    from classifier.run import classify, ledger as LG
+    from .test_classify import setup, fake_router, FakeBe
+    c = setup(tmp_path, n=6, max_usd=1.0); classify.run_route(c, router=fake_router)
+    def killed(self): raise KeyboardInterrupt("process killed after the calls, before the stage booked them")
+    monkeypatch.setattr(LG.Gate, "charge", killed)
+    be = FakeBe()
+    with pytest.raises(KeyboardInterrupt):
+        classify.run_classify(c, backends=be, sleep=lambda s: None)
+    assert be.titles == 6
+    assert LG.for_ctx(c).spent() >= 6 * LG.EST["title"] - 1e-9      # every paid call made before the kill is on the ledger

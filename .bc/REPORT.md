@@ -20,3 +20,9 @@
 - A Gemini confirmer is built when `--novelty-proposals` is set; without one, no Opus call is made.
 - Tests: 85 pass (tests/run plus test_pipeline_core; the three refuter xfails fixed, 4 other strict xfails removed). `test_pipeline.py` renamed `test_pipeline_core.py`.
 - **Mini rehearsal** (50 files, 425 pages, `--max-usd 3`): all stages ran; ledger estimated USD 2.99; escalation capped, so 13 pages are `panel_fallback`. Estimates exclude retries, so real spend may be somewhat higher.
+
+## Fix round 2 (refuter: 0 blocker, 1 major)
+- **Major:** the ledger now books each estimated paid call in `Gate.take()` before the call (reserve-before-call, as in readextract v2.1), so a kill mid-titles/panel/escalate keeps every call on `ledger.jsonl`. Refuter test `test_kill_mid_classify_keeps_spend_on_the_ledger` passes with its xfail marker removed; added a per-call booking test.
+- **Minor:** identity extract is charged before the paid subprocess starts. Files loose in a vendor folder get `batch=""` (the resolver then gives them no folder siblings); test added.
+- Tests: 88 pass (tests/run plus test_pipeline_core).
+- **Not done, needs Vinay's OK:** deleting the refuter's old branch `bioartefact-e2e-oref-tests` (pre-rewrite history, still holds the two scrubbed identifiers), then reflog expire and gc.

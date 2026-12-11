@@ -40,3 +40,21 @@ def test_identity_spent_usd_reads_the_ledger_not_the_resolver(tmp_path):
     from classifier.run import identity_stage
     c = mkc(tmp_path); led = LG.for_ctx(c); led.charge("classify.panel", 0.3); led.charge("identity", 0.1); led.charge("resolve", 0.5)
     assert identity_stage.spent_usd(c) == pytest.approx(0.4)
+
+
+def test_gate_books_each_call_before_it_is_made(tmp_path):
+    from classifier.run import ledger as LG
+    led = LG.Ledger(str(tmp_path / "l.jsonl"), 1.0); g = LG.Gate(led, "classify.titles")
+    g.take(0.1); g.take(0.1)                        # "killed" here: charge() never called
+    assert abs(led.spent() - 0.2) < 1e-9 and abs(LG.Ledger(str(tmp_path / "l.jsonl"), 1.0).remaining() - 0.8) < 1e-9
+
+
+def test_loose_file_in_vendor_folder_has_no_batch(tmp_path):
+    from classifier.run import sources
+    from classifier.run.config import Ctx, read_jsonl, write_jsonl_atomic
+    rel = lambda p, sha: {"rel": p, "sha256": sha * 64, "size": 1, "mtime": 1, "kind": "pdf", "object": "x", "status": "exists"}
+    src = tmp_path / "s.jsonl"
+    write_jsonl_atomic(str(src), [rel("RCR/vendX/loose.pdf", "a"), rel("RCR/vendX/case1/f.pdf", "b")])
+    c = Ctx(out=str(tmp_path / "o"), hospital="EHRC", source=str(src), log=lambda *a: None); sources.run(c)
+    f = {r["sha256"][0]: r for r in read_jsonl(c.files_jsonl)}
+    assert f["a"]["batch"] == "" and f["b"]["batch"].endswith("case1")
