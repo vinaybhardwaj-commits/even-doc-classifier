@@ -15,7 +15,7 @@ image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH
 hf = modal.Secret.from_name("ddi-hf")
 
 
-def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True):
+def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True, init=""):
     import json, os, random, math, torch
     from PIL import Image
     from huggingface_hub import snapshot_download
@@ -27,6 +27,10 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
     model.config.use_cache = False
     targets = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
     model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=2 * rank, lora_dropout=0.05, target_modules=targets, task_type="CAUSAL_LM"))
+    if init:  # continue from an earlier adapter (round N+1)
+        from peft import set_peft_model_state_dict
+        from safetensors.torch import load_file
+        res = set_peft_model_state_dict(model, load_file(f"{VOL_PATH}/adapters/{init}/adapter_model.safetensors")); print('init adapter', init, 'unexpected', len(getattr(res, 'unexpected_keys', []) or []), flush=True)
     model.print_trainable_parameters()
     if ckpt: model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.enable_input_require_grads()
     rows = [json.loads(l) for l in open(f"{DATA_PATH}/{setname}/train.jsonl")]
@@ -89,16 +93,16 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
 
 
 @app.function(image=image, gpu="A100-80GB", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
-def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save)
+def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = ""):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init)
 
 
 @app.function(image=image, gpu="H100", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
-def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save)
+def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = ""):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init)
 
 
 @app.local_entrypoint()
-def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, grad_accum: int = 16, lr: float = 1e-4):
+def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, grad_accum: int = 16, lr: float = 1e-4, init: str = ""):
     fn = {"a100": train_a100, "h100": train_h100}[gpu]
-    print(fn.remote(key, out, setname, epochs, limit=limit, ckpt=ckpt, print_every=print_every, save=save, grad_accum=grad_accum, lr=lr))
+    print(fn.remote(key, out, setname, epochs, limit=limit, ckpt=ckpt, print_every=print_every, save=save, grad_accum=grad_accum, lr=lr, init=init))

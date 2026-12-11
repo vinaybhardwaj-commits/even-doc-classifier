@@ -2,17 +2,19 @@
 usage: synth_kn.py OUTDIR START N SEED"""
 import sys,os,json,random,re,glob
 from PIL import Image,ImageDraw,ImageFont,ImageFilter,ImageChops
-sys.path.insert(0,os.path.expanduser('~/wt/medgemma-mrd-build'))
-from classifier.ocr.engines import TRANSCRIBE_PROMPT
-K=os.path.expanduser('~/rcr/kannada'); out,start,N,seed=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4])
+K=os.environ.get('SYN_K') or os.path.expanduser('~/rcr/kannada')
+if os.path.exists(K+'/prompt.txt'): TRANSCRIBE_PROMPT=open(K+'/prompt.txt').read()
+else:
+    sys.path.insert(0,os.path.expanduser('~/wt/medgemma-mrd-build')); from classifier.ocr.engines import TRANSCRIBE_PROMPT
+out,start,N,seed=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4])
 rnd=random.Random(seed); os.makedirs(out+'/imgs',exist_ok=True)
 KN=re.compile('[ಀ-೿]')
 def rd(p): return [l.rstrip('\n') for l in open(p,encoding='utf8')]
 BAD=re.compile(r'[|\[\]{}<>=]|thumb|px|http|ವರ್ಗ|ಚಿತ್ರ:|File:')
-wiki=[l for l in rd(K+'/wiki_lines.txt') if not BAD.search(l)]; karya=rd(K+'/karya_lines.txt'); tmpl=rd(K+'/template_lines.txt') if os.path.exists(K+'/template_lines.txt') else []
+wiki=[l for l in rd(K+'/wiki_lines.txt') if not BAD.search(l)]; karya=rd(K+'/karya_lines.txt'); blogs=rd(K+'/blog_lines.txt') if os.path.exists(K+'/blog_lines.txt') else []; tmpl=rd(K+'/template_lines.txt') if os.path.exists(K+'/template_lines.txt') else []
 EN=['Name','Date','Signature','Patient','Doctor','Ward','Consent','Diagnosis','Age/Sex','Hospital','Procedure','Remarks','Time','Witness','Relationship']
 FONTS={'sans':K+'/fonts/NotoSansKannada.ttf','serif':K+'/fonts/NotoSerifKannada.ttf','baloo':K+'/fonts/BalooTamma2.ttf','anek':K+'/fonts/AnekKannada.ttf'}
-LAT=['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+LAT=[K+'/fonts/DejaVuSans.ttf' if os.path.exists(K+'/fonts/DejaVuSans.ttf') else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
 def font(path,size,w=None):
     f=ImageFont.truetype(path,size,layout_engine=ImageFont.Layout.RAQM)
     try:
@@ -42,7 +44,7 @@ def page():
     f=font(fp,sz,rnd.choice([400,500,600])) ; fb=font(fp,int(sz*1.3),800 if 'Baloo' in fp else 700); lat=ImageFont.truetype(LAT[0],sz)
     m=rnd.randint(50,90); y=rnd.randint(40,90); ink=rnd.randint(0,60); col=(ink,ink,ink+rnd.randint(0,40))
     lab=[]; layout=rnd.choice(['para','para','form','table','mixed'])
-    pool=rnd.choices([wiki,karya,tmpl or wiki],weights=[45,30 if karya else 0,25 if tmpl else 0])[0]
+    pool=rnd.choices([wiki,blogs or wiki,karya or wiki,tmpl or wiki],weights=[28,32,25,15])[0]
     def put(t,ft=f,x=m,fill=col):
         nonlocal y
         d.text((x,y),t,font=ft,fill=fill); y+=int(ft.size*1.55)
