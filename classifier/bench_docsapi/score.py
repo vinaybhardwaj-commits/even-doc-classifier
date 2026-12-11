@@ -14,7 +14,7 @@ def acc_table(pred, truth, l1s):
 
 def cls_scores(stage_cls, stage_text="ocr_gflash"):
     s = sample(); out = {}
-    for name, st in (("docsapi_pickle", f"cls_pickle_{stage_text}"), ("go_llm_gemini", f"cls_llm_{stage_text}")):
+    for name, st in (("docsapi_pickle", "cls_pickle_ocr_gflash"), ("go_llm_gemini", "cls_llm_ocr_gflash"), ("docsapi_pickle_docai", "cls_pickle_ocr_docai"), ("go_llm_gemini_docai", "cls_llm_ocr_docai")):
         r = load_stage(st)
         pred, raw = {}, {}
         for i in s:
@@ -79,7 +79,7 @@ def mean(xs): xs = [x for x in xs if x is not None]; return (sum(xs) / len(xs), 
 
 def ext_scores():
     s = sample(); ref = load_stage("ext_ref"); res = {}
-    for ex in ("even_py", "even_go", "gem", "sonnet"):
+    for ex in ("even_py", "even_py_docai", "even_go", "gem", "sonnet"):
         r = load_stage(f"ext_{ex}")
         for t in TYPES:
             ids = [i for i in ref if s[i]["l1"] == t and ref[i].get("out") and i in r and r[i] and r[i].get("out") is not None]
@@ -101,17 +101,17 @@ def ext_scores():
                     if "medicines" in p: m["medicines_f1"].append(f1(lst(p.get("medicines")), lst(g.get("medicines"))))
             res.setdefault(ex, {})[t] = {k: dict(score=mean(v)[0], n=mean(v)[1]) for k, v in m.items()}
             res[ex][t]["_docs"] = len(ids)
-            res[ex][t]["_cost_per_doc_usd"] = sum(cost({"even_py": "gflash", "even_go": "gflash", "gem": "gflash", "sonnet": "sonnet"}[ex], r[i].get("in_tok") or 0, r[i].get("out_tok") or 0) for i in ids) / len(ids)
+            res[ex][t]["_cost_per_doc_usd"] = sum(cost({"even_py": "gflash", "even_py_docai": "gflash", "even_go": "gflash", "gem": "gflash", "sonnet": "sonnet"}[ex], r[i].get("in_tok") or 0, r[i].get("out_tok") or 0) for i in ids) / len(ids)
             res[ex][t]["_latency_mean_s"] = sum(r[i].get("latency_s") or 0 for i in ids) / len(ids)
     rr = [ref[i] for i in ref if ref[i].get("out")]
     res["_ref"] = dict(docs=len(rr), cost_per_doc_usd=sum(cost("opus", x.get("in_tok") or 0, x.get("out_tok") or 0) for x in rr) / max(1, len(rr)), latency_mean_s=sum(x.get("latency_s") or 0 for x in rr) / max(1, len(rr)), failed=sum(1 for x in ref.values() if not x.get("out")))
     return res
 
-def ocr_cost():
-    r = load_stage("ocr_gflash"); n = len(r)
-    return dict(pages=n, cost_per_page_usd=sum(cost("gflash", x["in_tok"], x["out_tok"]) for x in r.values()) / n, latency_mean_s=sum(x["latency_s"] for x in r.values()) / n,
+def ocr_cost(stage="ocr_gflash"):
+    r = load_stage(stage); n = len(r)
+    return dict(pages=n, cost_per_page_usd=(DOCAI_PER_PAGE if stage == "ocr_docai" else sum(cost("gflash", x["in_tok"], x["out_tok"]) for x in r.values()) / n), latency_mean_s=sum(x["latency_s"] for x in r.values()) / n,
                 empty=sum(1 for x in r.values() if not x["text"].strip()))
 
 if __name__ == "__main__":
-    out = dict(classification=cls_scores(None), extraction=ext_scores(), ocr_substitute=ocr_cost())
+    out = dict(classification=cls_scores(None), extraction=ext_scores(), ocr_substitute=ocr_cost(), ocr_docai=ocr_cost("ocr_docai"))
     json.dump(out, open(f"{WORK}/summary.json", "w"), indent=1); print(json.dumps(out, indent=1)[:6000])

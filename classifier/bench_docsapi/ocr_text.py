@@ -18,12 +18,17 @@ def docai(pid):
     import sys as _s; _s.path.insert(0, f"{SRC}/ml/docs_processing/api")
     os.environ.setdefault("PROJECT_ID", "clinical-infra")
     import ocr as even_ocr   # needs PROCESSOR_ID env
-    t0 = time.time(); _, lines = even_ocr.doc_ai_text_extraction(page_png(pid), "image/png")
+    t0 = time.time()
+    for k in range(8):
+        try: _, lines = even_ocr.doc_ai_text_extraction(page_png(pid), "image/png"); break
+        except Exception as e:
+            if "ResourceExhausted" not in type(e).__name__ or k == 7: raise
+            time.sleep(10 + 8 * k)
     return dict(text="\n".join(lines), in_tok=0, out_tok=0, latency_s=time.time()-t0)
 
 if __name__ == "__main__":
     eng = sys.argv[1] if len(sys.argv) > 1 else "gflash"; fn = dict(gflash=gflash, docai=docai)[eng]
     ids = list(sample()); stage = f"ocr_{eng}"
     def one(i): return cached(stage, i, lambda: fn(i))
-    with ThreadPoolExecutor(10) as ex: res = list(ex.map(one, ids))
+    with ThreadPoolExecutor(3 if eng == 'docai' else 10) as ex: res = list(ex.map(one, ids))
     print(eng, len(res), "errors", sum(1 for r in res if r.get("error") or not r["text"].strip()))

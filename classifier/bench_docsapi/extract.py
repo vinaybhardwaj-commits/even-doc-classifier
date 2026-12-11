@@ -75,9 +75,9 @@ def run_even_py(pid, t, text):
 if __name__ == "__main__":
     which = sys.argv[1:] or ["ref", "even_py", "even_go", "gem", "sonnet"]
     s = sample(); docs = {i: v["l1"] for i, v in s.items() if v["l1"] in TYPES}
-    texts = load_stage("ocr_gflash")
+    OCR = os.environ.get("OCR_STAGE", "ocr_gflash"); texts = load_stage(OCR); SUF = "" if OCR == "ocr_gflash" else "_docai"
     fns = dict(ref=lambda i, t: run_ref(i, t, "opus"), sonnet=lambda i, t: run_ref(i, t, "sonnet"), gem=run_gem, even_go=run_even_go,
                even_py=lambda i, t: run_even_py(i, t, texts[i]["text"]))
     for w in which:
-        with ThreadPoolExecutor(6) as ex: list(ex.map(lambda it: cached(f"ext_{w}", it[0], lambda: fns[w](*it)), docs.items()))
+        with ThreadPoolExecutor(6) as ex: list(ex.map(lambda it: cached(f"ext_{w}" + (SUF if w == "even_py" else ""), it[0], lambda: fns[w](*it)), docs.items()))
         print(w, "done", len(docs))
