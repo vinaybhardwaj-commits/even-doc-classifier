@@ -2,7 +2,7 @@
 Built to docs/filing/EVEN-CONTRACT.md + even_scan_doc.schema.json (the ingest.go write set). Per DOCUMENT (a page range of one scanned file; same split as the read stage):
   linked + known Even uids  ->  filing-staging/<H>/gcs/members/<individualUid>/mrd_scans/<ip_or_noip>/<uid>.pdf     the split PDF at the app-data layout
                                 filing-staging/<H>/firestore/A/<uid>.json    miscellaneous_documents doc   (set, overwrite entire document)
-                                filing-staging/<H>/firestore/B/<uid2>.json   all_documents doc            (upsert)
+                                filing-staging/<H>/firestore/preview_only/B/<uid>.json  all_documents PREVIEW, audit only, NEVER applied (Even's trigger writes B from A)
                                 filing-staging/<H>/firestore/C/<ip-event-id>.json  ip_event               (create if missing, else ArrayUnion misc_document_uids)
                                 filing-staging/<H>/text/<uid>.text.json      transcription (staging only, once a page is read)
   linked, no Even uids in --filing-uid-map -> filing-staging/<H>/_unmapped/<kx_uhid>/<doc_id>.pdf + .json (our provenance), no Firestore docs
@@ -312,11 +312,11 @@ def jbytes(o): return (json.dumps(o, ensure_ascii=False, indent=1, sort_keys=Tru
 def prov_validator():
     try:
         import jsonschema
-        with open(SCHEMA_PATH, encoding="utf-8") as f: sch = json.load(f)
-        v = jsonschema.validators.validator_for(sch)(sch)
-        return lambda m: [e.message[:200] for e in v.iter_errors(m)][:5]
-    except Exception:
-        return None
+    except ImportError as e:
+        raise RuntimeError("file: the `jsonschema` package is required to validate the staged documents (pip install jsonschema)") from e
+    with open(SCHEMA_PATH, encoding="utf-8") as f: sch = json.load(f)
+    v = jsonschema.validators.validator_for(sch)(sch)
+    return lambda m: [e.message[:200] for e in v.iter_errors(m)][:5]
 
 
 def mark_duplicates(metas):
@@ -334,7 +334,7 @@ def go_ts(iso): return FE.go_time(datetime.datetime.strptime(iso, "%Y-%m-%dT%H:%
 def keys_for(H, status, prov, kx, obj=None, A=None, B=None):
     """-> (pdf key, [other keys]) for one document."""
     if status == "filed":
-        return f"{H}/gcs/{obj}", [f"{H}/firestore/A/{A['uid']}.json", f"{H}/firestore/B/{B['uid']}.json"]
+        return f"{H}/gcs/{obj}", [f"{H}/firestore/A/{A['uid']}.json", f"{H}/firestore/preview_only/B/{A['uid']}.json"]
     base = f"{H}/_unmapped/{safe(kx)}/{prov['doc_id']}" if status == "unmapped" else f"{H}/_unlinked/{prov['doc_id']}"
     return base + ".pdf", [base + ".json"]
 
@@ -346,10 +346,10 @@ def run(ctx, sink=None, fetch=None, validate=None):
     synth = bool(getattr(ctx, "filing_synthetic_uids", False))
     if synth and not local_dir: raise SystemExit("file: --filing-synthetic-uids is for a local dry run (--filing-dir) only; a GCS run needs a real --filing-uid-map")
     uids = FE.UidMap.load(getattr(ctx, "filing_uid_map", None), synthetic=synth)
-    app_bucket = getattr(ctx, "filing_app_bucket", None) or FE.APP_BUCKET_DEFAULT
+    app_bucket, placeholder = FE.resolve_bucket(getattr(ctx, "filing_app_bucket", None), getattr(ctx, "filing_target", None), local_dir)      # before any read or write
     sink = sink or (LocalSink(local_dir) if local_dir else GcsSink())
     fetch = fetch or (lambda sha, row: fetch_object(ctx, sha, row, allow_gcs=not local_dir))     # a local (dry-run) sink never touches GCS, not even to read
-    V = {} if validate is False else validate if validate is not None else {**(FE.validators() or {}), "prov": prov_validator()}
+    V = {} if validate is False else validate if validate is not None else {**FE.validators(), "prov": prov_validator()}
     docs = build_docs(inp)
     shas = sorted({d["sha256"] for d in docs})
     lim = getattr(ctx, "filing_limit", None)
@@ -411,7 +411,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
             changed = sink.put(pdf_key, pdf)
             if status == "filed":
                 changed |= sink.put(other[0], jbytes(FE.wrap_A(ids["account_uid"], ids["member_uid"], A)))
-                changed |= sink.put(other[1], jbytes(FE.wrap_B(B)))
+                changed |= sink.put(other[1], jbytes(FE.wrap_B_preview(B)))
             else:
                 changed |= sink.put(other[0], jbytes(prov))
             files = [pdf_key] + other
@@ -436,7 +436,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
     sink.put(f"{H}/summary.json", jbytes(summ))
     sink.put(f"{H}/index.csv", index_csv(ordered))
     out = {"documents": len(rows), "manifest_rows": len(ordered), "files": len(shas), **dict(info), "events": nev, "by_status": dict(collections.Counter(r["status"] for r in rows.values())),
-           "skipped": dict(skipped), "linked_pct": summ["linked_pct"], "sink": "local:" + local_dir if local_dir else "gcs:" + BUCKET, "synthetic_uids": synth}
+           "skipped": dict(skipped), "linked_pct": summ["linked_pct"], "sink": "local:" + local_dir if local_dir else "gcs:" + BUCKET, "synthetic_uids": synth, "app_bucket": app_bucket, "upload_uri_placeholder": placeholder}
     ctx.log(f"file: {out}")
     return out
 
@@ -477,7 +477,7 @@ def fetch_probe(ctx, sha, row):
 def manifest_row(m, status, A, B, ids, files, event, obj):
     return {"doc_id": m["doc_id"], "hospital": m["hospital"], "status": status, "sha256": m["source"]["sha256"], "first_page": m["source"]["first_page"], "last_page": m["source"]["last_page"],
             "page_count": len(m["pages"]), "files": files, "staging_path": m["staging_path"], "text_ref": m["text_ref"], "canonical_name": m["canonical_name"], "created_at": m["created_at"],
-            "uid": (A or {}).get("uid"), "uid2": (B or {}).get("uid"), "individual_uid": (ids or {}).get("individual_uid") if A else None, "object": obj, "ip_uid": (A or {}).get("document", {}).get("ip_uid"),
+            "uid": (A or {}).get("uid"), "upload_uri": ((A or {}).get("document") or {}).get("upload_uri"), "individual_uid": (ids or {}).get("individual_uid") if A else None, "object": obj, "ip_uid": (A or {}).get("document", {}).get("ip_uid"),
             "event": event, "individual_id": m["individual_id"], "kx_uhid": m["kx_uhid"], "link_status": m["link"]["status"], "link_rung": m["link"]["rung"], "link_path": m["link"]["path"],
             "admission_match_by": m["admission"]["match_by"], "form_code": m["form"]["code"], "form_name": m["form"]["name"],
             "medical_document_type": ((B or {}).get("document_types") or [None])[0], "doc_date": m["doc_date"], "read_pending": m["quality"]["read_pending"],

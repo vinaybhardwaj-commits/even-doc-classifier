@@ -78,12 +78,13 @@ def jl(root, rel): return json.load(open(os.path.join(root, rel)))
 def staged(root):
     """doc_id -> {'A': data, 'B': data, 'prov': dict, 'A_path'} for every filed document; and C wrappers by event id."""
     out, ev = {}, {}
+    assert not [r for r in tree(root) if "/firestore/B/" in r]                                         # B is never staged for apply: Even's trigger on A writes it
     for rel, b in tree(root).items():
         if "/firestore/A/" in rel:
             a = json.loads(b)["data"]; out[a["additional_metadata"]["drive_file_id"]] = {"A": a, "prov": json.loads(a["additional_metadata"]["mrd_scan"]), "A_path": json.loads(b)["path"]}
         elif "/firestore/C/" in rel: ev[json.loads(b)["data"]["uid"]] = json.loads(b)
     for rel, b in tree(root).items():
-        if "/firestore/B/" in rel:
+        if "/firestore/preview_only/B/" in rel:
             d = json.loads(b)["data"]
             for v in out.values():
                 if v["A"]["uid"] == d["source_uid"]: v["B"] = d
@@ -107,6 +108,9 @@ def test_layout_split_ranges_and_three_writes(run_dir):
     for k, n in (("B", 3), ("C", 2)):
         assert texts(open(os.path.join(root, f"{K}/_unlinked/{sha[k]}:1-{n}.pdf"), "rb").read()) == [f"{k}{i}" for i in range(n)]
     assert not [p for p in tree(root) if "ind-9" in p or (sha["B"] in p and "firestore" in p)]       # unlinked / held: no Firestore docs, no patient path
+    pv = jl(root, f"{K}/firestore/preview_only/B/{ds['A']['uid']}.json")                              # the B preview: audit only, marked, never an apply file
+    assert pv["preview_only"] is True and pv["write"] == "PREVIEW_ONLY_NEVER_APPLY" and pv["data"]["uid"] == "preview-only-" + ds["A"]["uid"] and pv["data"]["source_uid"] == ds["A"]["uid"]
+    assert sorted(p for p in tree(os.path.join(root, K, "firestore"))) == sorted([f"A/{d['A']['uid']}.json" for d in (ds, lab)] + [f"preview_only/B/{d['A']['uid']}.json" for d in (ds, lab)] + ["C/ip-ind-uid-1-IP77.json"])
     assert len(ev) == 1 and list(tree(os.path.join(root, K, "firestore", "C"))) == ["ip-ind-uid-1-IP77.json"]
     for name in ("manifest.jsonl", "summary.json", "index.csv"): assert os.path.exists(os.path.join(root, K, name))
 
@@ -120,7 +124,7 @@ def test_even_documents_match_the_contract(run_dir):
     assert A["document"]["uid"] == A["uid"] and A["document"]["ip_uid"] == "IP77" == A["additional_metadata"]["ip_uid"]
     assert A["document"]["name"] == f"{H}_AH0000-000123_20261201_DISCHARGE_SUMMARY_01.pdf" and lab["A"]["document"]["name"] == f"{H}_AH0000-000123_20261128_ABG_REPORT_01.pdf"
     assert A["document"]["classification"]["types"] == [{"type": "DISCHARGE_SUMMARY"}] and lab["A"]["document"]["classification"]["types"] == [{"type": "LAB_REPORTS"}]
-    assert A["document"]["upload_uri"] == f"https://storage.googleapis.com/<project>-app-data/members/ind-uid-1/mrd_scans/IP77/{A['uid']}.pdf" and len(A["document"]["md5"]) == 32
+    assert A["document"]["upload_uri"] == f"https://storage.googleapis.com/<project>-app-data/members/ind-uid-1/mrd_scans/IP77/{A['uid']}.pdf" and len(A["document"]["md5"]) == 32      # local dry run, no bucket: marked placeholder
     am = A["additional_metadata"]
     assert am["drive_file_id"] == f"{sha['A']}:1-2" and am["group_name"] == "DISCHARGE_SUMMARY" and am["document_received_date"] == "2026-12-01" and am["modified_by"] == FE.MODIFIED_BY
     pv = json.loads(am["mrd_scan"])                                                                    # our provenance: only here, as a string
@@ -129,7 +133,7 @@ def test_even_documents_match_the_contract(run_dir):
     assert set(A) == {"uid", "upload_timestamp", "document", "custodian", "additional_metadata"} and set(B) <= {"uid", "sha", "source", "source_uid", "member_uid", "account_uid", "individual_uid", "uploaded_document", "document_types", "digital_values_extracted", "source_path"}
     pdf_bytes = open(os.path.join(c.filing_dir, K, "gcs", B["source_path"]), "rb").read()
     assert B["sha"] == hashlib.sha256(pdf_bytes).hexdigest() and A["document"]["md5"] == hashlib.md5(pdf_bytes).hexdigest()
-    assert B["uid"] == FE.get_uid_from_string(A["uid"] + A["document"]["uid"]) and B["source_uid"] == A["uid"] and B["source"] == "MISCELLANEOUS_DOCUMENT" and B["digital_values_extracted"] is False
+    assert B["uid"] == "preview-only-" + A["uid"] and not hasattr(FE, "get_uid_from_string") and B["source_uid"] == A["uid"] and B["source"] == "MISCELLANEOUS_DOCUMENT" and B["digital_values_extracted"] is False
     assert (B["member_uid"], B["account_uid"], B["individual_uid"]) == ("mem-uid-1", "acc-uid-1", "ind-uid-1") and B["document_types"] == ["DISCHARGE_SUMMARY"] and B["uploaded_document"] == A["document"]
     w = ev["ip-ind-uid-1-IP77"]; C = w["data"]
     assert w["path"] == "individuals/ind-uid-1/ip_events/ip-ind-uid-1-IP77" and w["write"] == "create_if_missing_else_array_union"
@@ -246,7 +250,7 @@ def test_resegmented_file_leaves_no_stale_documents(run_dir):
         if p["sha256"] == sha["A"]: p["form_code"], p["pulse_class"] = "DISCHARGE_SUMMARY", "DISCHARGE_SUMMARY"      # A is now one 4-page document
     write_jsonl_atomic(c.pages_jsonl, pages)
     FS.run(c); st, ev = staged(c.filing_dir); t = tree(c.filing_dir)
-    assert set(st) == {f"{sha['A']}:1-4"} and len([p for p in t if "/firestore/A/" in p]) == 1 and len([p for p in t if "/firestore/B/" in p]) == 1
+    assert set(st) == {f"{sha['A']}:1-4"} and len([p for p in t if "/firestore/A/" in p]) == 1 and len([p for p in t if "/firestore/preview_only/B/" in p]) == 1 and not [p for p in t if "/firestore/B/" in p]
     assert len([p for p in t if p.endswith(".pdf") and "/gcs/" in p]) == 1 and len(next(iter(ev.values()))["data"]["misc_document_uids"]) == 1
 
 
@@ -328,6 +332,9 @@ def test_gcs_sink_writes_only_under_filing_staging_and_reads_objects(run_dir):
     c.objects_dir = None
     seen = set(store); before = dict(store)
     kw = dict(sink=FS.GcsSink(client=FakeClient(store)), fetch=lambda s, row: FS.fetch_object(c, s, row, gcs_client=FakeClient(store)))
+    with pytest.raises(SystemExit): FS.run(c, **kw)                                                    # no bucket: refused before any read or write
+    assert store == before
+    c.filing_app_bucket = "even-prod-app-data"
     info = FS.run(c, **kw)
     new = set(store) - seen
     assert info["documents"] == 4 and new and all(k.startswith("filing-staging/") for k in new) and all(store[k] == before[k] for k in seen) and info["sink"].startswith("gcs:")
@@ -383,3 +390,28 @@ def test_uid_map_multi_row_choice_ambiguity_and_keys(run_dir):
     # ... but only if the map agrees on the UHID
     write_map(c, [row("AH0000/000777", "ind-uid-2", "m2", "a2", "2")])
     assert FS.run(c)["unmapped_uhid_mismatch"] == 2
+
+
+def test_gcs_run_is_refused_without_an_app_bucket_and_url_is_the_real_bucket(run_dir):
+    c, sha, rel, tp = run_dir
+    for bad in (None, "", "<project>-app-data", "has space"):
+        c.filing_dir = None; c.filing_app_bucket = bad; c.filing_target = None
+        store = {}
+        with pytest.raises(SystemExit): FS.run(c, sink=FS.GcsSink(client=FakeClient(store)), fetch=lambda s, r: None)
+        assert store == {}
+    assert FE.resolve_bucket(None, "even-prod", None) == ("even-prod-app-data", False) and FE.resolve_bucket("b", "even-prod", None) == ("b", False)
+    assert FE.resolve_bucket(None, None, "/tmp/x") == ("<project>-app-data", True)                      # stage (local) mode: the marked placeholder
+    c.filing_dir = c.filing_dir or str(tp / "stage"); c.filing_app_bucket = None; c.filing_target = "even-prod"
+    info = FS.run(c); st, _ = staged(c.filing_dir)
+    assert info["app_bucket"] == "even-prod-app-data" and info["upload_uri_placeholder"] is False
+    for d in st.values():
+        assert d["A"]["document"]["upload_uri"] == f"https://storage.googleapis.com/even-prod-app-data/{d['B']['source_path']}" and "<" not in d["A"]["document"]["upload_uri"]
+
+
+def test_missing_jsonschema_fails_loudly(run_dir, monkeypatch):
+    import sys
+    c, sha, rel, tp = run_dir
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    with pytest.raises(RuntimeError, match="jsonschema"): FS.run(c)
+    with pytest.raises(RuntimeError, match="jsonschema"): FE.validators()
+    assert not os.path.exists(c.filing_dir)                                                              # nothing was staged unvalidated

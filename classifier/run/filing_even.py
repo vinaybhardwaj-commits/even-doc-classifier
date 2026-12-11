@@ -4,7 +4,19 @@ Our provenance goes only into A.additional_metadata (one JSON string under `mrd_
 import csv, datetime, hashlib, json, os, re
 from . import filing_types
 
-APP_BUCKET_DEFAULT = "<project>-app-data"           # contract: <project>-app-data; the real name is supplied with --filing-app-bucket
+PLACEHOLDER_BUCKET = "<project>-app-data"           # contract name; only ever in a local (dry-run) package, never in a GCS run
+TARGET_BUCKETS = {"even-prod": "even-prod-app-data"}  # --filing-target -> default app-data bucket
+
+
+def resolve_bucket(app_bucket, target, local_dir):
+    """-> (bucket, is_placeholder). A GCS (apply-mode) run must name its app-data bucket (--filing-app-bucket, or --filing-target even-prod for the default
+    even-prod-app-data): upload_uri has to be the real fetchable URL of that bucket, never a placeholder. A local dry run may keep the marked placeholder."""
+    b = (app_bucket or "").strip() or TARGET_BUCKETS.get(target or "", "")
+    if b:
+        if "<" in b or ">" in b or " " in b: raise SystemExit(f"file: --filing-app-bucket {b!r} is not a bucket name")
+        return b, False
+    if local_dir: return PLACEHOLDER_BUCKET, True
+    raise SystemExit("file: a GCS run needs the app-data bucket: pass --filing-app-bucket NAME, or --filing-target even-prod (bucket even-prod-app-data)")
 PROV_KEY = "mrd_scan"
 PROV_MAX = 100_000                                  # chars; the (large) extracted_fields are dropped from the string first (Firestore doc limit is 1 MiB)
 MODIFIED_BY = "mrd-filing-pipeline"
@@ -20,9 +32,6 @@ def uid_of(*parts, n=20):
     """Deterministic uid. The real writer uses secrets.GetRandomUid() for A and GetUidFromString(sourceUid+doc.uid) for B; both are UNVERIFIED in format,
     so ours are stable (a rerun must give the same ids) and 20 lowercase hex chars."""
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:n]
-
-
-def get_uid_from_string(s): return uid_of("GetUidFromString", s)
 
 
 def go_time(dt=None):
@@ -98,7 +107,8 @@ def provenance_string(prov):
 
 
 def build(prov, ids, ip_uid, has_event, adm_date, dis_date, pdf, ts, app_bucket, hospital):
-    """prov: our provenance dict; ids: UidMap entry. -> (A, B, event|None, object_key). A/B/event are schema-valid Even documents (data only)."""
+    """prov: our provenance dict; ids: UidMap entry. -> (A, B_preview, event|None, object_key). A and the event are what gets applied. B is Even's all_documents shape for AUDIT ONLY:
+    Even's Firestore trigger on miscellaneous_documents writes the real B itself (uid GetUidFromString(sourceUid+doc.uid), which we do not reproduce), so a staged B would be a duplicate."""
     uid = uid_of("mrd-scan", prov["doc_id"])
     obj = f"members/{ids['individual_uid']}/mrd_scans/{ip_uid or 'noip'}/{uid}.pdf"
     ptype = filing_types.type_of(prov["form"].get("lexicon_class")) if prov["form"].get("code") else "OTHER"
@@ -110,8 +120,7 @@ def build(prov, ids, ip_uid, has_event, adm_date, dis_date, pdf, ts, app_bucket,
     if ch: meta["uid_choice"] = f"{ch['chosen_by']};candidates={ch['candidates']};accounts={ch['accounts']};ipd_owner_determinable={str(ch['ipd_owner_determinable']).lower()}"
     if prov.get("doc_date"): meta["document_received_date"] = prov["doc_date"]
     A = {"uid": uid, "upload_timestamp": ts, "document": doc, "custodian": "EVEN", "additional_metadata": meta}
-    uid2 = get_uid_from_string(uid + uid)
-    B = {"uid": uid2, "sha": hashlib.sha256(pdf).hexdigest(), "source": "MISCELLANEOUS_DOCUMENT", "source_uid": uid, "member_uid": ids["member_uid"], "account_uid": ids["account_uid"],
+    B = {"uid": "preview-only-" + uid, "sha": hashlib.sha256(pdf).hexdigest(), "source": "MISCELLANEOUS_DOCUMENT", "source_uid": uid, "member_uid": ids["member_uid"], "account_uid": ids["account_uid"],
          "individual_uid": ids["individual_uid"], "uploaded_document": doc, "document_types": [ptype if prov["form"].get("code") else "OTHER"], "digital_values_extracted": False, "source_path": obj}
     ev = None
     if has_event:
@@ -132,17 +141,19 @@ def event_doc(ev_rows, ds_docs, created_at):
 
 
 def wrap_A(acc, mem, A): return {"path": f"accounts/{acc}/members/{mem}/miscellaneous_documents/{A['uid']}", "write": "set_overwrite_entire_document", "data": A}
-def wrap_B(B): return {"path": f"all_documents/{B['uid']}", "write": "upsert", "data": B}
+def wrap_B_preview(B):
+    return {"preview_only": True, "write": "PREVIEW_ONLY_NEVER_APPLY", "path": "all_documents/<uid assigned by Even's trigger on the miscellaneous_documents write>",
+            "note": "audit preview of the all_documents doc Even's trigger will write from A; its uid here is a placeholder. Never apply.", "data": B}
 def wrap_C(e): return {"path": f"individuals/{e['individual_uid']}/ip_events/{e['uid']}", "write": "create_if_missing_else_array_union", "array_union": {"misc_document_uids": e["misc_document_uids"]}, "data": e}
 
 
 def validators():
-    """-> {'A','B','C'} callables doc -> [error messages], from the contract schema; None when jsonschema is missing."""
+    """-> {'A','B','C'} callables doc -> [error messages], from the contract schema. Raises when jsonschema or the schema is missing: no silent skip."""
     try:
         import jsonschema
-        with open(SCHEMA_PATH, encoding="utf-8") as f: root = json.load(f)
-    except Exception:
-        return None
+    except ImportError as e:
+        raise RuntimeError("file: the `jsonschema` package is required to validate the staged Even documents (pip install jsonschema); refusing to stage unvalidated") from e
+    with open(SCHEMA_PATH, encoding="utf-8") as f: root = json.load(f)
     def mk(name):
         sch = {"$schema": "http://json-schema.org/draft-07/schema#", "$defs": root["$defs"], "properties": root["properties"], "$ref": f"#/properties/{name}"}
         v = jsonschema.validators.validator_for(sch)(sch)

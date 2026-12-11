@@ -32,7 +32,8 @@ def build_parser():
     a.add_argument("--filing-limit", type=int, help="stage `file`: only the first N files (sorted by sha256; with --filing-dir only files whose object is on local disk)")
     a.add_argument("--filing-uid-map", help="stage `file`: CSV kx_uhid,individual_uid,member_uid,account_uid,membership_id (Even ids; our data has none). Linked documents without a row are staged under _unmapped, with no Firestore docs")
     a.add_argument("--filing-synthetic-uids", action="store_true", help="stage `file`: invent stable dry-run Even ids (only with --filing-dir; refused for a GCS run)")
-    a.add_argument("--filing-app-bucket", help="stage `file`: app-data bucket for upload_uri (default <project>-app-data, to be set before a real run)")
+    a.add_argument("--filing-app-bucket", help="stage `file`: app-data bucket for upload_uri. Required for a GCS run (a local --filing-dir dry run may omit it and gets a marked placeholder)")
+    a.add_argument("--filing-target", choices=["even-prod"], help="stage `file`: default --filing-app-bucket for a target (even-prod -> even-prod-app-data)")
     a.add_argument("--promote-catalogue", metavar="DEST", help="after the run, copy learned catalogue versions from <out>/catalogue into DEST (e.g. taxonomy/versions); never automatic")
     return a
 
@@ -43,7 +44,7 @@ def build_ctx(a, confirmer_factory=None):
             identity_cache=a.identity_cache, registry=a.registry, visits=a.visits, resolver_path=a.resolver_path, resolver_offline=not a.resolver_online,
             objects_dir=a.objects_dir, seed_dir=a.seed_dir)
     c.novelty_proposals = a.novelty_proposals      # not a Ctx field (config.py untouched); read with getattr
-    c.filing_dir, c.filing_limit, c.filing_uid_map, c.filing_synthetic_uids, c.filing_app_bucket = a.filing_dir, a.filing_limit, a.filing_uid_map, a.filing_synthetic_uids, a.filing_app_bucket      # not Ctx fields; read with getattr
+    c.filing_dir, c.filing_limit, c.filing_uid_map, c.filing_synthetic_uids, c.filing_app_bucket, c.filing_target = a.filing_dir, a.filing_limit, a.filing_uid_map, a.filing_synthetic_uids, a.filing_app_bucket, a.filing_target      # not Ctx fields; read with getattr
     c.novelty_confirm = None
     if a.novelty_proposals:                         # Gemini second opinion for the Opus proposals; None when it cannot be built (novelty then makes no paid call)
         try: c.novelty_confirm = (confirmer_factory or catalogue_learn.make_gemini_confirmer)(c)
