@@ -17,7 +17,6 @@ def ingest(b, runner, o):
 
 
 # ---- batch: shards below MIN_RECORDS are dropped for good ---------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="MAJOR: 'too_small_run_realtime' shards are never run by anything; their pages get no transcription")
 def test_small_shard_pages_still_get_transcribed(tmp_path, env):
     engs, meter, lim, runner, deferred, b, o, res, s3 = mk_batch(tmp_path, env, n=2)    # 1 opus + 1 sonnet record: both below MIN_RECORDS=100
     b.prepare(deferred); b.submit("bkt", "role"); b.poll()
@@ -27,7 +26,6 @@ def test_small_shard_pages_still_get_transcribed(tmp_path, env):
 
 
 # ---- batch: spend is not capped -------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="MAJOR: batch prepare/submit never consult the cost cap; --max-usd only covers flag/cheap calls")
 def test_batch_submit_respects_cost_cap(tmp_path, env, monkeypatch):
     monkeypatch.setattr(bt, "MIN_RECORDS", 1)
     engs, meter, lim, runner, deferred, b, o, res, s3 = mk_batch(tmp_path, env, n=3)
@@ -41,7 +39,6 @@ def test_batch_submit_respects_cost_cap(tmp_path, env, monkeypatch):
 
 
 # ---- batch ingest: budget stop during a real-time redo loses the 'written' state -> duplicates on rerun ------------
-@pytest.mark.xfail(strict=True, reason="MAJOR: BudgetExceeded in ingest's redo escapes before save(); rerun re-writes docs already written")
 def test_ingest_budget_stop_does_not_duplicate_records(tmp_path, env, monkeypatch):
     for k in pipeline21.COMBINE:
         monkeypatch.setitem(pipeline21.COMBINE, k, True)
@@ -66,7 +63,6 @@ def test_ingest_budget_stop_does_not_duplicate_records(tmp_path, env, monkeypatc
 
 
 # ---- batch ingest: a failed redo loses its spend from the ledger ---------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="MINOR: ingest has no spend_adjust; batch cost + failed redo cost of an unusable record never reaches the ledger")
 def test_ingest_failed_redo_spend_reaches_ledger(tmp_path, env, monkeypatch):
     for k in pipeline21.COMBINE:
         monkeypatch.setitem(pipeline21.COMBINE, k, True)
@@ -86,7 +82,6 @@ def test_ingest_failed_redo_spend_reaches_ledger(tmp_path, env, monkeypatch):
 
 
 # ---- real time: a failure on page 2 throws away page 1's finished (paid) transcription -----------------------------
-@pytest.mark.xfail(strict=True, reason="MAJOR: v2 wrote each read as it finished; v2.1 drops the whole document's reads on one page failure (lost + re-billed on resume)")
 def test_page_failure_keeps_other_pages_reads(tmp_path, env):
     pages = [pg("p1", doc_id="d", handwritten=False, kannada=False), pg("p2", doc_id="d", handwritten=False, kannada=False)]
     engs, meter, lim = mk(env)
@@ -135,7 +130,6 @@ def test_combined_worst_case_reservation_uses_12000_tokens(tmp_path, env):
 
 
 # ---- routing: unknown flags go to the combined call ------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="MINOR: detector failure leaves handwritten unknown -> treated as 'printed' -> combined call, not the v2 two calls")
 def test_unknown_flags_keep_two_call_path(tmp_path, env):
     engs, res, recs = run(tmp_path, env, [pg("u")], {"u": "DISCHARGE_SUMMARY"}, flags="none")
     r = next(x for x in recs if x["kind"] == "read")
@@ -143,7 +137,6 @@ def test_unknown_flags_keep_two_call_path(tmp_path, env):
 
 
 # ---- schema: extract-record engine for split handwritten pages -------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="MINOR: v2 extract engine was the extractor (sonnet); v2.1 split pages report the READ engine (opus) on extract and field records")
 def test_split_handwritten_extract_engine_is_the_extractor(tmp_path, env):
     engs, res, recs = run(tmp_path, env, [pg("h", handwritten=True, kannada=False)], {"h": "DISCHARGE_SUMMARY"}, flags="none")
     e = next(x for x in recs if x["kind"] == "extract")

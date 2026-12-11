@@ -3,7 +3,7 @@ pages.jsonl : {"id", "path", optional "file","page","printed_title","blank","doc
 labels.jsonl: {"id", "form_code" (EHRC form code or L1 class), optional "l1"}"""
 import argparse, json, sys
 from . import pipeline, pipeline21, batch as bt
-from .cost import CostMeter, Limiter
+from .cost import BudgetExceeded, CostMeter, Limiter
 from .engines import Bedrock, Gemini, DocAIFallback
 
 
@@ -55,7 +55,8 @@ def batch_main(a):
         return 3
     import boto3
     sess = boto3.Session(profile_name=a.profile)
-    b = bt.Batch(a.work, pipeline.load_image, s3=sess.client("s3", region_name=a.region), bedrock=sess.client("bedrock", region_name=a.region))
+    bmeter = CostMeter(a.max_usd, pipeline.prior_spend(a.out) if a.out else 0.0)
+    b = bt.Batch(a.work, pipeline.load_image, s3=sess.client("s3", region_name=a.region), bedrock=sess.client("bedrock", region_name=a.region), meter=bmeter)
     if a.step == "prepare":
         meter, lim = CostMeter(a.max_usd, pipeline.prior_spend(a.out)), Limiter(a.concurrency)
         kw = dict(limiter=lim, meter=meter)
@@ -68,6 +69,9 @@ def batch_main(a):
     elif a.step == "submit":
         try:
             print(json.dumps(b.submit(a.bucket, a.role_arn)))
+        except BudgetExceeded as e:
+            print(f"stopped on --max-usd: {e}", file=sys.stderr)
+            return 2
         except bt.BatchNotPermitted as e:
             print(str(e), file=sys.stderr)
             return 3

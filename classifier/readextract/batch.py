@@ -9,7 +9,7 @@ Record format = Anthropic InvokeModel body: byte-identical constant system promp
 Whether batch honours that cache point is NOT verified (needs a live job); ingest tallies cache_read tokens so the first job answers it."""
 import io, json, os, re
 from . import combined, router, schemas, read as rd, extract as ex
-from .cost import PRICES, call_cost
+from .cost import PRICES, call_cost, worst_case, BudgetExceeded
 from .engines import BEDROCK_IDS, CallFailed
 from .pipeline import doc_class, read_jsonl
 from .pipeline21 import PageResult, read_record, extract_record
@@ -17,6 +17,10 @@ from .pipeline21 import PageResult, read_record, extract_record
 BATCH_DISCOUNT = 0.5
 MAX_RECORDS, MAX_BYTES, MIN_RECORDS = 5000, 200 * 1024 * 1024, 100   # Bedrock job limits as documented (records per job >= 100); override after checking quotas
 DONE, FAILED = {"Completed", "PartiallyCompleted"}, {"Failed", "Stopped", "Expired"}
+
+
+def build_max(e, part):
+    return 8000 if part == "r" or (part == "c" and not e["with_fields"]) else (ex.EXTRACT_MAX_TOKENS if part == "x" else combined.COMBINED_MAX_TOKENS)
 
 
 def system_for(cls, with_fields):
@@ -34,20 +38,21 @@ def build_record(rid, system, jpeg, max_tokens=combined.COMBINED_MAX_TOKENS, use
 
 
 def parse_output(line):
-    """One output JSONL line -> (rid, text, in_tok, out_tok, cache_read, truncated) or (rid, None, ...) when the record errored."""
+    """One output JSONL line -> (rid, text, in_tok, out_tok, cache_read, truncated, cache_write) or (rid, None, ...) when the record errored."""
     j = json.loads(line)
     mo = j.get("modelOutput")
     if not mo or j.get("error"):
-        return j.get("recordId"), None, 0, 0, 0, False
+        return j.get("recordId"), None, 0, 0, 0, False, 0
     u = mo.get("usage", {})
     text = "".join(c.get("text", "") for c in mo.get("content", []) if c.get("type") == "text")
-    return (j["recordId"], text, u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0),
-            u.get("cache_read_input_tokens", 0), mo.get("stop_reason") == "max_tokens")
+    return (j["recordId"], text, u.get("input_tokens", 0), u.get("output_tokens", 0),
+            u.get("cache_read_input_tokens", 0), mo.get("stop_reason") == "max_tokens", u.get("cache_creation_input_tokens", 0))
 
 
-def batch_cost(engine, in_tok, out_tok, cache_read=0):
+def batch_cost(engine, in_tok, out_tok, cache_read=0, cache_write=0):
+    """Cache reads are 0.1x and cache writes 1.25x the input price."""
     pi, po = PRICES[engine]
-    return BATCH_DISCOUNT * ((in_tok * pi + cache_read * pi * 0.1 + out_tok * po) / 1e6)
+    return BATCH_DISCOUNT * ((in_tok * pi + cache_read * pi * 0.1 + cache_write * pi * 1.25 + out_tok * po) / 1e6)
 
 
 class BatchNotPermitted(RuntimeError):
@@ -60,8 +65,8 @@ IAM_HELP = ("Bedrock batch inference is not permitted for this caller. Missing: 
 
 
 class Batch:
-    def __init__(self, work, loader, s3=None, bedrock=None):
-        self.work, self.loader, self.s3, self.bedrock = work, loader, s3, bedrock
+    def __init__(self, work, loader, s3=None, bedrock=None, meter=None):
+        self.work, self.loader, self.s3, self.bedrock, self.meter = work, loader, s3, bedrock, meter
         os.makedirs(work, exist_ok=True)
         self.path = os.path.join(work, "batch.json")
         self.st = json.load(open(self.path)) if os.path.exists(self.path) else {"docs": {}, "shards": [], "next_rid": 0}
@@ -109,6 +114,7 @@ class Batch:
                 size += len(rec) + 1
                 cur["rids"].append(rid)
                 cur["map"][rid] = f"{e['id']}|{part}"
+                cur["worst_usd"] = cur.get("worst_usd", 0.0) + BATCH_DISCOUNT * worst_case(cur["engine"], 1, build_max(e, part))
             if cur:
                 self.st["shards"].append(cur)
         self.save()
@@ -122,8 +128,14 @@ class Batch:
             if s["status"] != "prepared":
                 continue
             if len(s["rids"]) < MIN_RECORDS:
-                s["status"] = "too_small_run_realtime"
+                s["status"] = "too_small_run_realtime"      # ingest redoes these pages in real time (never dropped)
+                self.save()
                 continue
+            if self.meter is not None and self.meter.max_usd is not None:
+                inflight = sum(x.get("worst_usd", 0.0) for x in self.st["shards"] if x["status"] not in ("prepared", "too_small_run_realtime") and not x.get("ingested") and x["status"] not in FAILED)
+                if self.meter.spent + self.meter.reserved + inflight + s.get("worst_usd", 0.0) > self.meter.max_usd:
+                    self.save()
+                    raise BudgetExceeded(f"batch shard {s['name']}: worst case {s.get('worst_usd', 0.0):.2f} usd + in-flight {inflight:.2f} + spent {self.meter.spent:.2f} exceeds cap {self.meter.max_usd}")
             key = f"{prefix}/{s['name']}.jsonl"
             try:
                 self.s3.upload_file(s["file"], bucket, key)
@@ -161,35 +173,55 @@ class Batch:
                     yield from (l for l in body.splitlines() if l.strip())
 
     def ingest(self, runner, out_write, done_reads=None):
-        """Parse finished shards and write records through `out_write(rec)`. runner is a Runner21 (used for the real-time redo of failed pages)."""
+        """Parse finished shards and write records through `out_write(rec)`. runner is a Runner21 (used for the real-time redo of unusable pages).
+        State is saved after every document, so a budget stop or crash never makes a rerun write a document twice."""
         done_reads = done_reads or {}
-        stats = {"ok": 0, "redo_realtime": 0, "cache_read_tokens": 0, "in_tok": 0, "docs_written": 0, "errors": 0}
+        stats = {"ok": 0, "redo_realtime": 0, "cache_read_tokens": 0, "in_tok": 0, "docs_written": 0, "errors": 0, "budget_stopped": False}
         pend = {}
         for s in self.st["shards"]:
-            if s["status"] not in DONE or s.get("ingested"):
+            if s.get("ingested"):
+                continue
+            if s["status"] == "too_small_run_realtime":     # never submitted: every page of it is redone in real time
+                for v in s["map"].values():
+                    pend[tuple(v.rsplit("|", 1))] = (None, 0, 0, 0, False, s["engine"], 0)
+                continue
+            if s["status"] not in DONE:
                 continue
             seen = set()
             for line in self._output_lines(s):
-                rid, text, i, o, cr, trunc = parse_output(line)
+                rid, text, i, o, cr, trunc, cc = parse_output(line)
                 if rid not in s["map"]:
                     continue
                 seen.add(rid)
-                pend[tuple(s["map"][rid].rsplit("|", 1))] = (text, i, o, cr, trunc, s["engine"])
+                pend[tuple(s["map"][rid].rsplit("|", 1))] = (text, i, o, cr, trunc, s["engine"], cc)
+            for rid, v in s["map"].items():     # PartiallyCompleted: records missing from the output are redone, not lost
+                if rid not in seen:
+                    pend[tuple(v.rsplit("|", 1))] = (None, 0, 0, 0, False, s["engine"], 0)
             s["seen"] = len(seen)
         for d in self.st["docs"].values():
             if d.get("written"):
                 continue
             if not all((e["id"], part) in pend for e in d["pages"] for part in self._parts(e)):
-                continue   # shard of this document is not finished yet
-            results, ok = [], True
-            for e in d["pages"]:
-                pr = self._page_result(runner, d, e, {part: pend[(e["id"], part)] for part in self._parts(e)}, stats)
-                if pr is None:
-                    ok = False
-                    break
-                results.append(pr)
-            if not ok:
+                continue   # a shard of this document is not finished yet
+            results, failed, spent0 = [], None, runner.meter.spent
+            try:
+                for e in d["pages"]:
+                    pr = self._page_result(runner, d, e, {part: pend[(e["id"], part)] for part in self._parts(e)}, stats, out_write)
+                    if pr is None:
+                        failed = e
+                        break
+                    results.append(pr)
+            except BudgetExceeded:
+                stats["budget_stopped"] = True
+                self._ledger(out_write, runner.meter.spent - spent0)    # real-time spend of the aborted redo; the batch cost lands when the document is written
+                break
+            if failed is not None:
                 stats["errors"] += 1
+                bc = sum(batch_cost(g[5], g[1], g[2], g[3], g[6]) for e in d["pages"] for g in (pend[(e["id"], part)] for part in self._parts(e)))
+                out_write({"kind": "error", "stage": "batch_redo", "id": d["doc_id"], "error": "real-time redo failed after an unusable batch record",
+                           "cost_usd": round(bc + runner.meter.spent - spent0, 6)})
+                d["written"] = "error"      # same as v2: an error record is ignored on resume, so a normal `run` redoes this document
+                self.save()
                 continue
             had = {e["id"] for e in d["pages"] if e["had_read"] or e["id"] in done_reads}
             for r in results:
@@ -199,6 +231,7 @@ class Batch:
                 out_write(extract_record(d["doc_id"], d["doc_cls"], d["page_ids"], results, had))
             d["written"] = True
             stats["docs_written"] += 1
+            self.save()
         page_doc = {e["id"]: d for d in self.st["docs"].values() for e in d["pages"]}
         for s in self.st["shards"]:
             if s["status"] in DONE and all(page_doc[v.rsplit("|", 1)[0]].get("written") for v in s["map"].values()):
@@ -207,14 +240,19 @@ class Batch:
         return stats
 
     @staticmethod
+    def _ledger(out_write, usd):
+        if usd > 1e-9:
+            out_write({"kind": "spend_adjust", "cost_usd": round(usd, 6)})
+
+    @staticmethod
     def _parts(e):
         return ("r", "x") if e.get("split") else ("c",)
 
-    def _page_result(self, runner, d, e, got, stats):
+    def _page_result(self, runner, d, e, got, stats, out_write=None):
         """got: {part: (text, in, out, cache_read, truncated, engine)}. Unusable -> the page is redone in real time (full price); what the batch spent stays on the record."""
         base = dict(id=e["id"], doc_id=d["doc_id"], label=e["label"], page_cls=e["page_cls"], flags=e["flags"])
         eng = e["engine"]
-        cost = sum(batch_cost(g[5], g[1], g[2], g[3]) for g in got.values())
+        cost = sum(batch_cost(g[5], g[1], g[2], g[3], g[6]) for g in got.values())
         i, o = sum(g[1] for g in got.values()), sum(g[2] for g in got.values())
         stats["cache_read_tokens"] += sum(g[3] for g in got.values())
         stats["in_tok"] += i
@@ -229,7 +267,7 @@ class Batch:
             obj = ex.parse_obj(got["x"][0])
             if got["r"][0].strip() and obj is not None:
                 stats["ok"] += 1
-                return PageResult(**base, engine=eng, route_reason="split", text=got["r"][0], norm=schemas.normalize(d["doc_cls"], obj), cost=cost, in_tok=i, out_tok=o,
+                return PageResult(**base, engine=eng, norm_engine="sonnet", route_reason="split", text=got["r"][0], norm=schemas.normalize(d["doc_cls"], obj), cost=cost, in_tok=i, out_tok=o,
                                   calls=[{"engine": eng, "cost_usd": round(cost, 6), "in_tok": i, "out_tok": o, "role": "batch_split"}])
         stats["redo_realtime"] += 1
         p = {"id": e["id"], "path": e["path"]}

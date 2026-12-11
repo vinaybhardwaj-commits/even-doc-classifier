@@ -4,6 +4,7 @@ Cost attribution: a page's whole cost (flag detector, cheap attempt, fallback ca
 read, and the real cost only when it had to re-run a page whose read was already on file."""
 from dataclasses import dataclass, field
 from . import router, schemas, read as rd, extract as ex, combined, qc
+from .cost import BudgetExceeded
 from .engines import CallFailed
 from .pipeline import Runner, doc_class
 
@@ -11,11 +12,12 @@ CHEAP_EXCLUDED = {"PRESCRIPTION", "CLINICAL_NOTES"}      # handwriting-prone cla
 CHEAP_ENGINE = "gflash"
 # Which page types use the ONE combined call (True) vs the v2 two calls (False). Default per orchestrator decision after the 46-page pilot:
 # only printed pages (printed, outside reports, poor scans) are no worse than v2; handwritten, Kannada and ruled-table pages keep v2.
-COMBINE = {"printed": True, "handwritten": False, "kannada": False, "table": False}
+COMBINE = {"printed": True, "handwritten": False, "kannada": False, "table": False, "unknown": False}
 
 
 def page_type(hw, kn, tabular):
-    return "kannada" if kn else "handwritten" if hw else "table" if tabular else "printed"
+    """Unknown flags (detector failed / not run) keep the v2 two calls: the combined call is only for pages known to be printed."""
+    return "kannada" if kn else "handwritten" if hw else "unknown" if (hw is None or kn is None) else "table" if tabular else "printed"
 
 
 class Deferred(Exception):
@@ -44,6 +46,7 @@ class PageResult:
     qc_reasons: list = field(default_factory=list)
     cheap: bool = False
     legacy: bool = False
+    norm_engine: str = None     # engine that produced the fields when it differs from the read engine (split pages: sonnet)
 
 
 def cheap_eligible(cls, hw, kn):
@@ -65,7 +68,7 @@ def extract_record(doc_id, cls, page_ids, results, reread_ids=()):
         for s in n:
             n[s] = {k: (list(v) if isinstance(v, list) else v) for k, v in n[s].items()}
     final = ex._merge(norms)
-    engine = withn[0].engine
+    engine = withn[0].norm_engine or withn[0].engine
     other = None
     reasons = sorted({f"cheap:{x}" for r in results for x in r.qc_reasons})
     rec = ex._field_records(cls, final, engine, other, engine)
@@ -89,7 +92,7 @@ class Runner21(Runner):
         self.defer = defer
         self._pre = {}
         self.cheap = cheap and CHEAP_ENGINE in self.engines
-        self.stats.update({"cheap_tried": 0, "cheap_accepted": 0, "cheap_fallback": 0, "legacy_pages": 0, "cheap_doc_reverted": 0, "split_table": 0, "split_handwritten": 0, "split_kannada": 0})
+        self.stats.update({"cheap_tried": 0, "cheap_accepted": 0, "cheap_fallback": 0, "legacy_pages": 0, "cheap_doc_reverted": 0, "split_table": 0, "split_handwritten": 0, "split_kannada": 0, "split_unknown": 0})
 
     # ---- one page ----------------------------------------------------------------------------------------------
     def process_page(self, page, label, page_cls, doc_cls, doc_id, extracting, jpeg=None, force_main=False, pre=None, defer_main=False):
@@ -163,7 +166,7 @@ class Runner21(Runner):
         except CallFailed as e:
             cost += e.cost_usd
             calls.append({"engine": "sonnet", "cost_usd": round(e.cost_usd, 6), "role": "legacy_extract_failed"})
-        return PageResult(**base, engine=eng, route_reason=reason or f"legacy:{why}", text=text, norm=norm, cost=cost, in_tok=i, out_tok=o, latency_s=lat,
+        return PageResult(**base, engine=eng, norm_engine="sonnet" if norm is not None else None, route_reason=reason or f"legacy:{why}", text=text, norm=norm, cost=cost, in_tok=i, out_tok=o, latency_s=lat,
                           calls=calls, qc_reasons=qreasons, legacy=True)
 
     def _defer_doc(self, doc_id, ps, cls_of, label_of, cls, with_fields, extracting, done_reads):
@@ -213,12 +216,22 @@ class Runner21(Runner):
                 jpegs[p["id"]] = self.loader(p["path"])
                 results.append(self.process_page(p, label_of[p["id"]], pc, cls, doc_id, plan_has_fields, jpegs[p["id"]],
                                                  pre=self._pre.get(p["id"]) if self.defer is not None else None, defer_main=self.defer is not None))
+            except BudgetExceeded:
+                for r in results:      # keep the pages already paid for; the run stops
+                    if r.id not in done_reads:
+                        self.write(read_record(r))
+                        self.bump("reads")
+                raise
             except Deferred:
                 self._emit(doc_id, ps, cls_of, label_of, cls, plan_has_fields, extracting, done_reads)
                 return
             except CallFailed as e:
                 self.bump("errors")
                 self.write({"kind": "error", "stage": "page", "id": p["id"], "error": str(e)[:200], "cost_usd": round(e.cost_usd, 6)})
+                for r in results:      # pages already finished (and paid for) are kept, as in v2; the document's extract is retried on resume
+                    if r.id not in done_reads:
+                        self.write(read_record(r))
+                        self.bump("reads")
                 return
         if extracting and any(r.cheap for r in results):
             dn = ex._merge([{s: {k: (list(v) if isinstance(v, list) else v) for k, v in r.norm[s].items()} for s in ("identity", "fields")} for r in results if r.norm])

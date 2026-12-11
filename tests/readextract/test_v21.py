@@ -248,7 +248,7 @@ def mk_batch(tmp_path, env, n=3, answerer=None, status="Completed", pages=None):
     runner = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: p.encode(), defer=deferred, flags="none", cheap=True)
     res = runner.run(pages, labels)
     s3 = FakeS3()
-    b = bt.Batch(str(tmp_path / "work"), lambda p: p.encode(), s3=s3, bedrock=FakeBedrock(s3, status, answerer))
+    b = bt.Batch(str(tmp_path / "work"), lambda p: p.encode(), s3=s3, bedrock=FakeBedrock(s3, status, answerer), meter=meter)
     return engs, meter, lim, runner, deferred, b, o, res, s3
 
 
@@ -428,8 +428,8 @@ def test_estimate21_cheaper_than_v2_and_batch_is_half_of_tokens(tmp_path):
 
 
 def test_default_combine_table_is_printed_only():
-    assert pipeline21.COMBINE == {"printed": True, "handwritten": False, "kannada": False, "table": False}
-    assert [pipeline21.page_type(*a) for a in ((False, False, False), (True, False, False), (False, True, True), (False, False, True))] == ["printed", "handwritten", "kannada", "table"]
+    assert pipeline21.COMBINE == {"printed": True, "handwritten": False, "kannada": False, "table": False, "unknown": False}
+    assert [pipeline21.page_type(*a) for a in ((False, False, False), (True, False, False), (False, True, True), (False, False, True), (None, None, False), (False, None, False))] == ["printed", "handwritten", "kannada", "table", "unknown", "unknown"]
 
 
 def test_batch_cli_refuses_without_flag_and_names_the_iam(capsys):
@@ -456,3 +456,50 @@ def test_batch_hybrid_handwritten_extract_part_goes_to_sonnet_shard(tmp_path, en
     engs, meter, lim, runner, deferred, b, o, res, s3 = mk_batch(tmp_path, env, pages=[pg("h", doc_id="dh", handwritten=True, kannada=False)])
     b.prepare(deferred)
     assert sorted((s["engine"], len(s["rids"])) for s in b.st["shards"]) == [("opus", 1), ("sonnet", 1)]
+
+
+def test_batch_cost_prices_cache_write_at_1_25x():
+    base = bt.batch_cost("sonnet", 1000, 0)
+    assert bt.batch_cost("sonnet", 0, 0, cache_write=1000) == pytest.approx(base * 1.25)
+    assert bt.batch_cost("sonnet", 0, 0, cache_read=1000) == pytest.approx(base * 0.1)
+    rid, text, i, o, cr, tr, cc = bt.parse_output(json.dumps({"recordId": "R1", "modelOutput": {"content": [], "usage": {"input_tokens": 5, "output_tokens": 6, "cache_creation_input_tokens": 7, "cache_read_input_tokens": 8}}}))
+    assert (i, o, cr, cc) == (5, 6, 8, 7)
+
+
+def test_partially_completed_missing_records_are_redone(tmp_path, env, monkeypatch):
+    monkeypatch.setattr(bt, "MIN_RECORDS", 1)
+    for k in pipeline21.COMBINE:
+        monkeypatch.setitem(pipeline21.COMBINE, k, True)
+    engs, meter, lim, runner, deferred, b, o, res, s3 = mk_batch(tmp_path, env, answerer=good())
+    b.prepare(deferred); b.submit("bkt", "role"); b.poll()
+    for k, v in list(s3.files.items()):      # drop the last output line of every shard, as a PartiallyCompleted job can
+        if k[1].endswith(".out"):
+            lines = v.decode().splitlines()
+            s3.files[k] = "\n".join(lines[:-1]).encode()
+    for s in b.st["shards"]:
+        s["status"] = "PartiallyCompleted"
+    runner.f = open(o, "a")
+    stats = b.ingest(runner, runner.write)
+    runner.f.close()
+    assert stats["docs_written"] == 3 and stats["redo_realtime"] >= 1
+    assert sorted(r["id"] for r in pipeline.read_jsonl(o) if r["kind"] == "read") == ["p0", "p1", "p2"]
+
+
+def test_budget_stop_mid_document_keeps_finished_reads(tmp_path, env):
+    meter, lim = env
+    engs, _, _ = mk(env)
+    pages = [pg("p1", doc_id="d", handwritten=False, kannada=False), pg("p2", doc_id="d", handwritten=False, kannada=False)]
+    meter.max_usd = 0.2          # room for one combined call's reservation, not two in sequence once the first is settled
+    base = engs["sonnet"].responder
+    n = {"k": 0}
+
+    def f(system, images, user, c):
+        n["k"] += 1
+        if n["k"] == 2:
+            meter.max_usd = meter.spent      # budget gone before page 2
+        return base(system, images, user, c)
+    engs["sonnet"].responder = f
+    o = str(tmp_path / "o.jsonl")
+    res = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: p.encode(), flags="none").run(pages, {"p1": "LAB_REPORT", "p2": "LAB_REPORT"})
+    assert res["stopped_on_budget"] and "p1" in {r["id"] for r in pipeline.read_jsonl(o) if r["kind"] == "read"}
+    assert pipeline.prior_spend(o) == pytest.approx(meter.spent, abs=1e-5)
