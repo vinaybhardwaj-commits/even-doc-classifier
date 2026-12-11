@@ -9,6 +9,13 @@ from .pipeline import Runner, doc_class
 
 CHEAP_EXCLUDED = {"PRESCRIPTION", "CLINICAL_NOTES"}      # handwriting-prone classes never go to the cheap reader
 CHEAP_ENGINE = "gflash"
+# Which page types use the ONE combined call (True) vs the v2 two calls (False). Default per orchestrator decision after the 46-page pilot:
+# only printed pages (printed, outside reports, poor scans) are no worse than v2; handwritten, Kannada and ruled-table pages keep v2.
+COMBINE = {"printed": True, "handwritten": False, "kannada": False, "table": False}
+
+
+def page_type(hw, kn, tabular):
+    return "kannada" if kn else "handwritten" if hw else "table" if tabular else "printed"
 
 
 class Deferred(Exception):
@@ -82,7 +89,7 @@ class Runner21(Runner):
         self.defer = defer
         self._pre = {}
         self.cheap = cheap and CHEAP_ENGINE in self.engines
-        self.stats.update({"cheap_tried": 0, "cheap_accepted": 0, "cheap_fallback": 0, "legacy_pages": 0, "cheap_doc_reverted": 0, "table_split": 0})
+        self.stats.update({"cheap_tried": 0, "cheap_accepted": 0, "cheap_fallback": 0, "legacy_pages": 0, "cheap_doc_reverted": 0, "split_table": 0, "split_handwritten": 0, "split_kannada": 0})
 
     # ---- one page ----------------------------------------------------------------------------------------------
     def process_page(self, page, label, page_cls, doc_cls, doc_id, extracting, jpeg=None, force_main=False, pre=None, defer_main=False):
@@ -96,10 +103,10 @@ class Runner21(Runner):
             r, _ = rd.read_page(self.engines[name], jpeg)
             return PageResult(**base, engine=name, route_reason=why, text=r.text, norm=None, cost=cost + r.cost_usd, in_tok=r.in_tok, out_tok=r.out_tok,
                               latency_s=r.latency_s, calls=[{"engine": name, "cost_usd": round(r.cost_usd, 6), "role": "read_only"}])
-        tabular = name == "sonnet" and not force_main and qc.is_tabular(jpeg)
-        if tabular:   # ruled-table page on the Sonnet route: the v2 two calls (read + extract), measured better on table rows
-            self.bump("table_split")
-            return self._legacy(base, page, name, "split_table", doc_cls, jpeg, cost, calls, qreasons, reason="split_table")
+        ptype = page_type(hw, kn, name == "sonnet" and not force_main and qc.is_tabular(jpeg))
+        if not COMBINE[ptype] and not force_main:   # v2 two calls (read + extract) for this page type
+            self.bump("split_" + ptype)
+            return self._legacy(base, page, name, f"split_{ptype}", doc_cls, jpeg, cost, calls, qreasons, reason=f"split_{ptype}")
         if self.cheap and not force_main and cheap_eligible(doc_cls, hw, kn):
             self.bump("cheap_tried")
             try:
@@ -180,7 +187,7 @@ class Runner21(Runner):
             name, why = router.read_engine(hw, kn)
             ents.append({"id": p["id"], "path": p["path"], "doc_id": doc_id, "label": label_of[p["id"]], "page_cls": cls_of[p["id"]], "doc_cls": cls,
                          "engine": name, "route_reason": why, "flags": {"handwritten": hw, "kannada": kn, "source": src}, "with_fields": with_fields,
-                         "had_read": p["id"] in done_reads, "split": name == "sonnet" and with_fields and qc.is_tabular(self.loader(p["path"]))})
+                         "had_read": p["id"] in done_reads, "split": with_fields and not COMBINE[page_type(hw, kn, name == "sonnet" and qc.is_tabular(self.loader(p["path"])))]})
         self.defer.append({"doc_id": doc_id, "doc_cls": cls, "page_ids": [p["id"] for p in ps], "extracting": extracting, "pages": ents})
 
     # ---- one document --------------------------------------------------------------------------------------------

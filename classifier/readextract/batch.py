@@ -50,6 +50,15 @@ def batch_cost(engine, in_tok, out_tok, cache_read=0):
     return BATCH_DISCOUNT * ((in_tok * pi + cache_read * pi * 0.1 + out_tok * po) / 1e6)
 
 
+class BatchNotPermitted(RuntimeError):
+    pass
+
+
+IAM_HELP = ("Bedrock batch inference is not permitted for this caller. Missing: iam:PassRole on the batch service role, "
+            "bedrock:CreateModelInvocationJob / GetModelInvocationJob / ListModelInvocationJobs / StopModelInvocationJob, and s3:PutObject/GetObject/ListBucket on the batch bucket; "
+            "the service role also needs a bedrock.amazonaws.com trust policy and S3 access. Exact policies: docs/BEDROCK-BATCH-IAM.md")
+
+
 class Batch:
     def __init__(self, work, loader, s3=None, bedrock=None):
         self.work, self.loader, self.s3, self.bedrock = work, loader, s3, bedrock
@@ -73,11 +82,12 @@ class Batch:
             self.st["docs"][d["doc_id"]] = d
             for e in d["pages"]:
                 if e["id"] not in have:
-                    by_engine.setdefault(e["engine"], []).append(e)
+                    for part in (("r", "x") if e.get("split") else ("c",)):
+                        by_engine.setdefault("sonnet" if part == "x" else e["engine"], []).append((e, part))
         n0 = len(self.st["shards"])
         for eng, ents in by_engine.items():
             cur, size = None, 0
-            for e, part in ((e, part) for e in ents for part in (("r", "x") if e.get("split") else ("c",))):
+            for e, part in ents:
                 rid = f"R{self.st['next_rid']:010d}"
                 self.st["next_rid"] += 1
                 jpeg = self.loader(e["path"])
@@ -115,14 +125,24 @@ class Batch:
                 s["status"] = "too_small_run_realtime"
                 continue
             key = f"{prefix}/{s['name']}.jsonl"
-            self.s3.upload_file(s["file"], bucket, key)
+            try:
+                self.s3.upload_file(s["file"], bucket, key)
+                r = self._create(s, bucket, key, role_arn, prefix, tag)
+            except Exception as ex_:
+                if "AccessDenied" in str(ex_) or "not authorized" in str(ex_):
+                    raise BatchNotPermitted(f"{IAM_HELP}\nAWS said: {str(ex_)[:200]}") from None
+                raise
+            s.update(status="submitted", job_arn=r["jobArn"], bucket=bucket, out_prefix=f"{prefix}/out/{s['name']}/")
+            self.save()
+        return [(s["name"], s["status"]) for s in self.st["shards"]]
+
+    def _create(self, s, bucket, key, role_arn, prefix, tag):
+        if True:
             r = self.bedrock.create_model_invocation_job(
                 jobName=re.sub(r"[^A-Za-z0-9-]", "-", f"{tag}-{s['name']}")[:63], modelId=BEDROCK_IDS[s["engine"]], roleArn=role_arn,
                 inputDataConfig={"s3InputDataConfig": {"s3Uri": f"s3://{bucket}/{key}", "s3InputFormat": "JSONL"}},
                 outputDataConfig={"s3OutputDataConfig": {"s3Uri": f"s3://{bucket}/{prefix}/out/{s['name']}/"}})
-            s.update(status="submitted", job_arn=r["jobArn"], bucket=bucket, out_prefix=f"{prefix}/out/{s['name']}/")
-            self.save()
-        return [(s["name"], s["status"]) for s in self.st["shards"]]
+            return r
 
     def poll(self):
         for s in self.st["shards"]:
@@ -193,8 +213,8 @@ class Batch:
     def _page_result(self, runner, d, e, got, stats):
         """got: {part: (text, in, out, cache_read, truncated, engine)}. Unusable -> the page is redone in real time (full price); what the batch spent stays on the record."""
         base = dict(id=e["id"], doc_id=d["doc_id"], label=e["label"], page_cls=e["page_cls"], flags=e["flags"])
-        eng = next(iter(got.values()))[5]
-        cost = sum(batch_cost(eng, g[1], g[2], g[3]) for g in got.values())
+        eng = e["engine"]
+        cost = sum(batch_cost(g[5], g[1], g[2], g[3]) for g in got.values())
         i, o = sum(g[1] for g in got.values()), sum(g[2] for g in got.values())
         stats["cache_read_tokens"] += sum(g[3] for g in got.values())
         stats["in_tok"] += i
@@ -209,14 +229,14 @@ class Batch:
             obj = ex.parse_obj(got["x"][0])
             if got["r"][0].strip() and obj is not None:
                 stats["ok"] += 1
-                return PageResult(**base, engine=eng, route_reason="split_table", text=got["r"][0], norm=schemas.normalize(d["doc_cls"], obj), cost=cost, in_tok=i, out_tok=o,
+                return PageResult(**base, engine=eng, route_reason="split", text=got["r"][0], norm=schemas.normalize(d["doc_cls"], obj), cost=cost, in_tok=i, out_tok=o,
                                   calls=[{"engine": eng, "cost_usd": round(cost, 6), "in_tok": i, "out_tok": o, "role": "batch_split"}])
         stats["redo_realtime"] += 1
         p = {"id": e["id"], "path": e["path"]}
         pre = (e["flags"]["handwritten"], e["flags"]["kannada"], e["flags"]["source"], 0.0)
         try:
             if e.get("split"):
-                pr = runner._legacy(base, p, e["engine"], "split_table", d["doc_cls"], self.loader(e["path"]), 0.0, [], [], reason="split_table")
+                pr = runner._legacy(base, p, e["engine"], "split", d["doc_cls"], self.loader(e["path"]), 0.0, [], [], reason="split")
             else:
                 pr = runner.process_page(p, e["label"], e["page_cls"], d["doc_cls"], d["doc_id"], e["with_fields"], force_main=True, pre=pre)
         except CallFailed:

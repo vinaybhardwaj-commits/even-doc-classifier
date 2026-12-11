@@ -261,6 +261,8 @@ def good(cls="DISCHARGE_SUMMARY", cache_read=0):
 
 
 def test_batch_roundtrip_prepare_submit_poll_ingest(tmp_path, env, monkeypatch):
+    for k in pipeline21.COMBINE:
+        monkeypatch.setitem(pipeline21.COMBINE, k, True)      # the config table is editable: exercise the all-combined shape
     monkeypatch.setattr(bt, "MIN_RECORDS", 1)
     engs, meter, lim, runner, deferred, b, o, res, s3 = mk_batch(tmp_path, env, answerer=good(cache_read=500))
     assert engs["sonnet"].calls == [] and engs["opus"].calls == [] and len(deferred) == 3        # nothing real-time: all deferred
@@ -289,6 +291,8 @@ def test_batch_roundtrip_prepare_submit_poll_ingest(tmp_path, env, monkeypatch):
 
 
 def test_batch_bad_records_are_redone_realtime(tmp_path, env, monkeypatch):
+    for k in pipeline21.COMBINE:
+        monkeypatch.setitem(pipeline21.COMBINE, k, True)      # the config table is editable: exercise the all-combined shape
     monkeypatch.setattr(bt, "MIN_RECORDS", 1)
 
     def answerer(rec):
@@ -380,8 +384,8 @@ def test_table_page_on_sonnet_route_uses_two_calls(tmp_path, env):
     jp = {"/x/t.png": grid_jpeg(True), "/x/n.png": grid_jpeg(False), "/x/th.png": grid_jpeg(True)}
     res = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: jp[p], flags="none").run(pages, {i: "DISCHARGE_SUMMARY" for i in ("t", "n", "th")})
     recs = {r["id"]: r for r in pipeline.read_jsonl(o) if r["kind"] == "read"}
-    assert recs["t"]["route_reason"] == "split_table" and recs["n"]["route_reason"] == "printed" and recs["th"]["engine"] == "opus" and recs["th"]["route_reason"] == "handwritten"
-    assert res["table_split"] == 1 and len(engs["sonnet"].calls) == 3 and len(engs["opus"].calls) == 1       # t: read+extract, n: combined; th: one combined on Opus
+    assert recs["t"]["route_reason"] == "split_table" and recs["n"]["route_reason"] == "printed" and recs["th"]["engine"] == "opus" and recs["th"]["route_reason"] == "split_handwritten"
+    assert res["split_table"] == 1 and res["split_handwritten"] == 1 and len(engs["sonnet"].calls) == 4 and len(engs["opus"].calls) == 1   # t: read+extract, n: combined; th: Opus read + Sonnet extract
     assert recs["t"]["text"] == TEXT
 
 
@@ -408,7 +412,7 @@ def test_batch_split_page_two_records_roundtrip(tmp_path, env, monkeypatch):
     runner.f.close()
     recs = pipeline.read_jsonl(o)
     r = next(x for x in recs if x["kind"] == "read")
-    assert stats["ok"] == 1 and stats["redo_realtime"] == 0 and r["text"] == TEXT and r["route_reason"] == "split_table"
+    assert stats["ok"] == 1 and stats["redo_realtime"] == 0 and r["text"] == TEXT and r["route_reason"] == "split"
     assert r["cost_usd"] == pytest.approx(2 * 0.5 * (2000 * 3.0 + 500 * 15.0) / 1e6)
     assert next(x for x in recs if x["kind"] == "extract")["identity"]["patient_name"]["value"] == "Asha Rao"
 
@@ -421,3 +425,34 @@ def test_estimate21_cheaper_than_v2_and_batch_is_half_of_tokens(tmp_path):
     assert v21["realtime_usd_per_1000"]["total"] < v2
     assert v21["batch_usd_per_1000"]["tokens"] == pytest.approx(v21["realtime_usd_per_1000"]["tokens"] / 2, abs=0.01)
     assert v21["batch_usd_per_1000"]["flags"] == v21["realtime_usd_per_1000"]["flags"]
+
+
+def test_default_combine_table_is_printed_only():
+    assert pipeline21.COMBINE == {"printed": True, "handwritten": False, "kannada": False, "table": False}
+    assert [pipeline21.page_type(*a) for a in ((False, False, False), (True, False, False), (False, True, True), (False, False, True))] == ["printed", "handwritten", "kannada", "table"]
+
+
+def test_batch_cli_refuses_without_flag_and_names_the_iam(capsys):
+    from classifier.readextract.__main__ import main
+    assert main(["batch", "poll", "--work", "/nonexistent"]) == 3
+    err = capsys.readouterr().err
+    assert "iam:PassRole" in err and "docs/BEDROCK-BATCH-IAM.md" in err
+
+
+def test_batch_submit_access_denied_gives_clear_error(tmp_path, env, monkeypatch):
+    monkeypatch.setattr(bt, "MIN_RECORDS", 1)
+    engs, meter, lim, runner, deferred, b, o, res, s3 = mk_batch(tmp_path, env)
+
+    def deny(**kw):
+        raise Exception("AccessDeniedException: not authorized to perform: iam:PassRole")
+    b.bedrock.create_model_invocation_job = deny
+    b.prepare(deferred)
+    with pytest.raises(bt.BatchNotPermitted, match="BEDROCK-BATCH-IAM"):
+        b.submit("bkt", "role")
+
+
+def test_batch_hybrid_handwritten_extract_part_goes_to_sonnet_shard(tmp_path, env, monkeypatch):
+    monkeypatch.setattr(bt, "MIN_RECORDS", 1)
+    engs, meter, lim, runner, deferred, b, o, res, s3 = mk_batch(tmp_path, env, pages=[pg("h", doc_id="dh", handwritten=True, kannada=False)])
+    b.prepare(deferred)
+    assert sorted((s["engine"], len(s["rids"])) for s in b.st["shards"]) == [("opus", 1), ("sonnet", 1)]

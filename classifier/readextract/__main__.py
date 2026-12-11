@@ -23,6 +23,7 @@ def main(argv=None):
     b = sub.add_parser("batch", help="Bedrock batch inference for the backlog")
     b.add_argument("step", choices=["prepare", "submit", "poll", "ingest"])
     b.add_argument("--work", required=True, help="directory for shards + batch.json")
+    b.add_argument("--enable-batch", action="store_true", help="required: batch needs an S3 bucket and a service role that this account does not have yet (docs/BEDROCK-BATCH-IAM.md)")
     b.add_argument("--cheap", action="store_true", help="prepare: finish typed pages the Flash reader accepts in real time (off by default)")
     b.add_argument("--pages"); b.add_argument("--labels"); b.add_argument("--out")
     b.add_argument("--bucket"); b.add_argument("--role-arn"); b.add_argument("--max-usd", type=float, default=None)
@@ -49,6 +50,9 @@ def main(argv=None):
 
 
 def batch_main(a):
+    if not a.enable_batch:
+        print(bt.IAM_HELP + "\nPass --enable-batch once that exists.", file=sys.stderr)
+        return 3
     import boto3
     sess = boto3.Session(profile_name=a.profile)
     b = bt.Batch(a.work, pipeline.load_image, s3=sess.client("s3", region_name=a.region), bedrock=sess.client("bedrock", region_name=a.region))
@@ -62,7 +66,11 @@ def batch_main(a):
         res = runner.run(pipeline.read_jsonl(a.pages), {x["id"]: x.get("form_code") or x.get("l1") for x in lab}, {x["id"]: x["l1"] for x in lab if x.get("l1")})
         print(json.dumps({"realtime": res, "batch": b.prepare(deferred)}))
     elif a.step == "submit":
-        print(json.dumps(b.submit(a.bucket, a.role_arn)))
+        try:
+            print(json.dumps(b.submit(a.bucket, a.role_arn)))
+        except bt.BatchNotPermitted as e:
+            print(str(e), file=sys.stderr)
+            return 3
     elif a.step == "poll":
         print(json.dumps(b.poll()))
     else:

@@ -91,7 +91,7 @@ BATCH_DISCOUNT = 0.5         # applies to model tokens; the Flash flag detector 
 
 
 def estimate21(labels_path, hw_codes=(), flags_known=False, table_share=TABLE_SHARE):
-    """Expected USD per 1000 pages for v2.1 (combined call, no cheap reader): real-time and batch."""
+    """Expected USD per 1000 pages for v2.1 hybrid (combined call on printed pages only, v2 two calls elsewhere, no cheap reader): real-time and batch."""
     cnt = {}
     for r in jl(labels_path):
         cls = router.resolve_class(r.get("form_code") or r.get("l1"), r.get("l1"))
@@ -104,13 +104,14 @@ def estimate21(labels_path, hw_codes=(), flags_known=False, table_share=TABLE_SH
             continue
         extracts = router.extract_plan(cls) is not None
         kn = KANNADA_SHARE
+        ex = EXTRACT_USD["sonnet"] if extracts else 0.0      # hybrid: handwritten and Kannada keep the v2 two calls (Opus read + Sonnet extract)
         if hw:
-            per = (1 - kn) * READ_USD["opus_handwritten"] * COMBINED_RATIO["opus"] + kn * READ_USD["opus_kannada"] * COMBINED_RATIO["opus"]
+            per = (1 - kn) * (READ_USD["opus_handwritten"] + ex) + kn * (READ_USD["opus_kannada"] + ex)
         else:
             v2_sonnet = READ_USD["sonnet"] + (EXTRACT_USD["sonnet"] if extracts else 0.0)
             comb = READ_USD["sonnet"] * (COMBINED_RATIO["sonnet"] if extracts else 1.0)
             per_s = table_share * v2_sonnet + (1 - table_share) * comb
-            per = (1 - kn) * per_s + kn * READ_USD["opus_kannada"] * (COMBINED_RATIO["opus"] if extracts else 1.0)
+            per = (1 - kn) * per_s + kn * (READ_USD["opus_kannada"] + ex)
             flags += c * (0 if flags_known else FLAG_USD)
         tok += c * per
     rt = {"tokens": round(tok / n * 1000, 2), "flags": round(flags / n * 1000, 2)}
