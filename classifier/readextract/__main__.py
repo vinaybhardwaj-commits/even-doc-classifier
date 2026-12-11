@@ -19,10 +19,11 @@ def main(argv=None):
     r.add_argument("--flags", choices=["auto", "none"], default="auto", help="auto: page fields, label hints, else Gemini Flash yes/no; none: unknown -> Sonnet")
     r.add_argument("--docai-fallback", action="store_true", help="use Document AI only when the primary reader fails (needs DOCAI_PROCESSOR_ID)")
     r.add_argument("--legacy", action="store_true", help="v2 behaviour: separate READ and EXTRACT calls (no combined call, no cheap reader)")
-    r.add_argument("--no-cheap", action="store_true", help="skip the Gemini Flash first reader (combined call on Sonnet/Opus only)")
+    r.add_argument("--cheap", action="store_true", help="try the Gemini Flash first reader (QC-gated) on typed pages before Sonnet. OFF by default: the 200-page bench says its accepted pages are not within 1 point of Sonnet")
     b = sub.add_parser("batch", help="Bedrock batch inference for the backlog")
     b.add_argument("step", choices=["prepare", "submit", "poll", "ingest"])
     b.add_argument("--work", required=True, help="directory for shards + batch.json")
+    b.add_argument("--cheap", action="store_true", help="prepare: finish typed pages the Flash reader accepts in real time (off by default)")
     b.add_argument("--pages"); b.add_argument("--labels"); b.add_argument("--out")
     b.add_argument("--bucket"); b.add_argument("--role-arn"); b.add_argument("--max-usd", type=float, default=None)
     b.add_argument("--profile", default="page-classifier"); b.add_argument("--region", default="ap-south-1")
@@ -40,7 +41,7 @@ def main(argv=None):
     labels = {x["id"]: x.get("form_code") or x.get("l1") for x in lab}
     l1s = {x["id"]: x["l1"] for x in lab if x.get("l1")}
     R = pipeline.Runner if a.legacy else pipeline21.Runner21
-    kw2 = {} if a.legacy else {"cheap": not a.no_cheap}
+    kw2 = {} if a.legacy else {"cheap": a.cheap}
     res = R(a.out, engines, meter, lim, flags=a.flags, docai=docai, **kw2).run(pages, labels, l1s)
     json.dump(res, open(a.out + ".summary.json", "w"), indent=1)
     print(json.dumps(res))
@@ -57,7 +58,7 @@ def batch_main(a):
         engines = {"sonnet": Bedrock("sonnet", profile=a.profile, region=a.region, **kw), "opus": Bedrock("opus", profile=a.profile, region=a.region, **kw), "gflash": Gemini(**kw)}
         lab = pipeline.read_jsonl(a.labels)
         deferred = []
-        runner = pipeline21.Runner21(a.out, engines, meter, lim, defer=deferred)
+        runner = pipeline21.Runner21(a.out, engines, meter, lim, defer=deferred, cheap=a.cheap)
         res = runner.run(pipeline.read_jsonl(a.pages), {x["id"]: x.get("form_code") or x.get("l1") for x in lab}, {x["id"]: x["l1"] for x in lab if x.get("l1")})
         print(json.dumps({"realtime": res, "batch": b.prepare(deferred)}))
     elif a.step == "submit":

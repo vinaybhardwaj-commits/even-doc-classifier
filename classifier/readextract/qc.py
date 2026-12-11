@@ -31,6 +31,25 @@ def ink_components(jpeg):
     return int(((ar >= 6) & (h < 80) & (w < 120)).sum())
 
 
+TABLE_H, TABLE_V = 35, 40     # long ruled lines (horizontal, vertical) on the page: bench tables 28/30 pages, printed/outside/poor-scan/other 1/150
+
+
+def is_tabular(jpeg):
+    """Ruled-table page. The combined call degrades table-row transcription on these (bench CER 12-15% two-call vs 22-30% combined), so they keep the v2 two calls."""
+    import numpy as np, cv2
+    try:
+        a = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE) if jpeg else None
+    except cv2.error:
+        a = None
+    if a is None:
+        return False
+    b = cv2.adaptiveThreshold(a, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+    h, w = b.shape
+    hk = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(w // 12, 1), 1)))
+    vk = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(h // 25, 1))))
+    return cv2.connectedComponents(hk)[0] - 1 >= TABLE_H and cv2.connectedComponents(vk)[0] - 1 >= TABLE_V
+
+
 def alnum(s):
     return len(re.sub(r"[\W_]", "", s or ""))
 

@@ -75,14 +75,14 @@ def extract_record(doc_id, cls, page_ids, results, reread_ids=()):
 
 
 class Runner21(Runner):
-    def __init__(self, *a, cheap=True, defer=None, **kw):
+    def __init__(self, *a, cheap=False, defer=None, **kw):
         """defer: a list. When given (batch prepare), a document that is not fully accepted by the cheap reader is not sent to the main reader here;
         its per-page routing is appended to `defer` for the batch builder instead."""
         super().__init__(*a, **kw)
         self.defer = defer
         self._pre = {}
         self.cheap = cheap and CHEAP_ENGINE in self.engines
-        self.stats.update({"cheap_tried": 0, "cheap_accepted": 0, "cheap_fallback": 0, "legacy_pages": 0, "cheap_doc_reverted": 0})
+        self.stats.update({"cheap_tried": 0, "cheap_accepted": 0, "cheap_fallback": 0, "legacy_pages": 0, "cheap_doc_reverted": 0, "table_split": 0})
 
     # ---- one page ----------------------------------------------------------------------------------------------
     def process_page(self, page, label, page_cls, doc_cls, doc_id, extracting, jpeg=None, force_main=False, pre=None, defer_main=False):
@@ -96,6 +96,10 @@ class Runner21(Runner):
             r, _ = rd.read_page(self.engines[name], jpeg)
             return PageResult(**base, engine=name, route_reason=why, text=r.text, norm=None, cost=cost + r.cost_usd, in_tok=r.in_tok, out_tok=r.out_tok,
                               latency_s=r.latency_s, calls=[{"engine": name, "cost_usd": round(r.cost_usd, 6), "role": "read_only"}])
+        tabular = name == "sonnet" and not force_main and qc.is_tabular(jpeg)
+        if tabular:   # ruled-table page on the Sonnet route: the v2 two calls (read + extract), measured better on table rows
+            self.bump("table_split")
+            return self._legacy(base, page, name, "split_table", doc_cls, jpeg, cost, calls, qreasons, reason="split_table")
         if self.cheap and not force_main and cheap_eligible(doc_cls, hw, kn):
             self.bump("cheap_tried")
             try:
@@ -128,7 +132,7 @@ class Runner21(Runner):
         self.bump("legacy_pages")
         return self._legacy(base, page, name, why, doc_cls, jpeg, cost, calls, qreasons)
 
-    def _legacy(self, base, page, name, why, doc_cls, jpeg, cost, calls, qreasons):
+    def _legacy(self, base, page, name, why, doc_cls, jpeg, cost, calls, qreasons, reason=None):
         try:
             r, _ = rd.read_page(self.engines[name], jpeg)
             text, eng, i, o, lat = r.text, name, r.in_tok, r.out_tok, r.latency_s
@@ -152,7 +156,7 @@ class Runner21(Runner):
         except CallFailed as e:
             cost += e.cost_usd
             calls.append({"engine": "sonnet", "cost_usd": round(e.cost_usd, 6), "role": "legacy_extract_failed"})
-        return PageResult(**base, engine=eng, route_reason=f"legacy:{why}", text=text, norm=norm, cost=cost, in_tok=i, out_tok=o, latency_s=lat,
+        return PageResult(**base, engine=eng, route_reason=reason or f"legacy:{why}", text=text, norm=norm, cost=cost, in_tok=i, out_tok=o, latency_s=lat,
                           calls=calls, qc_reasons=qreasons, legacy=True)
 
     def _defer_doc(self, doc_id, ps, cls_of, label_of, cls, with_fields, extracting, done_reads):
@@ -160,7 +164,7 @@ class Runner21(Runner):
         todo = self._todo(ps, cls_of, extracting, done_reads)
         for p in todo:
             self._pre[p["id"]] = self.flags_for(p, label_of[p["id"]])
-        if self.cheap and with_fields and todo and all(cheap_eligible(cls, self._pre[p["id"]][0], self._pre[p["id"]][1]) for p in todo):
+        if self.cheap and with_fields and todo and all(cheap_eligible(cls, self._pre[p["id"]][0], self._pre[p["id"]][1]) and not qc.is_tabular(self.loader(p["path"])) for p in todo):
             return False
         self._emit(doc_id, ps, cls_of, label_of, cls, with_fields, extracting, done_reads)
         return True
@@ -176,7 +180,7 @@ class Runner21(Runner):
             name, why = router.read_engine(hw, kn)
             ents.append({"id": p["id"], "path": p["path"], "doc_id": doc_id, "label": label_of[p["id"]], "page_cls": cls_of[p["id"]], "doc_cls": cls,
                          "engine": name, "route_reason": why, "flags": {"handwritten": hw, "kannada": kn, "source": src}, "with_fields": with_fields,
-                         "had_read": p["id"] in done_reads})
+                         "had_read": p["id"] in done_reads, "split": name == "sonnet" and with_fields and qc.is_tabular(self.loader(p["path"]))})
         self.defer.append({"doc_id": doc_id, "doc_cls": cls, "page_ids": [p["id"] for p in ps], "extracting": extracting, "pages": ents})
 
     # ---- one document --------------------------------------------------------------------------------------------

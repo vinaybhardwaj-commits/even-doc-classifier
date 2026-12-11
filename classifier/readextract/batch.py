@@ -23,14 +23,14 @@ def system_for(cls, with_fields):
     return combined.system_prompt(cls) if with_fields else rd.TRANSCRIBE_PROMPT
 
 
-def build_record(rid, system, jpeg, max_tokens=combined.COMBINED_MAX_TOKENS):
+def build_record(rid, system, jpeg, max_tokens=combined.COMBINED_MAX_TOKENS, user_text=combined.USER_TEXT):
     import base64
     return {"recordId": rid, "modelInput": {
         "anthropic_version": "bedrock-2023-05-31", "max_tokens": max_tokens,
         "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],      # constant text, cache point last (only block)
         "messages": [{"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}},
-            {"type": "text", "text": combined.USER_TEXT}]}]}}                                        # no temperature (Anthropic)
+            {"type": "text", "text": user_text}]}]}}                                        # no temperature (Anthropic)
 
 
 def parse_output(line):
@@ -77,10 +77,17 @@ class Batch:
         n0 = len(self.st["shards"])
         for eng, ents in by_engine.items():
             cur, size = None, 0
-            for e in ents:
+            for e, part in ((e, part) for e in ents for part in (("r", "x") if e.get("split") else ("c",))):
                 rid = f"R{self.st['next_rid']:010d}"
                 self.st["next_rid"] += 1
-                rec = json.dumps(build_record(rid, system_for(e["doc_cls"], e["with_fields"]), self.loader(e["path"]), combined.COMBINED_MAX_TOKENS if e["with_fields"] else 8000))
+                jpeg = self.loader(e["path"])
+                if part == "c":
+                    rec = build_record(rid, system_for(e["doc_cls"], e["with_fields"]), jpeg, combined.COMBINED_MAX_TOKENS if e["with_fields"] else 8000)
+                elif part == "r":     # ruled-table page: the v2 two calls, as two records
+                    rec = build_record(rid, rd.TRANSCRIBE_PROMPT, jpeg, 8000)
+                else:
+                    rec = build_record(rid, schemas.system_prompt(e["doc_cls"]), jpeg, ex.EXTRACT_MAX_TOKENS, "Extract the fields from these pages.")
+                rec = json.dumps(rec)
                 if cur is None or len(cur["rids"]) >= max_records or size + len(rec) > max_bytes:
                     if cur:
                         self.st["shards"].append(cur)
@@ -91,7 +98,7 @@ class Batch:
                     f.write(rec + "\n")
                 size += len(rec) + 1
                 cur["rids"].append(rid)
-                cur["map"][rid] = e["id"]
+                cur["map"][rid] = f"{e['id']}|{part}"
             if cur:
                 self.st["shards"].append(cur)
         self.save()
@@ -147,17 +154,16 @@ class Batch:
                 if rid not in s["map"]:
                     continue
                 seen.add(rid)
-                pend[s["map"][rid]] = (text, i, o, cr, trunc, s["engine"])
+                pend[tuple(s["map"][rid].rsplit("|", 1))] = (text, i, o, cr, trunc, s["engine"])
             s["seen"] = len(seen)
         for d in self.st["docs"].values():
             if d.get("written"):
                 continue
-            if not all(e["id"] in pend for e in d["pages"]):
+            if not all((e["id"], part) in pend for e in d["pages"] for part in self._parts(e)):
                 continue   # shard of this document is not finished yet
             results, ok = [], True
             for e in d["pages"]:
-                text, i, o, cr, trunc, eng = pend[e["id"]]
-                pr = self._page_result(runner, d, e, text, i, o, cr, trunc, eng, stats)
+                pr = self._page_result(runner, d, e, {part: pend[(e["id"], part)] for part in self._parts(e)}, stats)
                 if pr is None:
                     ok = False
                     break
@@ -175,33 +181,44 @@ class Batch:
             stats["docs_written"] += 1
         page_doc = {e["id"]: d for d in self.st["docs"].values() for e in d["pages"]}
         for s in self.st["shards"]:
-            if s["status"] in DONE and all(page_doc[p].get("written") for p in s["map"].values()):
+            if s["status"] in DONE and all(page_doc[v.rsplit("|", 1)[0]].get("written") for v in s["map"].values()):
                 s["ingested"] = True
         self.save()
         return stats
 
-    def _page_result(self, runner, d, e, text, i, o, cr, trunc, eng, stats):
+    @staticmethod
+    def _parts(e):
+        return ("r", "x") if e.get("split") else ("c",)
+
+    def _page_result(self, runner, d, e, got, stats):
+        """got: {part: (text, in, out, cache_read, truncated, engine)}. Unusable -> the page is redone in real time (full price); what the batch spent stays on the record."""
         base = dict(id=e["id"], doc_id=d["doc_id"], label=e["label"], page_cls=e["page_cls"], flags=e["flags"])
-        cost = batch_cost(eng, i, o, cr)
-        stats["cache_read_tokens"] += cr
+        eng = next(iter(got.values()))[5]
+        cost = sum(batch_cost(eng, g[1], g[2], g[3]) for g in got.values())
+        i, o = sum(g[1] for g in got.values()), sum(g[2] for g in got.values())
+        stats["cache_read_tokens"] += sum(g[3] for g in got.values())
         stats["in_tok"] += i
-        if text is not None and not trunc:
-            if e["with_fields"]:
-                parsed = combined.parse_combined(text)
-                if parsed:
-                    stats["ok"] += 1
-                    return PageResult(**base, engine=eng, route_reason=e["route_reason"], text=parsed[0], norm=schemas.normalize(d["doc_cls"], parsed[1]), cost=cost,
-                                      in_tok=i, out_tok=o, calls=[{"engine": eng, "cost_usd": round(cost, 6), "in_tok": i, "out_tok": o, "role": "batch"}])
-            elif text.strip():
+        usable = all(g[0] is not None and not g[4] for g in got.values())
+        if usable and "c" in got:
+            parsed = combined.parse_combined(got["c"][0]) if e["with_fields"] else (got["c"][0], None) if got["c"][0].strip() else None
+            if parsed:
                 stats["ok"] += 1
-                return PageResult(**base, engine=eng, route_reason=e["route_reason"], text=text, norm=None, cost=cost, in_tok=i, out_tok=o,
-                                  calls=[{"engine": eng, "cost_usd": round(cost, 6), "role": "batch_read_only"}])
-        # errored / cut off / malformed: redo this page in real time on the same reader (full price), keep what the batch record cost
+                return PageResult(**base, engine=eng, route_reason=e["route_reason"], text=parsed[0], norm=schemas.normalize(d["doc_cls"], parsed[1]) if e["with_fields"] else None,
+                                  cost=cost, in_tok=i, out_tok=o, calls=[{"engine": eng, "cost_usd": round(cost, 6), "in_tok": i, "out_tok": o, "role": "batch" if e["with_fields"] else "batch_read_only"}])
+        elif usable:
+            obj = ex.parse_obj(got["x"][0])
+            if got["r"][0].strip() and obj is not None:
+                stats["ok"] += 1
+                return PageResult(**base, engine=eng, route_reason="split_table", text=got["r"][0], norm=schemas.normalize(d["doc_cls"], obj), cost=cost, in_tok=i, out_tok=o,
+                                  calls=[{"engine": eng, "cost_usd": round(cost, 6), "in_tok": i, "out_tok": o, "role": "batch_split"}])
         stats["redo_realtime"] += 1
         p = {"id": e["id"], "path": e["path"]}
+        pre = (e["flags"]["handwritten"], e["flags"]["kannada"], e["flags"]["source"], 0.0)
         try:
-            pr = runner.process_page(p, e["label"], e["page_cls"], d["doc_cls"], d["doc_id"], e["with_fields"], force_main=True,
-                                     pre=(e["flags"]["handwritten"], e["flags"]["kannada"], e["flags"]["source"], 0.0))
+            if e.get("split"):
+                pr = runner._legacy(base, p, e["engine"], "split_table", d["doc_cls"], self.loader(e["path"]), 0.0, [], [], reason="split_table")
+            else:
+                pr = runner.process_page(p, e["label"], e["page_cls"], d["doc_cls"], d["doc_id"], e["with_fields"], force_main=True, pre=pre)
         except CallFailed:
             return None
         pr.cost += cost

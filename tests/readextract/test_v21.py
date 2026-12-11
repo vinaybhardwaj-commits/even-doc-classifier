@@ -245,7 +245,7 @@ def mk_batch(tmp_path, env, n=3, answerer=None, status="Completed", pages=None):
     o = str(tmp_path / "o.jsonl")
     pages = pages or [pg(f"p{i}", doc_id=f"d{i}", handwritten=(i % 2 == 0), kannada=False) for i in range(n)]
     labels = {p["id"]: "DISCHARGE_SUMMARY" for p in pages}
-    runner = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: p.encode(), defer=deferred, flags="none")
+    runner = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: p.encode(), defer=deferred, flags="none", cheap=True)
     res = runner.run(pages, labels)
     s3 = FakeS3()
     b = bt.Batch(str(tmp_path / "work"), lambda p: p.encode(), s3=s3, bedrock=FakeBedrock(s3, status, answerer))
@@ -331,7 +331,7 @@ def test_batch_prepare_keeps_cheap_accepted_docs_realtime(tmp_path, env, monkeyp
     engs, meter, lim = mk(env)
     deferred = []
     o = str(tmp_path / "o.jsonl")
-    res = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: p.encode(), defer=deferred, flags="none").run(pages, {"t": "LAB_REPORT", "h": "LAB_REPORT"})
+    res = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: p.encode(), defer=deferred, flags="none", cheap=True).run(pages, {"t": "LAB_REPORT", "h": "LAB_REPORT"})
     recs = pipeline.read_jsonl(o)
     assert [d["doc_id"] for d in deferred] == ["dh"] and {r["id"] for r in recs if r["kind"] == "read"} == {"t"}
     assert engs["sonnet"].calls == [] and len(engs["gflash"].calls) == 1
@@ -343,3 +343,71 @@ def test_batch_state_survives_restart(tmp_path, env, monkeypatch):
     b.prepare(deferred); b.submit("bkt", "role")
     b2 = bt.Batch(str(tmp_path / "work"), lambda p: p.encode(), s3=s3, bedrock=b.bedrock)
     assert b2.st == b.st and b2.prepare(deferred)["records"] == 0                    # nothing duplicated
+
+
+# ---- ruled-table pages keep the two-call path -----------------------------------------------------------------------------
+def grid_jpeg(table=True):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (1200, 1600), "white")
+    d = ImageDraw.Draw(im)
+    if table:
+        for k in range(45):
+            d.line([(50, 60 + k * 33), (1150, 60 + k * 33)], fill="black", width=2)
+        for k in range(50):
+            d.line([(50 + k * 22, 60), (50 + k * 22, 1540)], fill="black", width=2)
+    for k in range(30):
+        d.text((60, 100 + k * 40), "Hemoglobin 12.1 g/dL normal", fill="black")
+    b = io.BytesIO()
+    im.save(b, "JPEG")
+    return b.getvalue()
+
+
+def test_is_tabular_detects_ruled_grids_only():
+    assert qc.is_tabular(grid_jpeg(True)) and not qc.is_tabular(grid_jpeg(False)) and not qc.is_tabular(b"")
+
+
+def split_resp(system, images, user, n):
+    if system == rd.TRANSCRIBE_PROMPT:
+        return TEXT
+    c = cls_of_system(system)
+    return answer(c, TEXT) if c else doc_json("DISCHARGE_SUMMARY")      # v2 extract prompt -> bare JSON
+
+
+def test_table_page_on_sonnet_route_uses_two_calls(tmp_path, env):
+    engs, meter, lim = mk(env, split_resp)
+    o = str(tmp_path / "o.jsonl")
+    pages = [pg("t", handwritten=False, kannada=False), pg("n", handwritten=False, kannada=False), pg("th", handwritten=True, kannada=False)]
+    jp = {"/x/t.png": grid_jpeg(True), "/x/n.png": grid_jpeg(False), "/x/th.png": grid_jpeg(True)}
+    res = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: jp[p], flags="none").run(pages, {i: "DISCHARGE_SUMMARY" for i in ("t", "n", "th")})
+    recs = {r["id"]: r for r in pipeline.read_jsonl(o) if r["kind"] == "read"}
+    assert recs["t"]["route_reason"] == "split_table" and recs["n"]["route_reason"] == "printed" and recs["th"]["engine"] == "opus" and recs["th"]["route_reason"] == "handwritten"
+    assert res["table_split"] == 1 and len(engs["sonnet"].calls) == 3 and len(engs["opus"].calls) == 1       # t: read+extract, n: combined; th: one combined on Opus
+    assert recs["t"]["text"] == TEXT
+
+
+def test_batch_split_page_two_records_roundtrip(tmp_path, env, monkeypatch):
+    monkeypatch.setattr(bt, "MIN_RECORDS", 1)
+    engs, meter, lim = mk(env, split_resp)
+    o = str(tmp_path / "o.jsonl")
+    deferred = []
+    jp = {"/x/t.png": grid_jpeg(True)}
+    runner = pipeline21.Runner21(o, engs, meter, lim, loader=lambda p: jp[p], flags="none", defer=deferred)
+    runner.run([pg("t", handwritten=False, kannada=False)], {"t": "DISCHARGE_SUMMARY"})
+    assert engs["sonnet"].calls == [] and deferred[0]["pages"][0]["split"] is True
+    s3 = FakeS3()
+
+    def answerer(rec):
+        sysd = rec["modelInput"]["system"][0]["text"]
+        txt = TEXT if sysd == rd.TRANSCRIBE_PROMPT else doc_json("DISCHARGE_SUMMARY")
+        return {"recordId": rec["recordId"], "modelOutput": {"content": [{"type": "text", "text": txt}], "stop_reason": "end_turn", "usage": {"input_tokens": 2000, "output_tokens": 500}}}
+    b = bt.Batch(str(tmp_path / "work"), lambda p: jp[p], s3=s3, bedrock=FakeBedrock(s3, "Completed", answerer))
+    assert b.prepare(deferred)["records"] == 2
+    b.submit("bkt", "role"); b.poll()
+    runner.f = open(o, "a")
+    stats = b.ingest(runner, runner.write)
+    runner.f.close()
+    recs = pipeline.read_jsonl(o)
+    r = next(x for x in recs if x["kind"] == "read")
+    assert stats["ok"] == 1 and stats["redo_realtime"] == 0 and r["text"] == TEXT and r["route_reason"] == "split_table"
+    assert r["cost_usd"] == pytest.approx(2 * 0.5 * (2000 * 3.0 + 500 * 15.0) / 1e6)
+    assert next(x for x in recs if x["kind"] == "extract")["identity"]["patient_name"]["value"] == "Asha Rao"
