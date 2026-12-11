@@ -10,3 +10,4 @@ pillow-heif
 pydicom
 reportlab
 python-docx
+rapidfuzz
