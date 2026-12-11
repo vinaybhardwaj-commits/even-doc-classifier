@@ -66,7 +66,8 @@ def verify(ev, ind, reg, cfg):
     if not contra:
         ok, _ = S.age_check(ev, ind, cfg)
         if ok is False: contra = "age_contradiction"
-    return {"name": nm, "contra": contra}
+    other = nm == "agree" and any(not any(N.name_agrees(n, rn) for rn in ind["names"]) for n in usable)
+    return {"name": nm, "contra": contra, "other_name": other}
 
 
 def _rec(f, status, reason="", ind=None, rung="", flags=()):
@@ -166,6 +167,7 @@ def link_b(files, ids, reg, cfg=None):
         if s == "linked" and isinstance(anchor[f["batch"]], dict):
             ev = ev_of(f); v = verify(ev, ind, reg, cfg)
             rung = "B-name" if v["name"] == "agree" else "B-folder"
+            if v["other_name"]: flags.append("other_page_name_disagrees")      # audit: linked on one agreeing name, another page names someone else
         elif s == "linked": rung, flags = "B-search", ["not_in_kx_search"]
         else: rung = ""
         recs.append(_rec(f, s, reason, ind, rung, flags))
@@ -197,6 +199,29 @@ def combine(recs_a, recs_b):
     return out, dict(cnt)
 
 
+def propagate_twins(final, files):
+    """Byte-identical copies (same sha256) whose every path sits under the SAME top-level AH folder share one identity read, so one
+    copy's link is given to the unlinked copies. Never across folders, and never when the linked copies name different patients
+    or a copy is an `ab_disagree`. -> (records, count propagated)"""
+    by = defaultdict(list)
+    for f in files: by[f["sha256"]].append(f["file"])
+    top = {f["file"]: f["batch"] for f in files}
+    R = {r["file"]: r for r in final}
+    n = 0
+    for sha, fs in by.items():
+        if len(fs) < 2 or len({top[x] for x in fs}) != 1: continue
+        linked = [R[x] for x in fs if R[x]["status"] == "linked"]
+        if not linked or len({r["individual_id"] for r in linked}) != 1: continue
+        if any((R[x].get("reasons") or [""])[0] == "ab_disagree" for x in fs): continue
+        src = linked[0]
+        for x in fs:
+            if R[x]["status"] != "linked":
+                R[x].update(status="linked", patient_uhid=src["patient_uhid"], individual_id=src["individual_id"], rung="TWIN", reasons=[],
+                            admission_match_by=src.get("admission_match_by"), paths=R[x].get("paths", "none") + "+twin")
+                R[x]["flags"] = sorted(set(R[x].get("flags", [])) | {"propagated_twin"}); n += 1
+    return final, n
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m classifier.resolver.folder_anchor")
     for k in ("files", "identity", "registry", "out-dir"): ap.add_argument("--" + k, required=True)
@@ -215,6 +240,8 @@ def main(argv=None):
     if a.results_a:
         recs_a = [json.loads(l) for l in open(a.results_a) if l.strip()]
         final, cnt = combine(recs_a, recs_b)
+        final, ntwin = propagate_twins(final, files)
+        cnt["propagated_twins"] = ntwin
         w("results_ab.jsonl", final)
         summ.update(a_linked=sum(r["status"] == "linked" for r in recs_a), overlap_counts=cnt,
                     final_linked=sum(r["status"] == "linked" for r in final))

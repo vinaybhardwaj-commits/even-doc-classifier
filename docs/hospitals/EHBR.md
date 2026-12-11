@@ -20,7 +20,9 @@ Scans, folder names and vendors write it many ways: `AH2122-000417`, `AH2122_417
 Near-miss (OCR confusion) matching works on the canonical form: edits apply to the 6-digit sequence only, the FY must match
 exactly (`uhid.near_misses`, `uhid.equivalent`). Same table and budget as `UHID-`.
 
-## Path B: folder-number anchor, page-verified (`classifier/resolver/folder_anchor.py`)
+## Path B: folder-number anchor, page-verified
+
+Folder level: every EHBR path is `<AH-folder>/<numeric subfolder>/<file>` (a few `<AH>/<AH>/<file>`). The TOP-level folder is the AH number (406 folders, 353 in the registry); key on `rel.split('/')[0]`, never the first two components. (`classifier/resolver/folder_anchor.py`)
 
 Independent of the resolver ladder (Path A); run both and compare (`python -m classifier.resolver.folder_anchor ... --results-a results.jsonl`).
 The AH folder number picks the candidate individual; a file links only when a non-relationship page name agrees with the registry name,
@@ -79,6 +81,9 @@ be used to pick a patient.
   (206 by page UHID, 31 by folder family), all `pre_kx_altius`. 1,151 stay unlinked at `mixed_identity` (pages of one scan read
   different UHIDs/names), so recall is limited by page-level mixing, not by the UHID convention. In AH-named folders, page-linked
   UHIDs agree with the folder number every time (14 of 14 folders, 0 disagree).
-* 2026-12-11 (Path B, same 1,669 paths): this export holds only 30 AH-named folders = 116 files, every one a byte-identical twin of a file in
-  a numeric-named folder (which Path B does not cover). B linked 69 of the 116; A linked 237 overall; both agree on 23, A only 214, B only 46
-  (41 of those A refused as mixed_pages), 0 A/B disagreements. Final A+B: 283 linked.
+* 2026-12-11 (Path B, folder re-keyed on the top-level AH folder, 406 folders / 1,669 paths): A linked 236 (206 page UHID, 30 family);
+  B linked 966 (B-name 952, B-search 12, B-folder 2); both agree 198, A only 38, B only 768, neither 665, A/B disagreements 0; final A+B 1,004.
+  711 of B's links carry `other_page_name_disagrees` (linked on one agreeing name while another page names someone else): audit these first.
+  A's `mixed_identity` (1,152): 1,051 are page-conflict files. Files containing each trigger: IP number differs between pages 736 (a chart
+  spanning several admissions), garbled/unregistered UHID read 416, another registered person's UHID 354, name differs 197+ (neither name is the
+  folder patient's: reading variance, relatives, doctors), 87 first page differs from folder patient; a 'Dr' name only 6. Detail: link-altius/mixed_identity_causes.txt.

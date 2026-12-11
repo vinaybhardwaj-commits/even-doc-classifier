@@ -114,3 +114,17 @@ def test_combine_flags_disagreements():
     assert d["z"]["status"] == "linked" and d["z"]["paths"] == "A"
     assert d["w"]["status"] == "linked" and d["w"]["paths"] == "B" and "linked_by_path_b_only" in d["w"]["flags"]
     assert cnt == {"both_agree": 1, "disagree": 1, "a_only": 1, "b_only": 1}
+
+
+def test_twin_propagation_only_inside_one_top_folder():
+    fin = lambda f, st, i=None: {"file": f, "status": st, "individual_id": i, "patient_uhid": i, "flags": [], "reasons": [], "paths": "A" if i else "none"}
+    files = [{"file": "x1", "sha256": "S", "batch": "T1"}, {"file": "x2", "sha256": "S", "batch": "T1"},
+             {"file": "y1", "sha256": "U", "batch": "T1"}, {"file": "y2", "sha256": "U", "batch": "T2"},
+             {"file": "z1", "sha256": "V", "batch": "T1"}, {"file": "z2", "sha256": "V", "batch": "T1"}]
+    final = [fin("x1", "linked", "p1"), fin("x2", "unresolved"), fin("y1", "linked", "p1"), fin("y2", "unresolved"),
+             fin("z1", "linked", "p1"), fin("z2", "linked", "p2")]
+    out, n = FA.propagate_twins(final, files)
+    d = {r["file"]: r for r in out}
+    assert n == 1 and d["x2"]["status"] == "linked" and d["x2"]["individual_id"] == "p1" and "propagated_twin" in d["x2"]["flags"]
+    assert d["y2"]["status"] == "unresolved"                                  # copies under two different top folders: never
+    assert d["z1"]["individual_id"] == "p1" and d["z2"]["individual_id"] == "p2"
