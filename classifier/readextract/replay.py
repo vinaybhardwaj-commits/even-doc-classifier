@@ -81,3 +81,41 @@ if __name__ == "__main__":
     if len(sys.argv) > 2:
         from classifier.ocr.sample import STRATA
         print(json.dumps(estimate(sys.argv[2], hw_codes=set(STRATA["handwritten"][1])), indent=1))
+
+
+# ---- v2.1 $/1000 ------------------------------------------------------------------------------------------------------
+# Measured on the 46-page pilot (Sonnet/Opus combined call vs the v2 READ-only call on the same pages): combined / read cost ratio.
+COMBINED_RATIO = {"sonnet": 1.10, "opus": 1.08}
+TABLE_SHARE = 0.12           # share of Sonnet-route pages the ruled-table detector sends down the v2 two-call path (400 random EHRC pages)
+BATCH_DISCOUNT = 0.5         # applies to model tokens; the Flash flag detector stays real-time. Batch prompt caching: unverified, none assumed (real-time prefix < 1024 tokens: no caching either)
+
+
+def estimate21(labels_path, hw_codes=(), flags_known=False, table_share=TABLE_SHARE):
+    """Expected USD per 1000 pages for v2.1 hybrid (combined call on printed pages only, v2 two calls elsewhere, no cheap reader): real-time and batch."""
+    cnt = {}
+    for r in jl(labels_path):
+        cls = router.resolve_class(r.get("form_code") or r.get("l1"), r.get("l1"))
+        hw = bool(router.label_hints(r.get("form_code"))) or r.get("form_code") in hw_codes
+        cnt[(cls, hw)] = cnt.get((cls, hw), 0) + 1
+    n = sum(cnt.values())
+    tok = flags = 0.0
+    for (cls, hw), c in cnt.items():
+        if not router.reads(cls):
+            continue
+        extracts = router.extract_plan(cls) is not None
+        kn = KANNADA_SHARE
+        ex = EXTRACT_USD["sonnet"] if extracts else 0.0      # hybrid: handwritten and Kannada keep the v2 two calls (Opus read + Sonnet extract)
+        if hw:
+            per = (1 - kn) * (READ_USD["opus_handwritten"] + ex) + kn * (READ_USD["opus_kannada"] + ex)
+        else:
+            v2_sonnet = READ_USD["sonnet"] + (EXTRACT_USD["sonnet"] if extracts else 0.0)
+            comb = READ_USD["sonnet"] * (COMBINED_RATIO["sonnet"] if extracts else 1.0)
+            per_s = table_share * v2_sonnet + (1 - table_share) * comb
+            per = (1 - kn) * per_s + kn * (READ_USD["opus_kannada"] + ex)
+            flags += c * (0 if flags_known else FLAG_USD)
+        tok += c * per
+    rt = {"tokens": round(tok / n * 1000, 2), "flags": round(flags / n * 1000, 2)}
+    rt["total"] = round(rt["tokens"] + rt["flags"], 2)
+    bt = {"tokens": round(tok / n * 1000 * BATCH_DISCOUNT, 2), "flags": rt["flags"]}
+    bt["total"] = round(bt["tokens"] + bt["flags"], 2)
+    return {"pages": n, "realtime_usd_per_1000": rt, "batch_usd_per_1000": bt}
