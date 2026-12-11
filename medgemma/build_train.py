@@ -2,7 +2,7 @@
 Split by FILE. Every bench page and every page from a bench file (OCR bake-off sample, docs-api sample, and any file in the ocr/docs-api pools' sample ids) is excluded.
   python medgemma/build_train.py [target_pages=5000] [val_files=60]
 Numbers-only summary printed. Examples: READ (TRANSCRIBE_PROMPT -> teacher text) for every page; EXTRACT (v2 class prompt -> teacher JSON) for single-page documents."""
-import os, sys, json, random, collections, hashlib, io
+import os, sys, json, random, collections, hashlib, io, re
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from PIL import Image
 from classifier.ocr.engines import TRANSCRIBE_PROMPT
@@ -19,6 +19,35 @@ def bench_files():
 
 def jl(p): return [json.loads(l) for l in open(p)]
 
+def ingest_teach(pages_out):
+    """~/rcr/teach/out_NN.jsonl (Max lanes: page_id, engine, transcription, fields, identity) -> rx-style read/extract records. Pages whose image is not under rx/pages or routed/pages are skipped."""
+    import glob
+    from classifier.readextract import router
+    meta = json.load(open(f"{H}/rcr/teach/backlog_meta.json")) if os.path.exists(f"{H}/rcr/teach/backlog_meta.json") else {}
+    shard = {}
+    for f in glob.glob(f"{H}/rcr/teach/shard_*.json"):
+        for x in json.load(open(f)): shard[(x["sha256"], x["page"])] = x["form_code"]
+    reads, ext = {}, {}
+    for f in sorted(glob.glob(f"{H}/rcr/teach/out_*.jsonl")):
+        for l in open(f):
+            try: r = json.loads(l)
+            except Exception: continue
+            i = r.get("page_id", "")
+            if i.endswith(tuple(f"_s{k}" for k in range(10))) or not r.get("transcription"): continue
+            path = next((p for p in (f"{H}/rcr/rx/pages/{i}.png", f"{H}/rcr/routed/pages/{i}.png") if os.path.exists(p)), None)
+            if not path: continue
+            sha, pg = i.rsplit("_", 1)
+            form = (meta.get(i) or {}).get("form") or shard.get((sha, int(pg)))
+            cls = router.resolve_class(form) if form else "OTHER"
+            tx = r["transcription"]
+            kn = bool(re.search("[\u0c80-\u0cff]", tx)); hw = bool(router.label_hints(form).get("handwritten")) if form else False
+            pages_out[i] = {"id": i, "path": path, "file": sha}
+            reads[i] = {"kind": "read", "id": i, "text": tx, "cls": cls, "flags": {"handwritten": hw, "kannada": kn}}
+            if isinstance(r.get("identity"), dict) and isinstance(r.get("fields"), dict) and cls in rs.CLASS_FIELDS:
+                n = rs.normalize(cls, {"identity": r["identity"], "fields": r["fields"]})
+                ext[i] = {"kind": "extract", "cls": cls, "page_ids": [i], "identity": {k: {"value": v} for k, v in n["identity"].items()}, "fields": {k: {"value": v} for k, v in n["fields"].items()}}
+    return reads, ext
+
 def main(target=5000, val_files=60):
     bf = bench_files(); bf16 = {x[:16] for x in bf}
     pages = {}
@@ -28,12 +57,14 @@ def main(target=5000, val_files=60):
             for r in jl(p): pages[r["id"]] = r
     rows = jl(f"{H}/rcr/rx/rx.jsonl")
     import glob
-    for tf in glob.glob(f"{H}/rcr/teach/*.jsonl"):   # round-2 teacher pages from other lanes (same schema; their pages must also appear in a rx/in/*.pages.jsonl-style file or carry a path)
-        rows += jl(tf)
+    teach_reads, teach_ext = ingest_teach(pages_extra := {})
+    pages.update(pages_extra)
     reads = {}
     for r in rows:
         if r["kind"] == "read" and r.get("text") and r["id"] in pages: reads[r["id"]] = r
+    reads.update(teach_reads)
     ext = {}
+    ext.update(teach_ext)
     for r in rows:
         if r["kind"] == "extract" and len(r["page_ids"]) == 1: ext[r["page_ids"][0]] = r
     def fsha(i): return pages[i]["file"]
