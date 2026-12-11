@@ -222,3 +222,10 @@ def test_bare_registered_uhid_misread_does_not_block_family():
     # a page UHID that lands on another registered patient but with no name on the page is a possible misread, not a second patient
     recs = run([("a", "F1", idrow(sha="a")), ("c", "F1", idrow(uhid="UHID-700007", name="", age_sex="", sha="c")), ("b", "F1", {"sha256": "b", "pages": [pg(1)]})])
     assert recs["b"]["rung_verdicts"]["FAMILY"].get("reason") != "folder_holds_other_uhid"
+
+
+def test_family_date_check_uses_earlier_reads_too():
+    row = idrow(uhid="", name="", sha="b")
+    row["pages"][0]["document_date"] = ""
+    row["reads"] = [{"uhid": "", "patient_name": "", "document_date": ""}, {"uhid": "", "patient_name": "", "document_date": "2021-01-02"}]
+    assert fam(row)["b"]["rung_verdicts"]["FAMILY"]["reason"] == "date_outside_admissions"

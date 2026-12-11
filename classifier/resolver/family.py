@@ -40,7 +40,7 @@ def check(f, folder_ind, reg, folder_dates, cfg):
             if not misread: bad = "different_uhid_on_page"
         if n and not N.has_relationship(n) and N.name_tokens(n) and folder_ind["names"] and not any(name_ok(n, nm) for nm in folder_ind["names"]):
             bad = bad or "different_name_on_page"
-    d = next((x for x in (N.parse_date(p.get("document_date")) for p in ev["pages"]) if x), None)      # first date in page order
+    d = next((x for x in (N.parse_date(p.get("document_date")) for p in list(reads) + list(ev["pages"])) if x), None)   # first date read (earlier passes first)
     if d:
         W = timedelta(days=cfg["family_date_slack_days"])
         in_adm = any(v["start"] and v["start"] - W <= d <= (v["end"] or v["start"]) + W for v in folder_ind["visits"])
