@@ -35,22 +35,22 @@ def canon(prefix, body): return prefix + body
 
 @lru_cache(maxsize=4096)
 def _expand(body, ops_left):
-    """All bodies reachable by <=ops_left edits: confusable substitution, deletion, insertion of any digit."""
-    seen = {body: 0}
-    frontier = {body}
-    for step in range(1, ops_left + 1):
-        nxt = set()
-        for b in frontier:
-            for i, ch in enumerate(b):
-                for alt in CONFUSABLE.get(ch, ()):
-                    nxt.add(b[:i] + alt + b[i + 1:])
-                nxt.add(b[:i] + b[i + 1:])
-            for i in range(len(b) + 1):
-                for d in "0123456789":
-                    nxt.add(b[:i] + d + b[i:])
-        for b in nxt:
-            if b not in seen: seen[b] = step
-        frontier = nxt
+    """Bodies reachable by <=ops_left edits. Substitution only from the confusion table, each position at most once (no
+    chains like 2->7->1); at most ONE length change (a dropped digit = insert any digit, or a doubled digit = delete one of
+    two equal neighbours), so delete+insert can never act as an arbitrary substitution and a transposition is never a
+    'confusion'. -> {variant: ops}"""
+    seen = {}
+    starts = [(body, 0)]
+    if ops_left >= 1:
+        starts += [(body[:i] + body[i + 1:], 1) for i in range(1, len(body)) if body[i] == body[i - 1]]
+        starts += [(body[:i] + d + body[i:], 1) for i in range(len(body) + 1) for d in "0123456789"]
+    def subs(b, pos0, left, cost):
+        if b not in seen or cost < seen[b]: seen[b] = cost
+        if left == 0: return
+        for i in range(pos0, len(b)):
+            for alt in CONFUSABLE.get(b[i], ()):
+                subs(b[:i] + alt + b[i + 1:], i + 1, left - 1, cost + 1)
+    for b, c in starts: subs(b, 0, ops_left - c, c)
     return seen
 
 
@@ -85,7 +85,9 @@ def near_misses(raw, known, max_ops=2, min_digits=5):
 
 
 def equivalent(u1, u2, max_ops=2):
-    """True if two normalised UHIDs are equal or within confusion distance (used for page-conflict checks)."""
+    """True if two normalised UHIDs are equal or differ only by <=max_ops table substitutions (same length)."""
     if not u1 or not u2: return False
     if u1 == u2: return True
-    return u2 in near_misses(u1, {u2}, max_ops, min_digits=4)
+    if len(u1) != len(u2): return False
+    diff = [(a, b) for a, b in zip(u1, u2) if a != b]
+    return len(diff) <= max_ops and all(b in CONFUSABLE.get(a, ()) for a, b in diff)

@@ -85,11 +85,11 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     w, parts, blocks = cfg["w"], [], []
     def add(feat, key, note=""):
         parts.append({"feature": feat, "weight": w[key], "note": note})
-    anchor = False
+    anchor, exact_uhid = False, False
     # --- UHID ---
     if ev["uhids"] or ev["uhid_raw"]:
         if any(u in ind["uhids"] for u in ev["uhids"]):
-            add("uhid", "uhid_exact", "exact"); anchor = True
+            add("uhid", "uhid_exact", "exact"); anchor = exact_uhid = True
         else:
             best = None
             for raw in ev["uhid_raw"]:
@@ -135,7 +135,8 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     if ev["outside"]: blocks.append("outside_record")
     if sibling_agree: add("sibling", "sibling_agree", "sibling files link here")
     return {"individual_id": ind["individual_id"], "uhid": ind["kx_uhid"], "score": round(sum(p["weight"] for p in parts), 3),
-            "parts": parts, "anchor": anchor or ip_anchor, "name_ok": name_ok, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
+            "parts": parts, "anchor": anchor or ip_anchor, "page_anchor": anchor or ip_anchor, "exact_uhid": exact_uhid, "ip_anchor": ip_anchor,
+            "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "name_ok": name_ok, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
 
 
 def rank(ev, reg, cfg, sibling_ids=()):
@@ -158,6 +159,8 @@ def r2_verdict(cands, cfg):
     if cfg["require_anchor"] and not top["anchor"]: return {**base, "link": False, "reason": "no_anchor"}
     if cfg["require_name_agree"] and not top["name_ok"]:
         return {**base, "link": False, "reason": "relationship_name" if top["name_label"] == "rel_mismatch" else "name_not_agreed"}
+    if cfg.get("confusable_needs_ip_or_date") and not top["exact_uhid"] and not top["ip_anchor"] and not top["date_ok"]:
+        return {**base, "link": False, "reason": "confusable_needs_corroboration"}
     if top["score"] < cfg["T_link"]: return {**base, "link": False, "reason": "low_score"}
     if margin < cfg["T_margin"]: return {**base, "link": False, "reason": "low_margin"}
     return {**base, "link": True, "reason": ""}

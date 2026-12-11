@@ -34,7 +34,7 @@ def test_r2_misread_uhid_corrected():
 
 
 def test_r2_misread_letter_in_uhid():
-    r = one(idrow(uhid="UHID-1000O1x"[:10].replace("x", ""), name="Ramesh Kumar"))
+    r = one(idrow(uhid="UHID-1000O1", name="Ramesh Kumar"))
     assert r["status"] == "linked"                # O->0 is exact; R1 or R2 both fine
     r = one(idrow(uhid="UHID-10B001", name="Ramesh Kumar"))    # B->8: 108001 is not in registry (100081 differs) -> must not link i1/i5 wrongly
     assert r["status"] == "unresolved" or r["patient_uhid"] in ("UHID-100001",)
@@ -43,7 +43,7 @@ def test_r2_misread_letter_in_uhid():
 def test_r2_does_not_link_confusable_uhid_with_other_name():
     r = one(idrow(uhid="UHID-100601", name="Suresh Gowda", age_sex="50/M"))   # 2 ops from i5, name agrees: 12.5 < T_link -> fail closed
     assert r["status"] == "unresolved" and r["patient_uhid"] is None
-    r = one(idrow(uhid="UHID-100681", name="Suresh Gowda", age_sex="50/M"))   # 1 op from i5, 2 from i1: name picks i5
+    r = one(idrow(uhid="UHID-100681", name="Suresh Gowda", age_sex="50/M", date="2026-06-02"))   # 1 op from i5, 2 from i1: name picks i5
     assert r["status"] == "linked" and r["patient_uhid"] == "UHID-100081"
 
 
@@ -209,7 +209,7 @@ def test_r3_only_named_pages_capped():
 
 
 # ---- R4 / R5 ----
-def ambiguous(): return idrow(uhid="", name="Ramesh K", age_sex="45/M", date="")
+def ambiguous(): return idrow(uhid="UHID-100001", name="Ramesh", age_sex="45/M", date="")   # exact UHID, one-token name: R1/R2 refuse, R4 may judge
 
 
 def test_r4_alone_never_links():
@@ -273,7 +273,7 @@ def test_schema(row):
 
 
 def test_scorecard_counts():
-    rows = files_for("v1", [idrow(), idrow(uhid="UHID-100601", name="Ramesh Kumar"), idrow(uhid="", name="")])
+    rows = files_for("v1", [idrow(), idrow(uhid="UHID-100601", name="Ramesh Kumar", date="2026-07-12"), idrow(uhid="", name="")])
     _, card = resolve(rows)
     c = card["v1"]
     assert c["files"] == 3 and c["misread_uhids_corrected"] == 1 and c["no_readable_uhid"] == 1 and c["mixed_folders"] == 0

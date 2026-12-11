@@ -28,6 +28,7 @@ def ratio(a, b):
 
 def phon(tok):
     s = re.sub(r"[^a-z]", "", tok.lower())
+    if re.fullmatch(r"m[ou]h+a?mm?[aeiu]d", s): return "muhamad"      # Mohammed / Muhammad / Mohamad
     for a, b in _DIGRAPHS: s = s.replace(a, b)
     s = s.replace("c", "k")
     s = re.sub(r"(?<!^)y", "i", s)
@@ -37,8 +38,14 @@ def phon(tok):
     return s
 
 
+def _added_final_consonant(a, b):
+    s, l = sorted((a, b), key=len)
+    return len(l) == len(s) + 1 and len(s) <= 5 and l.startswith(s) and l[-1] not in "aeiouy"
+
+
 def token_sim(a, b):
     if a == b: return 1.0
+    if _added_final_consonant(a, b): return min(0.8, 0.3 * ratio(a, b) + 0.7 * ratio(phon(a), phon(b)))   # Rafi != Rafiq, Ali != Alim
     return 0.3 * ratio(a, b) + 0.7 * ratio(phon(a), phon(b))
 
 
@@ -66,13 +73,15 @@ def similarity(a, b):
                 v = token_sim(s, l)
             pairs.append((v, i, j))
     pairs.sort(reverse=True)
-    used_s, used_l, tot, strong = set(), set(), 0.0, 0
+    used_s, used_l, tot, strong, weak_pair = set(), set(), 0.0, 0, False
     for v, i, j in pairs:
         if i in used_s or j in used_l: continue
         used_s.add(i); used_l.add(j); tot += v
         if v >= 0.85 and len(short[i]) > 1 and len(long_[j]) > 1: strong += 1
+        elif len(short[i]) > 1 and len(long_[j]) > 1: weak_pair = True
     score = tot / len(short) * max(0.8, 1 - 0.05 * (len(long_) - len(short)))
     if strong == 0: score = min(score, 0.6)
+    if weak_pair: score = min(score, 0.8)       # one differing full token (Rafi/Rafiq next to an exact Syed) is not agreement
     if len(short) == 1 and len(long_) > 1: score = min(score, 0.7)
     if len(ta) != len(tb) and min(len(t) for t in ta + tb) > 1:      # split / joined spelling: 'Shree Devi' ~ 'Sridevi'
         score = max(score, token_sim("".join(ta), "".join(tb)))

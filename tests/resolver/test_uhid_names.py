@@ -47,11 +47,13 @@ def test_short_uhid_never_fuzzy(): assert U.near_misses("UHID-123", {"UHID-128"}
 
 
 def test_ah_uhid():
-    assert U.near_misses("AH12385", KNOWN) == {"AH12345": 2} or U.near_misses("AH12385", KNOWN).get("AH12345") == 2
+    assert U.near_misses("AH12365", {"AH12385"}) == {"AH12385": 1}
+    assert U.near_misses("AH12345", {"AH12385"}) == {}                # 4<->8 not in the table
 
 
 def test_equivalent():
-    assert U.equivalent("UHID-123456", "UHID-123486") and not U.equivalent("UHID-123456", "UHID-999999")
+    assert U.equivalent("UHID-123466", "UHID-123486") and not U.equivalent("UHID-123456", "UHID-999999")
+    assert not U.equivalent("UHID-100001", "UHID-100002")             # consecutive numbers are different patients
 
 
 @pytest.mark.parametrize("a,b", [("Lakshmi", "Laxmi"), ("Sita Devi", "Seetha Devi"), ("Mr. Mohammed Rafi", "Rafi Muhammad"),

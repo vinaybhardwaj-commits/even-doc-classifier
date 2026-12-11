@@ -16,7 +16,7 @@ SYSTEM_PROMPT = (
     "never belongs to the mother. Folder or batch names are not evidence. Names may differ by honorific, initials, "
     "transliteration, vowel or double-letter drift and token order. If the evidence does not clearly single out one "
     "candidate, answer cannot_tell. A wrong link is far worse than no link. Answer with JSON only: "
-    "{\"verdict\": \"same|different|cannot_tell\", \"candidate\": \"<candidate uhid or empty>\", \"reason\": \"<one sentence, no names>\"}."
+    "{\"verdict\": \"same|different|cannot_tell\", \"candidate\": \"<the chosen candidate's id field, or empty>\", \"reason\": \"<one sentence, no names>\"}."
 )
 
 

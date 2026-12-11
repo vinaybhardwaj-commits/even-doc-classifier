@@ -4,6 +4,7 @@
   "T_margin": 6.0,
   "require_anchor": true,
   "require_name_agree": true,
+  "confusable_needs_ip_or_date": true,
   "name_agree_sim": 0.85,
   "name_weak_sim": 0.65,
   "name_disagree_sim": 0.5,

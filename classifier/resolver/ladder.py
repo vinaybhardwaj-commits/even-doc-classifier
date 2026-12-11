@@ -36,9 +36,8 @@ def r1(ev_row, reg, ev):
     return ({"linked": d.status == "linked", "reason": d.reason, "detail": d.detail}, d if d.status == "linked" else None)
 
 
-def _hard_conflict(ev, cfg):
-    bad = E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"])
-    return bad
+def _hard_conflict(ev, cfg, reg):
+    return E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg)
 
 
 class Resolver:
@@ -50,7 +49,7 @@ class Resolver:
     def _first_pass(self, f):
         row, ev = f["row"], f["ev"]
         f["verdicts"] = {}
-        f["conflict"] = bool(_hard_conflict(ev, self.cfg))
+        f["conflict"] = bool(_hard_conflict(ev, self.cfg, self.reg))
         v1, dec = r1(row, self.reg, ev) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
         f["verdicts"]["R1"] = v1
         f["dec"] = dec
@@ -58,11 +57,12 @@ class Resolver:
         f["r2"] = S.r2_verdict(f["cands"], self.cfg) if not f["conflict"] else {"link": False, "reason": "mixed_identity", "top": None, "score": 0.0, "margin": 0.0}
         f["verdicts"]["R2"] = self._r2_summary(f["r2"])
 
-    @staticmethod
-    def _r2_summary(r):
+    def _r2_summary(self, r):
         t = r.get("top")
         return {"linked": r["link"], "reason": r["reason"], "score": r["score"], "margin": r["margin"],
-                "top_uhid": t["uhid"] if t else None, "anchor": bool(t and t["anchor"]), "name_ok": bool(t and t["name_ok"])}
+                "top_uhid": t["uhid"] if t else None, "top_individual": t["individual_id"] if t else None,
+                "shared_uhid": bool(t and len(self.reg.by_uhid.get(t["uhid"], ())) > 1), "confusable_only": bool(t and not t["exact_uhid"] and not t["ip_anchor"]),
+                "date_ok": bool(t and t["date_ok"]), "anchor": bool(t and t["anchor"]), "name_ok": bool(t and t["name_ok"])}
 
     def _cand_for_decision(self, f, dec):
         for c in f["cands"]:
@@ -143,23 +143,32 @@ class Resolver:
 
     # ---- R4 / R5 ----
     def _r4_r5(self, f):
-        live = [c for c in f["cands"] if not c["blocks"]][:3]
+        live = [c for c in f["cands"] if not c["blocks"] and c["page_anchor"]][:3]   # folder/name-only candidates never reach R4
         if self.adjudicate is None:
             f["verdicts"]["R4"] = {"linked": False, "reason": "skipped_no_hook"}; return
         if not live:
             f["verdicts"]["R4"] = {"linked": False, "reason": "no_candidates"}; return
         pack = self._pack(f, live)
         a = self.adjudicate(pack["evidence"], pack["candidates"]) or {}
-        ok = a.get("verdict") == "same" and a.get("candidate") in {c["uhid"] for c in live}
-        f["verdicts"]["R4"] = {"linked": ok, "verdict": a.get("verdict"), "candidate": a.get("candidate"), "reason": a.get("reason", "")[:200]}
+        chosen = self._pick(a.get("candidate"), live)
+        ok = a.get("verdict") == "same" and chosen is not None
+        f["verdicts"]["R4"] = {"linked": ok, "verdict": a.get("verdict"), "candidate": a.get("candidate"), "chosen_individual": chosen["individual_id"] if chosen else None, "reason": a.get("reason", "")[:200]}
         if not ok: return
-        chosen = next(c for c in live if c["uhid"] == a["candidate"])
         if self.confirm is None:
             f["verdicts"]["R5"] = {"linked": False, "reason": "skipped_no_hook"}; return
         b = self.confirm(pack["evidence"], pack["candidates"]) or {}
-        ok5 = b.get("verdict") == "same" and b.get("candidate") == a["candidate"]
+        ok5 = b.get("verdict") == "same" and self._pick(b.get("candidate"), live) is chosen
         f["verdicts"]["R5"] = {"linked": ok5, "verdict": b.get("verdict"), "candidate": b.get("candidate"), "reason": b.get("reason", "")[:200]}
         if ok5: f["link"] = ("R4+R5", chosen)
+
+    @staticmethod
+    def _pick(ref, live):
+        """Resolve a model's candidate reference to one live candidate: by individual id; a bare UHID only if it is unambiguous
+        (mother and baby can share a UHID)."""
+        ref = str(ref or "")
+        hit = [c for c in live if c["individual_id"] == ref]
+        if not hit: hit = [c for c in live if c["uhid"] == ref]
+        return hit[0] if len(hit) == 1 else None
 
     def _pack(self, f, live):
         ev = f["ev"]
@@ -168,7 +177,7 @@ class Resolver:
         cands = []
         for c in live:
             ind = self.reg.inds[c["individual_id"]]
-            cands.append({"uhid": ind["kx_uhid"], "names": ind["names"][:3], "gender": ind["gender"], "age": ind["age"],
+            cands.append({"id": ind["individual_id"], "uhid": ind["kx_uhid"], "names": ind["names"][:3], "gender": ind["gender"], "age": ind["age"],
                           "visits": [{"type": v["type"], "ip": v["ip"], "start": str(v["start"] or ""), "end": str(v["end"] or "")} for v in ind["visits"][-6:]],
                           "resolver_score": c["score"]})
         return {"evidence": evd, "candidates": cands}

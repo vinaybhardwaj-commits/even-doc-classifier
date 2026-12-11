@@ -18,7 +18,8 @@ def visit_rows():
     v = lambda u, enc, typ, s, e="", h=RC: {"uhid": u, "encounter_id": enc, "hospital_uid": h, "visit_type": typ, "visit_date": s, "discharge_date": e}
     return [v("UHID-100001", "IP-1234", "IP", "2026-07-10", "2026-07-14"), v("UHID-100001", "OPD-9", "OPD", "2025-03-05"),
             v("UHID-200002", "IP-55", "IP", "2026-08-01", "2026-08-05"), v("UHID-300003", "IP-77", "IP", "2026-09-01", "2026-09-04"),
-            v("UHID-700007", "IP-90", "IP", "2026-10-01", "2026-10-03")]
+            v("UHID-700007", "IP-90", "IP", "2026-10-01", "2026-10-03"),
+            v("UHID-100081", "IP-31", "IP", "2026-06-01", "2026-06-03")]
 
 
 def reg(): return Registry(registry_rows(), visit_rows())

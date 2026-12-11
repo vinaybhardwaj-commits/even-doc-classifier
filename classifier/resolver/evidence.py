@@ -36,7 +36,7 @@ def build(row):
             "rel": any(N.has_relationship(n) for n in names) or N.has_relationship(row.get("patient_name"))}
 
 
-def page_conflicts(pages, max_ops=2):
+def page_conflicts(pages, max_ops=2, reg=None):
     """0-based indexes of pages whose identity conflicts with the first values seen. Like identity.family.flag_pages
     but a UHID within OCR-confusion distance of the reference is the same UHID (a misread, not another patient)."""
     ref_u = ref_ip = ref_n = None
@@ -45,6 +45,9 @@ def page_conflicts(pages, max_ops=2):
         u, ip, n = N.normalize_uhid(p.get("uhid")), N.normalize_ip(p.get("ip_number")), p.get("patient_name")
         if i:
             c_u = u and ref_u and not U.equivalent(u, ref_u, max_ops)
+            if u and ref_u and u != ref_u and reg is not None and u in reg.by_uhid and ref_u in reg.by_uhid:
+                # both registered: same individual (old/new UHID) is fine, different patients are a conflict, never a misread
+                c_u = not set(reg.by_uhid[u]) & set(reg.by_uhid[ref_u])
             c_n = (N.name_tokens(n) and N.name_tokens(ref_n) and not N.has_relationship(n) and not N.has_relationship(ref_n)
                    and (NM.similarity(n, ref_n) or 0) < 0.5)
             if c_u or (ip and ref_ip and ip != ref_ip) or c_n:
