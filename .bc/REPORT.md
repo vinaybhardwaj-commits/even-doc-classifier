@@ -9,3 +9,14 @@
 - Reads: 20 pages from Max lanes (teacher output exists only for bench files, excluded); 2,266 pending; 93 not readable.
 **Spend:** not metered by the pipeline (title and panel stages have no meter). Estimated well under USD 10; no Bedrock readers run.
 **Open gaps:** resolver and student branches unmerged (resolver run from a git archive; student onnx predictor untested); resolver has no folder-hint flag; Gemini confirmer for catalogue learning is injected, not built in; modal-ft is a placeholder; registry individuals not merged across UHIDs; panel stages need a spend meter; vendor = second path segment.
+
+## Fix round 1 (refuter FAIL: 1 blocker, 6 major)
+- **Blocker:** files.jsonl `batch` is now the case folder; `vendor` is a separate field (50 files: 47 batches, 3 vendors).
+- `--reviewed-defaults` always passed to the resolver.
+- PHI: two real identifiers replaced by synthetic values in code and tests. Unpushed history rewritten (filter-branch); the old objects and backup ref were pruned and a search of every commit finds none of the old values.
+- Catalogue versions default to `<out>/catalogue`; reaching `taxonomy/versions` needs `--promote-catalogue DEST`.
+- One run ledger (`ledger.jsonl`): classify titles/panel/escalate are estimated and capped, novelty/read/identity start from what is left.
+- A rerun reclassifies pages on an older catalogue version.
+- A Gemini confirmer is built when `--novelty-proposals` is set; without one, no Opus call is made.
+- Tests: 85 pass (tests/run plus test_pipeline_core; the three refuter xfails fixed, 4 other strict xfails removed). `test_pipeline.py` renamed `test_pipeline_core.py`.
+- **Mini rehearsal** (50 files, 425 pages, `--max-usd 3`): all stages ran; ledger estimated USD 2.99; escalation capped, so 13 pages are `panel_fallback`. Estimates exclude retries, so real spend may be somewhat higher.
