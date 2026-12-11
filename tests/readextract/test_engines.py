@@ -22,10 +22,13 @@ def test_bedrock_profile_name_passed(monkeypatch):
     seen = {}
     class S:
         def __init__(self, profile_name=None): seen["p"] = profile_name
-        def client(self, svc, region_name=None): seen["r"] = region_name; return RT()
+        def client(self, svc, region_name=None, config=None): seen["r"] = region_name; seen["cfg"] = config; return RT()
     monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(Session=S))
+    monkeypatch.setitem(sys.modules, "botocore", types.ModuleType("botocore"))
+    monkeypatch.setitem(sys.modules, "botocore.config", types.SimpleNamespace(Config=lambda **kw: kw))
     Bedrock("opus", Limiter(), CostMeter())
-    assert seen == {"p": "page-classifier", "r": "ap-south-1"}
+    assert (seen["p"], seen["r"]) == ("page-classifier", "ap-south-1")
+    assert seen["cfg"]["retries"]["max_attempts"] == 1 and seen["cfg"]["read_timeout"] >= 300   # finding 7
     Bedrock("opus", Limiter(), CostMeter(), profile="other")
     assert seen["p"] == "other"
 

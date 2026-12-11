@@ -31,12 +31,24 @@ def _tables():
     return _cache
 
 
+# EHRC form codes that are prescriptions (L1 rule v1.2) although the catalogue files them under PATIENT_CHART / CLINICAL_NOTES
+PRESCRIPTION_CODES = {"REGULAR_DRUG_PRESCRIPTIONS", "NARCOTIC_PRESCRIPTION", "VARIABLE_DOSE_PRESCRIPTION", "PULSE_PRESCRIPTION_PRINTOUT"}
+# Labels outside the catalogue that mean "no content": never read or extracted
+BLANK_CODES = {"BLANK_OR_STRUCK_THROUGH", "SEPARATOR_OR_NON_RECORD", "BLANK_TEMPLATE"}
+# Form codes the bake-off sampled as its handwritten stratum
+HANDWRITTEN_CODES = {"HANDWRITTEN_NOTE_UNTITLED", "PROGRESS_NOTE", "OPERATIVE_NOTE_HANDWRITTEN", "REGULAR_DRUG_PRESCRIPTIONS", "ER_ASSESSMENT_AND_OBSERVATION",
+                     "NURSES_PROGRESS_NOTES", "CROSS_CONSULT_REPLY", "OPD_RECORD", "NARCOTIC_PRESCRIPTION"}
+
 _PULSE_L1 = {"LAB_REPORTS": "LAB_REPORT", "RADIOLOGY_REPORTS": "RADIOLOGY_REPORT"}
 
 
 def resolve_class(label, l1=None):
     """Existing page label (L1 class or EHRC form_code, optionally an explicit l1) -> L1 class used for routing."""
     t = _tables()
+    if (label or "").upper() in BLANK_CODES:
+        return "BLANK"
+    if label in PRESCRIPTION_CODES:
+        return "PRESCRIPTION"
     for c in (l1, label):
         if c and c.upper() in t["l1"]:
             return c.upper()
@@ -50,7 +62,7 @@ def resolve_class(label, l1=None):
 
 def label_hints(label):
     """Cheap flags that follow from the label alone (e.g. HANDWRITTEN_NOTE_UNTITLED)."""
-    return {"handwritten": True} if "HANDWRITTEN" in (label or "").upper() else {}
+    return {"handwritten": True} if (label or "").upper() in HANDWRITTEN_CODES or "HANDWRITTEN" in (label or "").upper() else {}
 
 
 def read_engine(handwritten=None, kannada=None):

@@ -3,7 +3,7 @@ Every engine goes through Engine.invoke(): global concurrency limit, budget rese
 and a validator so a failed or malformed answer is never returned as a result (it is retried, then raises CallFailed)."""
 import time
 from dataclasses import dataclass
-from .cost import BudgetExceeded, call_cost, EST_PER_IMAGE
+from .cost import BudgetExceeded, call_cost, typical_cost, worst_case
 
 BEDROCK_IDS = {"opus": "global.anthropic.claude-opus-5-5", "sonnet": "global.anthropic.claude-sonnet-5-5"}
 VERTEX_IDS = {"gflash": "gemini-3.5-flash"}
@@ -21,8 +21,9 @@ class CallResult:
 
 
 class CallFailed(Exception):
-    def __init__(self, msg, cost_usd=0.0, engine=None):
+    def __init__(self, msg, cost_usd=0.0, engine=None, truncated=False):
         super().__init__(msg)
+        self.truncated = truncated
         self.cost_usd = cost_usd
         self.engine = engine
 
@@ -33,29 +34,36 @@ class Engine:
     def __init__(self, limiter, meter, retries=3, backoff=2.0, sleep=time.sleep):
         self.limiter, self.meter, self.retries, self.backoff, self.sleep = limiter, meter, retries, backoff, sleep
 
-    def _call(self, system, images, user_text):  # -> (text, in_tok, out_tok)
+    max_tokens = 8000
+
+    def _call(self, system, images, user_text, max_tokens):  # -> (text, in_tok, out_tok) or (text, in_tok, out_tok, truncated)
         raise NotImplementedError
 
-    def invoke(self, system, images, user_text="Process this page.", validate=None):
-        est = EST_PER_IMAGE[self.name] * max(1, len(images))
+    def invoke(self, system, images, user_text="Process this page.", validate=None, max_tokens=None):
+        mt = max_tokens or self.max_tokens
+        worst, typ = worst_case(self.name, len(images), mt), typical_cost(self.name, len(images))
         total, err, t0 = 0.0, "no attempt", time.time()
         for k in range(self.retries):
-            self.meter.reserve(est)          # raises BudgetExceeded: no retry, propagates
+            self.meter.reserve(worst)        # raises BudgetExceeded: no retry, propagates
             got = None
             try:
                 with self.limiter:
-                    got = self._call(system, images, user_text)
+                    got = self._call(system, images, user_text, mt)
             except BudgetExceeded:
                 raise
             except Exception as e:
                 err = f"{type(e).__name__}: {str(e)[:160]}"
             if got is None:
-                self.meter.settle(est, self.name, 0.0)
+                # the call may have been billed before it failed (timeout after send): meter it at the typical cost, never at 0
+                self.meter.settle(worst, self.name, typ)
+                total += typ
             else:
-                text, i, o = got
+                text, i, o = got[:3]
                 c = call_cost(self.name, i, o)
-                self.meter.settle(est, self.name, c)
+                self.meter.settle(worst, self.name, c)
                 total += c
+                if len(got) > 3 and got[3]:   # stopped at max_tokens: output is cut off, and an identical retry would be too
+                    raise CallFailed("truncated at max_tokens", total, self.name, truncated=True)
                 if text and text.strip() and (validate is None or validate(text)):
                     return CallResult(text, i, o, total, round(time.time() - t0, 2), self.name, k + 1)
                 err = "empty or invalid answer"
@@ -72,16 +80,19 @@ class Bedrock(Engine):
         self.name, self.model, self.max_tokens, self.profile = name, BEDROCK_IDS[name], max_tokens, profile
         if client is None:
             import boto3
-            client = boto3.Session(profile_name=profile).client("bedrock-runtime", region_name=region)
+            from botocore.config import Config
+            # our own retry loop does the retrying (and the metering); botocore must not silently re-bill, and long outputs need a long read timeout
+            cfg = Config(retries={"max_attempts": 1, "mode": "standard"}, read_timeout=300, connect_timeout=10)
+            client = boto3.Session(profile_name=profile).client("bedrock-runtime", region_name=region, config=cfg)
         self.rt = client
 
-    def _call(self, system, images, user_text):
+    def _call(self, system, images, user_text, max_tokens):
         content = [{"image": {"format": "jpeg", "source": {"bytes": b}}} for b in images] + [{"text": user_text}]
         r = self.rt.converse(modelId=self.model, system=[{"text": system}, {"cachePoint": {"type": "default"}}],
-                             inferenceConfig={"maxTokens": self.max_tokens}, messages=[{"role": "user", "content": content}])
+                             inferenceConfig={"maxTokens": max_tokens}, messages=[{"role": "user", "content": content}])
         text = "".join(x.get("text", "") for x in r["output"]["message"]["content"])
         u = r.get("usage", {})
-        return text, u.get("inputTokens", 0), u.get("outputTokens", 0)
+        return text, u.get("inputTokens", 0), u.get("outputTokens", 0), r.get("stopReason") == "max_tokens"
 
 
 class Gemini(Engine):
@@ -96,14 +107,16 @@ class Gemini(Engine):
             client = genai.Client(vertexai=True, project="clinical-infra", location=location)
         self.c = client
 
-    def _call(self, system, images, user_text):
+    def _call(self, system, images, user_text, max_tokens):
         from google.genai import types
         parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in images] + [user_text]
-        cfg = types.GenerateContentConfig(temperature=0, system_instruction=system, max_output_tokens=self.max_tokens,
+        cfg = types.GenerateContentConfig(temperature=0, system_instruction=system, max_output_tokens=max_tokens,
                                           thinking_config=types.ThinkingConfig(thinking_budget=0))
         r = self.c.models.generate_content(model=self.model, contents=parts, config=cfg)
         u = r.usage_metadata
-        return r.text or "", getattr(u, "prompt_token_count", 0) or 0, (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
+        cands = getattr(r, "candidates", None) or []
+        trunc = bool(cands) and "MAX_TOKENS" in str(getattr(cands[0], "finish_reason", ""))
+        return r.text or "", getattr(u, "prompt_token_count", 0) or 0, (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0), trunc
 
 
 class DocAIFallback(Engine):
@@ -117,6 +130,6 @@ class DocAIFallback(Engine):
             ocr = DocAI()
         self.ocr = ocr
 
-    def _call(self, system, images, user_text):
+    def _call(self, system, images, user_text, max_tokens):
         text, _, _ = self.ocr.call(images[0], "")
         return text, 0, 0

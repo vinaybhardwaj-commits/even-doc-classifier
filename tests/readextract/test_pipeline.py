@@ -125,17 +125,17 @@ def test_torn_last_line_is_redone(tmp_path, env):
     assert sum(x.get("kind") == "extract" for x in recs) == 1 and used(engs) == {"sonnet": 1}
 
 def test_budget_cap_stops_and_resume_continues(tmp_path, env):
-    meter, lim = CostMeter(max_usd=0.12), Limiter(1)
+    meter, lim = CostMeter(max_usd=0.5), Limiter(1)
     pages = [pg(f"p{i}", handwritten=False, kannada=False) for i in range(20)]
-    labels = {p["id"]: "BLANK_TEMPLATE" for p in pages}
+    labels = {p["id"]: "ADMISSION_SLIP" for p in pages}
     engs = {n: Fake(n, lim, meter, responder(), tok=(10000, 2000)) for n in ("sonnet", "opus", "gflash")}   # 0.06 usd per call
     o = str(tmp_path / "o.jsonl")
     r = pipeline.Runner(o, engs, meter, lim, loader=lambda p: p.encode(), flags="none", workers=1).run(pages, labels)
-    assert r["stopped_on_budget"] and meter.spent <= 0.12 + 1e-9 and meter.reserved == 0
+    assert r["stopped_on_budget"] and meter.spent <= 0.5 + 1e-9 and meter.reserved == 0
     done = len(pipeline.read_jsonl(o)); assert 0 < done < 40
-    assert pipeline.prior_spend(o) <= 0.12 + 1e-9
+    assert pipeline.prior_spend(o) <= 0.5 + 1e-9
     # resumed run starts from prior spend, so the same cap leaves no room
-    m2 = CostMeter(0.12, pipeline.prior_spend(o)); l2 = Limiter(1)
+    m2 = CostMeter(0.5, pipeline.prior_spend(o)); l2 = Limiter(1)
     e2 = {n: Fake(n, l2, m2, responder()) for n in ("sonnet", "opus", "gflash")}
     r2 = pipeline.Runner(o, e2, m2, l2, loader=lambda p: p.encode(), flags="none").run(pages, labels)
     assert r2["stopped_on_budget"] and sum(len(e.calls) for e in e2.values()) <= 1
@@ -180,7 +180,7 @@ def test_docai_fallback_only_on_failure(tmp_path, env):
     f = tmp_path / "pg.png"; f.write_bytes(b"png")
     class DocAI(Engine):
         name = "docai"
-        def _call(self, system, images, user_text): return "docai text", 0, 0
+        def _call(self, system, images, user_text, max_tokens=None): return "docai text", 0, 0
     o = str(tmp_path / "o.jsonl")
     pipeline.Runner(o, engs, meter, lim, loader=lambda p: b"j", flags="none", docai=DocAI(lim, meter, sleep=lambda s: None)).run([{"id": "p", "path": str(f), "handwritten": False, "kannada": False}], {"p": "PRESCRIPTION"})
     x = [r for r in pipeline.read_jsonl(o) if r["kind"] == "read"][0]

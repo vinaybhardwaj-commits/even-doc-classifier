@@ -55,19 +55,46 @@ def _merge(norms):
     return out
 
 
+EXTRACT_MAX_TOKENS = 16000
+CHUNK = {"LAB_REPORT": 3}   # lab documents list many rows per page: smaller chunks keep the JSON under the output limit
+
+
+def _run_chunk(engine, cls, system, imgs):
+    """-> list of (norm, cost, in, out). A chunk whose JSON is cut off at max_tokens is split in half (never retried identically).
+    The cost of every call, including the truncated one and a sibling half that succeeded, is carried on the result or the exception."""
+    try:
+        r = engine.invoke(system, imgs, "Extract the fields from these pages.", validate=lambda t: parse_obj(t) is not None, max_tokens=EXTRACT_MAX_TOKENS)
+        return [(schemas.normalize(cls, parse_obj(r.text)), r.cost_usd, r.in_tok, r.out_tok)]
+    except CallFailed as e:
+        if not (e.truncated and len(imgs) > 1):
+            raise
+        h = len(imgs) // 2
+        res = []
+        for part in (imgs[:h], imgs[h:]):
+            try:
+                res += _run_chunk(engine, cls, system, part)
+            except CallFailed as e2:
+                e2.cost_usd += e.cost_usd + sum(x[1] for x in res)
+                raise
+        n, c, i, o = res[0]
+        res[0] = (n, c + e.cost_usd, i, o)
+        return res
+
+
 def run_engine(engine, cls, images):
     """One engine over the document's pages (chunked). Returns (normalised, cost_usd, in_tok, out_tok). Raises CallFailed."""
     system = schemas.system_prompt(cls)
-    norms, cost, ti, to = [], 0.0, 0, 0
-    for s in range(0, len(images), MAX_PAGES_PER_CALL):
+    size = CHUNK.get(cls, MAX_PAGES_PER_CALL)
+    parts, cost = [], 0.0
+    for s in range(0, len(images), size):
         try:
-            r = engine.invoke(system, images[s:s + MAX_PAGES_PER_CALL], "Extract the fields from these pages.", validate=lambda t: parse_obj(t) is not None)
+            res = _run_chunk(engine, cls, system, images[s:s + size])
         except CallFailed as e:
             e.cost_usd += cost
             raise
-        norms.append(schemas.normalize(cls, parse_obj(r.text)))
-        cost += r.cost_usd; ti += r.in_tok; to += r.out_tok
-    return _merge(norms), cost, ti, to
+        parts += res
+        cost += sum(x[1] for x in res)
+    return _merge([p[0] for p in parts]), sum(p[1] for p in parts), sum(p[2] for p in parts), sum(p[3] for p in parts)
 
 
 def _field_records(cls, final, engine, other=None, other_engine=None):

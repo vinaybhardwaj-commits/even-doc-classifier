@@ -28,15 +28,18 @@ class Fake(Engine):
         self.calls = []
         self.lk = threading.Lock()
 
-    def _call(self, system, images, user_text):
+    def _call(self, system, images, user_text, max_tokens=None):
         with self.lk:
             self.calls.append((system, len(images), user_text))
+            self.max_tokens_seen = getattr(self, 'max_tokens_seen', []) + [max_tokens]
             n = len(self.calls)
         if self.delay:
             time.sleep(self.delay)
         r = self.responder(system, images, user_text, n)
         if isinstance(r, Exception):
             raise r
+        if isinstance(r, tuple):          # (text, 'truncated'): stopped at max_tokens
+            return r[0], self.tok[0], self.tok[1], True
         return r, self.tok[0], self.tok[1]
 
 

@@ -64,9 +64,15 @@ class Runner:
         self.lock, self.stop = threading.Lock(), threading.Event()
         self.f = None
         self.stats = {"reads": 0, "extracts": 0, "errors": 0, "skipped_done": 0}
+        self.written_usd = 0.0
+
+    def bump(self, k):
+        with self.lock:
+            self.stats[k] += 1
 
     def write(self, rec):
         with self.lock:
+            self.written_usd += rec.get("cost_usd", 0) or 0
             self.f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             self.f.flush()
 
@@ -110,11 +116,11 @@ class Runner:
                 except CallFailed as e2:
                     cost += e2.cost_usd
             if rec is None:
-                self.stats["errors"] += 1
+                self.bump("errors")
                 self.write({"kind": "error", "stage": "read", "id": page["id"], "error": str(e)[:200], "cost_usd": round(cost, 6)})
                 return None
         self.write(rec)
-        self.stats["reads"] += 1
+        self.bump("reads")
         return rec
 
     def do_doc(self, doc_id, ps, cls_of, label_of, done_reads, done_docs):
@@ -126,7 +132,7 @@ class Runner:
                     return
                 if p["id"] in done_reads:
                     texts[p["id"]] = done_reads[p["id"]]["text"]
-                    self.stats["skipped_done"] += 1
+                    self.bump("skipped_done")
                 elif router.reads(cls_of[p["id"]]):
                     r = self.do_read(p, label_of[p["id"]], cls_of[p["id"]], doc_id)
                     if r:
@@ -137,9 +143,9 @@ class Runner:
             imgs = [self.loader(p["path"]) for p in ps if cls_of[p["id"]] != "BLANK"]
             body = ex.extract_document(self.engines, cls, imgs, "\n".join(texts.values()))
             self.write({"kind": "extract", "doc_id": doc_id, "cls": cls, "page_ids": [p["id"] for p in ps], **body})
-            self.stats["extracts"] += 1
+            self.bump("extracts")
         except CallFailed as e:
-            self.stats["errors"] += 1
+            self.bump("errors")
             self.write({"kind": "error", "stage": "extract", "id": doc_id, "error": str(e)[:200], "cost_usd": round(e.cost_usd, 6)})
 
     def _guard(self, fn, *a):
@@ -148,17 +154,23 @@ class Runner:
         except BudgetExceeded:
             self.stop.set()
         except Exception as e:  # one bad document must not kill the run; it is logged and retried on resume
-            self.stats["errors"] += 1
+            self.bump("errors")
             self.write({"kind": "error", "stage": "crash", "id": a[0], "error": f"{type(e).__name__}: {str(e)[:160]}", "cost_usd": 0})
 
     def run(self, pages, labels, l1s=None):
         l1s = l1s or {}
         label_of = {p["id"]: labels.get(p["id"]) for p in pages}
         cls_of = {i: router.resolve_class(l, l1s.get(i)) if l else "OTHER" for i, l in label_of.items()}
+        for p in pages:
+            if p.get("blank"):
+                cls_of[p["id"]] = "BLANK"     # a page the blank detector already flagged is never read or extracted
         docs = build_documents(pages, cls_of)
         prior = read_jsonl(self.out)
-        done_reads = {r["id"]: r for r in prior if r.get("kind") == "read"}
         done_docs = {r["doc_id"] for r in prior if r.get("kind") == "extract"}
+        # keep a transcript in memory only while its document still needs extraction (63k pages of text would not fit comfortably)
+        done_reads = {r["id"]: ({"text": r["text"]} if r.get("doc_id") not in done_docs else {"text": ""}) for r in prior if r.get("kind") == "read"}
+        del prior
+        start_spent = self.meter.spent
         todo = [(d, ps) for d, ps in docs.items()
                 if any(p["id"] not in done_reads and router.reads(cls_of[p["id"]]) for p in ps) or (d not in done_docs and router.extract_plan(doc_class(ps, cls_of)))]
         os.makedirs(os.path.dirname(os.path.abspath(self.out)), exist_ok=True)
@@ -176,6 +188,10 @@ class Runner:
                 for d, ps in todo:
                     pool.submit(self._guard, self.do_doc, d, ps, cls_of, label_of, done_reads, done_docs)
         finally:
+            # any spend that never reached a record (budget stop mid-retry, crash, billed-then-failed call) goes in the file so a resume sees it
+            gap = self.meter.spent - start_spent - self.written_usd
+            if gap > 1e-9:
+                self.write({"kind": "spend_adjust", "cost_usd": round(gap, 6)})
             self.f.close()
         return {"docs_total": len(docs), "docs_todo": len(todo), **self.stats, "stopped_on_budget": self.stop.is_set(),
                 "spent_usd": round(self.meter.spent, 4), "by_engine": self.meter.by_engine, "peak_concurrency": self.limiter.peak}

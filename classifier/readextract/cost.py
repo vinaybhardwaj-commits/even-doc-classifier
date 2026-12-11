@@ -8,6 +8,21 @@ FLAT_PER_CALL = {"docai": 0.0015}  # Document AI: per page, no tokens
 EST_PER_IMAGE = {"opus": 0.08, "sonnet": 0.05, "gflash": 0.015, "docai": 0.0015}
 
 
+IMG_TOK, PROMPT_TOK = 3000, 1500   # generous input-token allowance per image / per system+user prompt, for the worst-case reservation
+
+
+def typical_cost(engine, n_images):
+    return EST_PER_IMAGE[engine] * max(1, n_images)
+
+
+def worst_case(engine, n_images, max_tokens):
+    """Upper bound of one call: generous input plus the full max_tokens of output. Reserved before the call, settled down after."""
+    if engine in FLAT_PER_CALL:
+        return FLAT_PER_CALL[engine]
+    pi, po = PRICES[engine]
+    return ((max(1, n_images) * IMG_TOK + PROMPT_TOK) * pi + max_tokens * po) / 1e6
+
+
 class BudgetExceeded(Exception):
     pass
 
