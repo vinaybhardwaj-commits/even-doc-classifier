@@ -2,7 +2,7 @@
 confirm -> R6 unresolved. Each rung records its verdict. A wrong link is worse than no link: every doubt ends at R6."""
 from collections import Counter, defaultdict
 from ..identity import match as M, normalize as N
-from . import evidence as E, score as S, config as C, family as FM
+from . import evidence as E, score as S, config as C, family as FM, newborn as NB
 from .meter import CapReached
 
 SCHEMA_KEYS = ("file", "patient_uhid", "individual_id", "admission_ip", "admission_match_by", "status", "rung", "score",
@@ -261,8 +261,9 @@ class Resolver:
         if cand["blocks"]:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "blocked:" + cand["blocks"][0]}; return
         bad = None
-        if f["ev"]["age"] is not None and ind["age"] is not None and not cand["age_ok"]: bad = "age_mismatch"
-        if f["ev"]["sex"] and ind["gender"] in ("M", "F") and f["ev"]["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
+        evv = NB.view(f["ev"], ind, self.cfg)
+        if evv["age"] is not None and ind["age"] is not None and not cand["age_ok"]: bad = "age_mismatch"
+        if evv["sex"] and ind["gender"] in ("M", "F") and evv["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
         bad = bad or FM.check(f, ind, self.reg, fb["dates"], self.cfg)
         f["verdicts"]["FAMILY"] = {"linked": bad is None, "reason": bad or ""}
         if bad is None: f["link"] = ("FAMILY", cand)
@@ -282,6 +283,7 @@ class Resolver:
             rung, cand = f["link"]
             f["verdicts"].setdefault(rung if rung != "R4+R5" else "R5", {"linked": True})
             flags += self._flags_for(f, cand)
+            if cand.get("newborn_pages"): flags.append("newborn_in_mother_chart")
             tot = sum(fb["patients"].values())
             if tot:
                 dom, n = fb["patients"].most_common(1)[0]

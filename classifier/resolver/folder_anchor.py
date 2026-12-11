@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from ..identity import normalize as N
 from ..identity import match as M
 from ..run import folders as FO
-from . import config as C, evidence as E, family as FM, score as S, names as NM
+from . import config as C, evidence as E, family as FM, score as S, names as NM, newborn as NB
 from .registry import Registry
 
 B_AGE_TOL = 3.0
@@ -61,8 +61,9 @@ def verify(ev, ind, reg, cfg):
     agree = disagree = False
     names_seen = False
     contra = None
+    nb = NB.pages(ev, ind, cfg)            # the mother's newborn pages (clinical ruling): not a different patient
     for i, p in enumerate(ev["pages"]):
-        if ev["page_issuer"].get(i) != "even": continue
+        if ev["page_issuer"].get(i) != "even" or i in nb: continue
         n = p.get("patient_name")
         if N.name_tokens(n):
             names_seen = True
@@ -80,7 +81,7 @@ def verify(ev, ind, reg, cfg):
     if disagree: nm, why = "disagree", ("page_name_disagrees" if agree else "name_disagrees")
     elif agree: nm, why = "agree", ""
     else: nm, why = ("rel_only" if names_seen else "none"), ""
-    return {"name": nm, "why": why, "contra": contra}
+    return {"name": nm, "why": why, "contra": contra, "newborn": bool(nb)}
 
 
 def _rec(f, status, reason="", ind=None, rung="", flags=()):
@@ -180,6 +181,7 @@ def link_b(files, ids, reg, cfg=None):
         if s == "linked" and isinstance(anchor[f["batch"]], dict):
             ev = ev_of(f); v = verify(ev, ind, reg, cfg)
             rung = "B-name" if v["name"] == "agree" else "B-folder"
+            if v["newborn"]: flags.append("newborn_in_mother_chart")
         elif s == "linked": rung, flags = "B-search", ["not_in_kx_search"]
         else: rung = ""
         recs.append(_rec(f, s, reason, ind, rung, flags))

@@ -1,7 +1,7 @@
 """Candidate generation and Fellegi-Sunter style scoring of (file, candidate). Weights come from config."""
 from datetime import timedelta
 from ..identity import normalize as N
-from . import uhid as U, names as NM
+from . import uhid as U, names as NM, newborn as NB
 
 
 def gen_candidates(ev, reg, cfg, sibling_ids=()):
@@ -122,6 +122,7 @@ def admission_for(ev, ind, cfg):
 
 def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     w, parts, blocks = cfg["w"], [], []
+    ev = NB.view(ev, ind, cfg)                 # newborn pages of THIS mother are not a different patient (see newborn.py)
     def add(feat, key, note=""):
         parts.append({"feature": feat, "weight": w[key], "note": note})
     anchor, exact_uhid, age_ok, sex_ok, indel = False, False, False, False, False
@@ -186,7 +187,7 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     if sibling_agree: add("sibling", "sibling_agree", "sibling files link here")
     return {"individual_id": ind["individual_id"], "uhid": ind["kx_uhid"], "score": round(sum(p["weight"] for p in parts), 3),
             "parts": parts, "anchor": anchor or ip_anchor, "page_anchor": anchor or ip_anchor, "exact_uhid": exact_uhid, "indel": indel, "age_ok": age_ok, "sex_ok": sex_ok, "ip_anchor": ip_anchor,
-            "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "pre_kx": is_ah(ind) and not any(v["ip"] for v in ind["visits"]), "name_ok": name_ok, "name_date": name_date, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
+            "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "pre_kx": is_ah(ind) and not any(v["ip"] for v in ind["visits"]), "name_ok": name_ok, "name_date": name_date, "name_label": lab, "blocks": blocks, "sources": sorted(how), "newborn_pages": ev.get("newborn_pages", [])}
 
 
 def rank(ev, reg, cfg, sibling_ids=()):

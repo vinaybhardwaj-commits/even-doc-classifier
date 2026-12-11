@@ -102,3 +102,5 @@ be used to pick a patient.
   B unlinked: page_name_disagrees 427, age_contradiction 288 (143 files have a single contradicting page; spread both ways, not a systematic
   offset), not_in_kx 205, duplicate_ambiguous 150, name_disagrees 118, sex_contradiction 103, other_registered_uhid 91. 53 A page-links name a patient
   other than the folder's number (misfiled pages or wrong links: audit). 328 A links carry relaxed_conflict_ignored; 51 are confirmed by B, 277 are not.
+* 2026-12-11 (newborn ruling, see docs/learning-log.md): 0 files move to linked on this data; 132 files have a "baby of" page, only 3 pass the ruling
+  (parent named with >= 2 tokens agreeing with the folder mother and dated in her admission); 207 baby pages name a parent with < 2 tokens. Final A+B unchanged at 694.

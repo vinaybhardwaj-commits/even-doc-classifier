@@ -57,7 +57,7 @@ def build(row, unknown_issuer_is_even=False):
         a, s = N.parse_age_sex(p.get("age_sex"))
         age = a if age is None else age; sex = sex or s
     has_even = "even" in issuers.values()
-    return {"pages": pages, "uhid_raw": raws, "uhids": sorted(uhids), "ips": sorted(ips), "dates": sorted(dates),
+    return {"pages": pages, "row_ident": {k: row.get(k, "") for k in FIELDS}, "uhid_raw": raws, "uhids": sorted(uhids), "ips": sorted(ips), "dates": sorted(dates),
             "external_ids": ext, "page_issuer": issuers, "has_even_page": has_even,
             "name": name or "", "names": [str(n) for n in names], "age": age, "sex": sex,
             "hospital_uid": hu, "hospital_label": hl, "outside": (not has_even) and "other_institution" in issuers.values(),
