@@ -20,6 +20,12 @@ Scans, folder names and vendors write it many ways: `AH2122-000417`, `AH2122_417
 Near-miss (OCR confusion) matching works on the canonical form: edits apply to the 6-digit sequence only, the FY must match
 exactly (`uhid.near_misses`, `uhid.equivalent`). Same table and budget as `UHID-`.
 
+## Letterhead
+
+Pages from the Altius era print "Altius Hospital(s)" (HBR Layout, Bengaluru), never "Even" or "EHBR". `normalize_hospital` therefore
+treats "altius" as an Even alias that maps to EHBR (`EVEN_ALIASES`). Without it every Altius-era page is an outside document and
+nothing links (first run: 0 of 1,669 linked; with the alias: 237).
+
 ## Sources and registry
 
 * `individuals` export for AH patients (30.6k individuals; every row has a dob; 9.3k carry old UHIDs; 8 AH UHIDs are shared by
@@ -60,3 +66,7 @@ be used to pick a patient.
 * 2026-12-11: Altius number = KX UHID in `AHYYYY/NNNNNN` form (found by matching case-folder names to db13). Resolver taught the
   convention (branch altius-uhid-build); 353/406 folders resolve to an individual, 53 are gaps. Pipeline must give EHBR the
   Altius registry (`registry_altius`) rather than the KX registrations export.
+* 2026-12-11 (first real run, 1,553 unique files / 1,669 paths, 456 folders, Gemini 3.5 Flash on Vertex, region `global` only): 237 files linked
+  (206 by page UHID, 31 by folder family), all `pre_kx_altius`. 1,151 stay unlinked at `mixed_identity` (pages of one scan read
+  different UHIDs/names), so recall is limited by page-level mixing, not by the UHID convention. In AH-named folders, page-linked
+  UHIDs agree with the folder number every time (14 of 14 folders, 0 disagree).

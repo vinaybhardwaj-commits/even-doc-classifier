@@ -53,10 +53,12 @@ def normalize_uhid(raw):
 # ---------- hospital ----------
 # Edit keyword lists here; order matters (specific branches before bare "even").
 HOSPITALS = {
-    "EHBR": ("F8jrPHlVTWsvNtB1Iz0k", ("ehbr", "brigade")),
+    "EHBR": ("F8jrPHlVTWsvNtB1Iz0k", ("ehbr", "brigade", "altius")),
     "EHIN": ("qVRaCiMTi0yfVVbFvxnd", ("ehin", "indiranagar", "indira nagar")),
     "EHRC": ("vZmEPseTKP3vS3DrZzrv", ("ehrc", "race course", "racecourse", "rcr")),
 }
+# Former names that are Even on their own (no "Even" on the letterhead): Altius Hospital became EHBR.
+EVEN_ALIASES = ("altius",)
 UID_TO_CODE = {u: c for c, (u, _) in HOSPITALS.items()}
 
 
@@ -68,7 +70,7 @@ def normalize_hospital(raw):
     name = re.sub(r"\s+", " ", str(raw)).strip()
     low = name.lower()
     def has(k): return re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", low) is not None
-    is_even = has("even") or any(has(c.lower()) for c in HOSPITALS)
+    is_even = has("even") or any(has(c.lower()) for c in HOSPITALS) or any(has(a) for a in EVEN_ALIASES)
     if is_even:
         for code, (uid, keys) in HOSPITALS.items():
             if any(has(k) for k in keys):

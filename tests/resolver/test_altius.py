@@ -190,3 +190,9 @@ def test_folder_family_still_checks_contradictions():
     rows = [("a", "F1", _row("AH2122-000417", "Meena Sample", "41/F", sha="a")),
             ("b", "F1", _row("", "Other Person", "41/F", date="", sha="b"))]
     assert _run(rows, cfg)["b"]["status"] == "unresolved"          # different_name_on_page
+
+
+def test_altius_letterhead_is_ehbr():
+    for h in ("Altius Hospitals, HBR Layout, Bengaluru", "ALTIUS HOSPITAL PVT. LTD.", "Altius Multispeciality Hospital"):
+        assert N.normalize_hospital(h)[0] == BR
+    assert N.normalize_hospital("Some Other Hospital")[0] == ""
