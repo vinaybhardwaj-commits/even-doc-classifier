@@ -234,6 +234,8 @@ def test_bedrock_claude_rules(monkeypatch):
         def __init__(self, profile_name=None): seen.append({"profile": profile_name})
         def client(self, *a, **k): return RT()
     monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(Session=Sess))
+    monkeypatch.setitem(sys.modules, "botocore", types.ModuleType("botocore"))          # hermetic: no botocore needed on the host
+    monkeypatch.setitem(sys.modules, "botocore.config", types.SimpleNamespace(Config=lambda **k: None))
     be = B.RealBackends()
     prompt, _ = S.catalogue()
     for name in ("opus", "sonnet", "kimi"):
@@ -306,3 +308,35 @@ def test_run_end_to_end_and_rerun_is_free(tmp_path):
     finally: S.C.jpeg_for_model = orig
     with pytest.raises(SystemExit): cli.run(P.d, None, stages=["fetch"], **kw)
     with pytest.raises(SystemExit): cli.run(P.d, None, stages=["bogus"], **kw)
+
+
+# ------------------------------------------------------------------ fix round 1
+def test_fix_bad_sha_rows_skipped(tmp_path):
+    P = C.Paths(str(tmp_path / "b")); man = tmp_path / "m.jsonl"
+    man.write_text(json.dumps({"status": "uploaded", "sha256": "../../etc/x", "object": "o/1"}) + "\n")
+    be = Fake(); r = S.fetch(P, str(man), be, log=lambda *a: None)
+    assert be.downloads == [] and r["bad_sha"] == 1
+
+
+def test_fix_few_votes_is_unresolved_not_fallback(tmp_path):
+    specs = {pid(1): ""}; P, by = batch(tmp_path, specs); open(P.tier2, "w").write(pid(1) + "\n")
+    be = Fake(by, answers={"gflash": {pid(1): FA}}, fail={(m, pid(1)): -1 for m in C.CHEAP[1:] + C.ESCALATE})
+    be.answers.update({m: {pid(1): FA} for m in C.CHEAP + C.ESCALATE})
+    S.panel(P, be, log=lambda *a: None, **NOSLEEP); S.escalate(P, be, log=lambda *a: None, **NOSLEEP)
+    S.assemble(P, log=lambda *a: None); r = json.loads(open(P.final).readline())
+    assert r["decided_by"] == "unresolved" and r["form_code"] is None
+
+
+def test_fix_key_sample_never_exceeds_n():
+    rows = [{"id": pid(i), "form_code": FA, "decided_by": d} for d, rng in (("title_rule", range(1, 50)), ("a", range(50, 52)), ("b", range(52, 54)), ("c", range(54, 56)), ("d", range(56, 58))) for i in rng]
+    assert len(S.key_sample(rows, 4)) <= 4 and len(S.key_sample(rows, 6)) <= 6
+
+
+def test_fix_letterhead_shape_skipped():
+    assert S.looks_like_letterhead("NEW CITY HOSPITALS PVT LTD") and not S.looks_like_letterhead("ZZ PRINTED UNKNOWN TITLE")
+
+
+def test_fix_session_check_runs_before_bedrock_stages(tmp_path):
+    class BadBe(Fake):
+        def check_session(self): raise SystemExit("session mismatch")
+    with pytest.raises(SystemExit): cli.run(str(tmp_path / "b"), None, stages=["panel"], backends=BadBe(), log=lambda *a: None)

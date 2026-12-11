@@ -13,6 +13,7 @@ def run(batch_dir, manifest=None, stages=None, backends=None, regions=("asia-sou
     if backends is None:
         from .backends import RealBackends; backends = RealBackends(bucket=bucket)
     guard = guard or C.MemGuard(min_mem_gb)
+    if hasattr(backends, "check_session") and any(s in stages for s in ("panel", "escalate", "key")): backends.check_session()   # refuse the wrong AWS session before any spend
     info = {}; kw = dict(log=log, guard=guard, sleep=sleep)
     for s in stages:
         t0 = time.time(); log(f"== {s}")
@@ -24,7 +25,7 @@ def run(batch_dir, manifest=None, stages=None, backends=None, regions=("asia-sou
         elif s == "escalate": info[s] = S.escalate(P, backends, concurrency=concurrency, **kw)
         elif s == "assemble": info[s] = S.assemble(P, log=log, stage_info=info)
         elif s == "novelty": info[s] = S.novelty(P, backends, log=log)
-        elif s == "key": info[s] = S.key(P, backends, n=key_n, **kw)
+        elif s == "key": info[s] = S.key(P, backends, n=key_n, concurrency=concurrency, **kw)
         log(f"== {s} done in {time.time() - t0:.0f}s")
     return info
 

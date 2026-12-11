@@ -21,7 +21,7 @@ Torn last lines in a JSONL are ignored and that row is redone.
 ## Stages and outputs (all under `--batch-dir`)
 | # | Stage | Output | Notes |
 |---|---|---|---|
-| 1 | fetch | `objects/<sha256>`, `route_manifest.jsonl` | Downloads to `.part`, then renames. Existing objects are not fetched again. |
+| 1 | fetch | `objects/<sha256>`, `route_manifest.jsonl` | Downloads to `.part`, then renames. Existing objects are not fetched again. Only objects on disk go to route; failed downloads and rows with a non-hex sha256 are reported, and the same command retries them. |
 | 2 | route | `routed/route.jsonl`, `routed/pages/<id>.png` | `classifier.ingest.format_router`. Skipped if every manifest sha is already in `route.jsonl`. Quarantined objects are counted in the report. |
 | 3 | titles | `titles.jsonl` | Gemini catalogue reader. Pages split by `crc32(id) % n_regions`, so no page is ever sent to two regions. Error and missing pages are retried, max 3 passes. Pages still unread go to the panel untitled. |
 | 4 | tier | `tier1.jsonl`, `tier2_ids.txt` | Printed title in the catalogue (`title_map`, catalogue in `taxonomy/`) decides tier 1. `NOT_A_FORM_TITLE` never decides. |
@@ -40,17 +40,19 @@ Torn last lines in a JSONL are ignored and that row is redone.
 - `panel_cheap`: top valid answer has >= 0.8 of the 7 cheap models.
 - `panel_full`: else top answer has >= 0.6 of all 9 models (cheap + Sonnet + Opus).
 - `opus_vote`: else Opus's valid answer.
-- `panel_fallback`: Opus gave no valid answer; plurality of the rest. `unresolved`: no valid vote at all (form_code null).
+- `panel_fallback`: Opus gave no valid answer; plurality of the rest, only when at least 5 of the 9 models gave a valid vote. `unresolved`: fewer than that (form_code null, not counted as labelled).
 - Agreement is votes / models asked. An error row is never a vote but stays in the denominator.
 `report.json`: pages, labelled, unlabelled, counts by `decided_by`, per-stage info (missing votes, quarantine reasons, novelty cost).
 
 ### Novelty filter
-A printed title is proposed when it is not in the catalogue map (so not letterhead either), appears on >= 2 pages and has >= 10 characters. Up to 4 sample pages go to Opus with the Gemini codes.
+A printed title is proposed when it is not in the catalogue map (so not letterhead either), appears on >= 2 pages and has >= 10 characters. Short titles (<= 6 words) naming a hospital or company (HOSPITAL, HEALTHCARE, PVT, LTD, CLINIC, www/.com) are treated as a new letterhead and skipped. Up to 4 sample pages go to Opus with the Gemini codes.
 
 ### Key
 Sample is stratified: half `title_rule`, the rest across the other `decided_by` values in proportion (at least 1 each); seed fixed. Opus labels blind (same catalogue prompt, no hints). `key_score.json` gives correct/n and a Wilson 95% CI per `decided_by`. `panel_full`, `opus_vote` and `panel_fallback` are flagged `independent: false`: Opus is one of their voters.
 
 ## Resource rules
+- **Session check**: panel, escalate and key refuse to start unless the STS ARN of profile `bedrock` ends in `/page-classifier`.
+- `key` uses `--concurrency`.
 - **Global call budget**: `--concurrency 32` in-flight panel calls in total across all models (not per model). 7 models x 16 workers each OOM-killed a 45 GB host.
 - **Memory guard**: no new call starts while `MemAvailable` < `--min-mem-gb` (default 4).
 - Titles run `--title-workers` calls per region.

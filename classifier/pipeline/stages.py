@@ -1,7 +1,8 @@
 """The nine stages. Every stage reads and writes only under the batch dir and skips work already in its output."""
-import collections, csv, json, os, random, sys, time
+import collections, csv, json, os, random, re, sys, time
 
 import title_map, v3_readers
+from classifier.ingest.format_router import SHA_RE
 from . import common as C
 from .common import Paths, JsonlWriter, read_jsonl, ok_ids
 
@@ -19,19 +20,25 @@ USER = "Classify this page. Reply with only the JSON object, no other words."
 
 # ---------------------------------------------------------------- 1 fetch
 def fetch(P, manifest, be, workers=32, log=print, **_):
-    rows = {}
+    rows, bad = {}, 0
     for r in read_jsonl(manifest):
-        if r.get("status") in ("uploaded", "exists") and r.get("sha256") and r.get("object"): rows.setdefault(r["sha256"], r)
+        if r.get("status") not in ("uploaded", "exists") or not r.get("object"): continue
+        if not (isinstance(r.get("sha256"), str) and SHA_RE.match(r["sha256"])): bad += 1; continue   # the sha becomes a file name: hex only
+        rows.setdefault(r["sha256"], r)
     os.makedirs(P.objects, exist_ok=True)
-    with open(P.route_manifest, "w") as f:
-        for s, r in rows.items(): f.write(json.dumps({"sha256": s, "kind": r.get("kind", "unknown")}) + "\n")
     todo = [r for s, r in rows.items() if not os.path.exists(os.path.join(P.objects, s))]
     def get(r):
         try: be.download(r["object"], os.path.join(P.objects, r["sha256"])); return None
         except Exception as e: return type(e).__name__
     errs = [e for e in C.run_bounded(todo, get, workers) if e]
-    log(f"fetch: {len(rows)} objects listed, {len(todo)} downloaded now, {len(errs)} failed")
-    return {"listed": len(rows), "downloaded": len(todo) - len(errs), "failed": len(errs)}
+    # Only objects that are on disk are handed to route. A failed download must not reach the router: it would be recorded as
+    # object_missing, route.jsonl would call it done, and a re-run could never route it.
+    with open(P.route_manifest, "w") as f:
+        for s, r in rows.items():
+            if os.path.exists(os.path.join(P.objects, s)): f.write(json.dumps({"sha256": s, "kind": r.get("kind", "unknown")}) + "\n")
+    if errs or bad: log(f"fetch: WARNING {len(errs)} downloads failed, {bad} manifest rows with a bad sha256: re-run the same command to retry")
+    log(f"fetch: {len(rows)} objects listed, {len(todo) - len(errs)} downloaded now, {len(errs)} failed")
+    return {"listed": len(rows), "downloaded": len(todo) - len(errs), "failed": len(errs), "bad_sha": bad}
 
 
 # ---------------------------------------------------------------- 2 route
@@ -162,6 +169,7 @@ def escalate(P, be, concurrency=32, guard=None, log=print, **kw):
 
 
 # ---------------------------------------------------------------- 7 assemble
+FALLBACK_MIN_VOTES = 5     # fewer valid votes than this (of 9) and a page is `unresolved`, not guessed
 def assemble(P, log=print, routed_info=None, stage_info=None, **_):
     pages = C.page_ids(P.pages); how = collections.Counter(); rows = []
     for r in read_jsonl(P.tier1): rows.append((r["id"], r["form_code"], "title_rule", 1.0))
@@ -173,15 +181,16 @@ def assemble(P, log=print, routed_info=None, stage_info=None, **_):
         if t2 is not None and s2 >= C.FULL_AGREE: rows.append((i, t2, "panel_full", s2)); continue
         o = V["opus"].get(i)
         if o and not o.startswith("INVALID"): rows.append((i, o, "opus_vote", s2))
-        elif t2 or t: rows.append((i, t2 or t, "panel_fallback", s2))       # Opus has no valid vote: plurality, labelled as such
+        elif (t2 or t) and sum(1 for m in allm if V[m].get(i) and not V[m][i].startswith("INVALID")) >= FALLBACK_MIN_VOTES:
+            rows.append((i, t2 or t, "panel_fallback", s2))       # Opus has no valid vote: plurality of a real majority of the 9, labelled as such
         else: rows.append((i, None, "unresolved", 0.0))
     rows.sort()
     with open(P.final, "w") as f:
         for i, code, d, a in rows:
             sha, idx = C.split_id(i)
             f.write(json.dumps({"id": i, "sha256": sha, "page": idx, "form_code": code, "decided_by": d, "agreement": round(a, 3)}) + "\n"); how[d] += 1
-    labelled = {r[0] for r in rows}
-    rep = {"pages": len(pages), "labelled": len(rows), "unlabelled": len(set(pages) - labelled), "decided_by": dict(how),
+    labelled = {r[0] for r in rows if r[1]}      # unresolved rows (null form_code) are not labels
+    rep = {"pages": len(pages), "labelled": len(labelled), "unlabelled": len(set(pages) - labelled), "decided_by": dict(how),
            "form_codes": len({r[1] for r in rows if r[1]}), "stages": stage_info or {}}
     json.dump(rep, open(P.report, "w"), indent=1)
     log(f"assemble: {len(rows)}/{len(pages)} pages labelled {dict(how)}")
@@ -190,11 +199,17 @@ def assemble(P, log=print, routed_info=None, stage_info=None, **_):
 
 # ---------------------------------------------------------------- 8 novelty
 LETTERHEAD = "NOT_A_FORM_TITLE"
+LETTER_RE = re.compile(r"\bHOSPITALS?\b|\bHEALTH ?CARE\b|\bPVT\b|\bLTD\b|\bLIMITED\b|\bCLINICS?\b|WWW\.|\.COM\b|\.IN\b")
+def looks_like_letterhead(t):
+    """A new hospital's letterhead is not in the title map and sits on every page. Short titles naming a hospital/company are skipped."""
+    return bool(LETTER_RE.search(t)) and len(t.split()) <= 6
+
+
 def unknown_titles(P, min_pages=2, min_len=10):
     tm = title_map.load_title_map(); groups = collections.defaultdict(list); codes = collections.defaultdict(collections.Counter)
     for i, r in sorted(title_rows(P).items()):
         t = title_map.norm(r.get("printed_title"))
-        if not t or t in tm: continue          # known (a form) or letterhead/running header (maps to NOT_A_FORM_TITLE)
+        if not t or t in tm or looks_like_letterhead(t): continue   # known form, mapped letterhead, or letterhead-shaped
         groups[t].append(i); codes[t][r.get("form_code", "")] += 1
     return {t: (g, dict(codes[t])) for t, g in groups.items() if len(g) >= min_pages and len(t) >= min_len}
 
@@ -235,6 +250,9 @@ def key_sample(final_rows, n=200, seed=7):
     for d in sorted(by):
         q = min(len(by[d]), max(1, round(rest * len(by[d]) / tot))) if tot else 0
         out.update({i: d for i in rnd.sample(sorted(by[d]), q)})
+    while len(out) > n:                          # the per-stratum minimum of 1 can overshoot n: trim the biggest stratum
+        c = collections.Counter(out.values()); d = max(sorted(c), key=lambda k: c[k])
+        out.pop(rnd.choice(sorted(i for i, s in out.items() if s == d)))
     return out
 
 

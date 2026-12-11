@@ -43,6 +43,11 @@ def ok_ids(path):
 class JsonlWriter:
     def __init__(self, path):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        if os.path.exists(path) and os.path.getsize(path):
+            with open(path, "rb") as g:
+                g.seek(-1, 2); torn = g.read(1) != b"\n"
+            if torn:
+                with open(path, "a") as g: g.write("\n")      # end a torn last line so the next row is not glued to it
         self.f, self.lock = open(path, "a"), threading.Lock()
     def write(self, row):
         with self.lock: self.f.write(json.dumps(row, ensure_ascii=False) + "\n"); self.f.flush()
