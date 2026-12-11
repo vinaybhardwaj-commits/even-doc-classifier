@@ -2,10 +2,11 @@
 import threading
 
 # USD per 1M tokens (input, output). Assumed list prices from the OCR bake-off, UNVERIFIED.
-PRICES = {"opus": (5.0, 25.0), "sonnet": (3.0, 15.0), "gflash": (0.30, 2.50)}
+PRICES = {"opus": (5.0, 25.0), "sonnet": (3.0, 15.0), "gflash": (0.30, 2.50),
+          "medgemma-ft": (0.05, 1.5)}  # medgemma-ft: GPU-time equivalent per 1M tokens on a batched A100 (Modal list price, unverified); see results/MEDGEMMA-2026-12-11.md
 FLAT_PER_CALL = {"docai": 0.0015}  # Document AI: per page, no tokens
 # Pre-call reservation per image sent (USD). Deliberately above the measured mean so the cap cannot be overshot by in-flight calls.
-EST_PER_IMAGE = {"opus": 0.08, "sonnet": 0.05, "gflash": 0.015, "docai": 0.0015}
+EST_PER_IMAGE = {"opus": 0.08, "sonnet": 0.05, "gflash": 0.015, "docai": 0.0015, "medgemma-ft": 0.004}
 
 
 IMG_TOK, PROMPT_TOK = 3000, 1500   # generous input-token allowance per image / per system+user prompt, for the worst-case reservation

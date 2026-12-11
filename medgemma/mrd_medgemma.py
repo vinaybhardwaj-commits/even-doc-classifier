@@ -47,7 +47,7 @@ class _Base:
         from vllm import LLM
         self.t_load = time.time()
         self.llm = LLM(model=model_path(self.key), max_model_len=self.max_len, gpu_memory_utilization=0.92,
-                       limit_mm_per_prompt={"image": 4}, max_num_seqs=32, trust_remote_code=False)
+                       limit_mm_per_prompt={"image": 4}, max_num_seqs=48, trust_remote_code=False)
         self.t_load = time.time() - self.t_load
 
     @modal.method()
@@ -68,6 +68,14 @@ class _Base:
         res = [{"id": it["id"], "text": o.outputs[0].text, "in_tok": len(o.prompt_token_ids), "out_tok": len(o.outputs[0].token_ids),
                 "finish": o.outputs[0].finish_reason} for it, o in zip(items, outs)]
         return {"results": res, "wall_s": wall, "n": len(items), "load_s": self.t_load}
+
+    @modal.batched(max_batch_size=32, wait_ms=400)
+    def infer(self, system: list, user: list, jpegs: list, max_tokens: list) -> list:
+        """Production entry for the readextract router (engine "medgemma-ft"): one page/document per call, Modal batches concurrent callers.
+        Returns one {text, in_tok, out_tok, finish} per call."""
+        items = [dict(id=str(k), system=system[k], user=user[k], jpegs=jpegs[k]) for k in range(len(system))]
+        r = self.run_batch.local(items, max_tokens=max(max_tokens))
+        return [{k: x[k] for k in ("text", "in_tok", "out_tok", "finish")} for x in r["results"]]
 
 
 _common = dict(image=infer_image, secrets=[hf], volumes={VOL_PATH: vol}, timeout=3600, scaledown_window=120, max_containers=1)

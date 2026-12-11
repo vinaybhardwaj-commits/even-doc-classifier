@@ -66,3 +66,32 @@ def test_cost_values(env):
     assert abs(r.cost_usd - (3.0 + 1.5)) < 1e-9
     r = Fake("gflash", lim, meter, lambda *a: "x", tok=(1_000_000, 100_000)).invoke("S", [b"x"])
     assert abs(r.cost_usd - (0.30 + 0.25)) < 1e-9
+
+
+def test_medgemma_ft_engine_contract_and_router_override():
+    from classifier.readextract.engines import MedGemmaFT
+    from classifier.readextract import router
+    calls = []
+    class C:
+        class infer:
+            @staticmethod
+            def remote(system, user, jpegs, max_tokens):
+                calls.append((system, user, len(jpegs), max_tokens)); return {"text": "hello", "in_tok": 1200, "out_tok": 300, "finish": "stop"}
+    meter = CostMeter(); e = MedGemmaFT(Limiter(), meter, client=C())
+    r = e.invoke("SYS", [b"a"])
+    assert (r.text, r.engine, r.in_tok, r.out_tok) == ("hello", "medgemma-ft", 1200, 300) and calls[0][:3] == ("SYS", "Process this page.", 1)
+    assert 0 < r.cost_usd < 0.01 and meter.by_engine["medgemma-ft"]["calls"] == 1
+    class T(C):
+        class infer:
+            @staticmethod
+            def remote(*a): return {"text": "cut", "in_tok": 10, "out_tok": 8000, "finish": "length"}
+    import pytest
+    with pytest.raises(CallFailed) as ex: MedGemmaFT(Limiter(), CostMeter(), client=T()).invoke("S", [b"a"])
+    assert ex.value.truncated
+    assert router.read_engine(False, False)[0] == "sonnet"
+    router.OVERRIDES["read"] = {"printed": "medgemma-ft"}; router.OVERRIDES["extract"] = {"LAB_REPORT": ("medgemma-ft", None)}
+    try:
+        assert router.read_engine(False, False) == ("medgemma-ft", "printed") and router.read_engine(True, False)[0] == "opus"
+        assert router.extract_plan("LAB_REPORT") == ("medgemma-ft", None) and router.extract_plan("PRESCRIPTION") == ("sonnet", None)
+    finally:
+        router.OVERRIDES["read"] = {}; router.OVERRIDES["extract"] = {}

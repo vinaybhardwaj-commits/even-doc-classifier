@@ -51,6 +51,10 @@ def main(target=5000, val_files=60):
     for s, ids in by.items():
         ids = [i for i in ids if fsha(i) not in val_f]; random.shuffle(ids)
         n = len(ids) if s == "kannada" else int(target * quota[s]); pick += ids[:n]
+    chosen = set(pick)
+    rest = [i for i in cand if i not in chosen and fsha(i) not in val_f and stratum(i) != "printed_rx_never"]
+    random.shuffle(rest)
+    pick += rest[:max(0, target - len(pick))]          # top up to the target from whatever is left (keeps natural mix of the remainder)
     val = [i for i in cand if fsha(i) in val_f][:400]
     def emit(ids, name):
         n_r = n_e = 0

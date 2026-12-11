@@ -15,7 +15,7 @@ image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH
 hf = modal.Secret.from_name("ddi-hf")
 
 
-def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit):
+def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True):
     import json, os, random, math, torch
     from PIL import Image
     from huggingface_hub import snapshot_download
@@ -28,7 +28,7 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit):
     targets = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
     model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=2 * rank, lora_dropout=0.05, target_modules=targets, task_type="CAUSAL_LM"))
     model.print_trainable_parameters()
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.enable_input_require_grads()
+    if ckpt: model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.enable_input_require_grads()
     rows = [json.loads(l) for l in open(f"{DATA_PATH}/{setname}/train.jsonl")]
     random.Random(1).shuffle(rows)
     rows = rows[:limit] if limit else rows
@@ -62,8 +62,9 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit):
             run_loss += loss.item(); run_n += 1; seen += 1; tok += b["input_ids"].shape[1]
             if seen % grad_accum == 0:
                 torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step(); opt.zero_grad(set_to_none=True); step += 1
-                if step % 5 == 0:
+                if step % print_every == 0:
                     print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped}", flush=True); run_loss = 0.0; run_n = 0
+    if not save: return dict(examples=len(rows), steps=step, wall_s=time.time() - t0, tokens=tok, tok_s=tok / (time.time() - t0), skipped=skipped, peak_gb=torch.cuda.max_memory_allocated() / 1e9)
     model.save_pretrained(f"{VOL_PATH}/adapters/{out}")
     # merge into a full model dir that vLLM can load
     model = model.merge_and_unload()
@@ -74,16 +75,16 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit):
 
 
 @app.function(image=image, gpu="A100-80GB", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
-def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 6144, grad_accum: int = 16, limit: int = 0):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit)
+def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save)
 
 
 @app.function(image=image, gpu="H100", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
-def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 6144, grad_accum: int = 16, limit: int = 0):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit)
+def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save)
 
 
 @app.local_entrypoint()
-def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0):
+def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, grad_accum: int = 16, lr: float = 1e-4):
     fn = {"a100": train_a100, "h100": train_h100}[gpu]
-    print(fn.remote(key, out, setname, epochs, limit=limit))
+    print(fn.remote(key, out, setname, epochs, limit=limit, ckpt=ckpt, print_every=print_every, save=save, grad_accum=grad_accum, lr=lr))

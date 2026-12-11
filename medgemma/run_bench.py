@@ -33,7 +33,7 @@ def ocr(name, rd, limit, gpu, key):
     path = f"{oc.WORK}/out/{name}.text.jsonl"; done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
     ids = [i for i in ids if i not in done]
     items = [dict(id=i, system=TRANSCRIBE_PROMPT, user="Process this page.", jpegs=[oc.page_jpeg(i)]) for i in ids]
-    out, gpu_s = drive(rd, items, 8000, "ocr")
+    out, gpu_s = drive(rd, items, int(os.environ.get("MG_MAXTOK", "5000")), "ocr")
     with open(path, "a") as f:
         for r in out: f.write(json.dumps({k: r[k] for k in ("id", "text", "in_tok", "out_tok", "latency_s")} | {"finish": r["finish"]}, ensure_ascii=False) + "\n")
     open(f"{RUNS}/runs.jsonl", "a").write(json.dumps(dict(name=name, key=key, gpu=gpu, task="ocr", pages=len(out), gpu_s=gpu_s, ts=time.time())) + "\n")
@@ -53,7 +53,7 @@ def ext(name, rd, limit, gpu, key):
     docs = [d for d in docs if not os.path.exists(dc.cache_path(f"ext_{name}", d[0]))]
     items = [dict(id=i, system=rs.system_prompt(t), user="Extract the fields from these pages.", jpegs=[dc.page_jpeg(i)]) for i, t in docs]
     t_of = dict(docs)
-    out, gpu_s = drive(rd, items, 8000, "ext")
+    out, gpu_s = drive(rd, items, int(os.environ.get("MG_MAXTOK", "5000")), "ext")
     for r in out:
         j = parse_obj(r["text"]); o = v2_to_bench(t_of[r["id"]], rs.normalize(t_of[r["id"]], j)) if j else None
         json.dump(dict(out=o, in_tok=r["in_tok"], out_tok=r["out_tok"], latency_s=r["latency_s"], error=None if o else "unparsed", raw=r["text"][:4000], finish=r["finish"]),
