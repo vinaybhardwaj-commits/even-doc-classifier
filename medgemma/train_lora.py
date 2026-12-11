@@ -1,0 +1,89 @@
+"""LoRA fine-tune of a Gemma-family vision-language model on the teacher set, then merge to a servable dir on the weights volume.
+Data (PHI, Modal volume only): /data/<set>/train.jsonl + imgs/ (uploaded with `modal volume put mrd-medgemma-data`).
+  modal run medgemma/train_lora.py::train --key e4b --out ft/e4b-v1 [--epochs 2] [--gpu a100]
+Own app `mrd-medgemma-train`; never touches other apps."""
+import time
+import modal
+
+VOL_PATH, DATA_PATH = "/models", "/data"
+MODELS = {"e4b": "google/medgemma-2-E4B-it", "26b": "google/medgemma-2-26B-A4B-it", "ctl": "google/gemma-4-E4B-it"}
+app = modal.App("mrd-medgemma-train")
+vol = modal.Volume.from_name("mrd-medgemma-weights", create_if_missing=True)
+data = modal.Volume.from_name("mrd-medgemma-data", create_if_missing=True)
+image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH, "HF_HUB_ENABLE_HF_TRANSFER": "1"})
+         .pip_install("torch", "torchvision", "transformers", "peft", "accelerate", "huggingface_hub[hf_transfer]", "pillow", "safetensors"))
+hf = modal.Secret.from_name("ddi-hf")
+
+
+def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit):
+    import json, os, random, math, torch
+    from PIL import Image
+    from huggingface_hub import snapshot_download
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+    from peft import LoraConfig, get_peft_model
+    path = snapshot_download(MODELS[key], local_files_only=True)
+    proc = AutoProcessor.from_pretrained(path)
+    model = AutoModelForImageTextToText.from_pretrained(path, torch_dtype=torch.bfloat16, device_map={"": 0})
+    model.config.use_cache = False
+    targets = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
+    model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=2 * rank, lora_dropout=0.05, target_modules=targets, task_type="CAUSAL_LM"))
+    model.print_trainable_parameters()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.enable_input_require_grads()
+    rows = [json.loads(l) for l in open(f"{DATA_PATH}/{setname}/train.jsonl")]
+    random.Random(1).shuffle(rows)
+    rows = rows[:limit] if limit else rows
+
+    def encode(r):
+        img = Image.open(f"{DATA_PATH}/{setname}/imgs/{r['image']}").convert("RGB")
+        msgs = [{"role": "system", "content": [{"type": "text", "text": r["system"]}]},
+                {"role": "user", "content": [{"type": "image", "image": img}, {"type": "text", "text": r["user"]}]}]
+        full = msgs + [{"role": "assistant", "content": [{"type": "text", "text": r["target"]}]}]
+        p = proc.apply_chat_template(msgs, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt")
+        f = proc.apply_chat_template(full, add_generation_prompt=False, tokenize=True, return_dict=True, return_tensors="pt")
+        n = p["input_ids"].shape[1]
+        labels = f["input_ids"].clone(); labels[:, :n] = -100
+        f["labels"] = labels
+        return f
+
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
+    total = math.ceil(len(rows) * epochs / grad_accum); step = 0
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 10) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / max(1, total)))))
+    model.train(); t0 = time.time(); seen = 0; tok = 0; run_loss = 0.0; run_n = 0; skipped = 0
+    for ep in range(epochs):
+        random.Random(ep).shuffle(rows)
+        for k, r in enumerate(rows):
+            b = encode(r)
+            if b["input_ids"].shape[1] > max_len: skipped += 1; continue
+            b = {kk: (v.to("cuda") if hasattr(v, "to") else v) for kk, v in b.items()}
+            if "pixel_values" in b: b["pixel_values"] = b["pixel_values"].to(torch.bfloat16)
+            loss = model(**b).loss
+            (loss / grad_accum).backward()
+            run_loss += loss.item(); run_n += 1; seen += 1; tok += b["input_ids"].shape[1]
+            if seen % grad_accum == 0:
+                torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step(); opt.zero_grad(set_to_none=True); step += 1
+                if step % 5 == 0:
+                    print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped}", flush=True); run_loss = 0.0; run_n = 0
+    model.save_pretrained(f"{VOL_PATH}/adapters/{out}")
+    # merge into a full model dir that vLLM can load
+    model = model.merge_and_unload()
+    dest = f"{VOL_PATH}/{out}"; os.makedirs(dest, exist_ok=True)
+    model.save_pretrained(dest, safe_serialization=True); proc.save_pretrained(dest)
+    vol.commit()
+    return dict(examples=len(rows), epochs=epochs, steps=step, wall_s=time.time() - t0, tokens=tok, skipped=skipped, out=out)
+
+
+@app.function(image=image, gpu="A100-80GB", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
+def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 6144, grad_accum: int = 16, limit: int = 0):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit)
+
+
+@app.function(image=image, gpu="H100", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
+def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 6144, grad_accum: int = 16, limit: int = 0):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit)
+
+
+@app.local_entrypoint()
+def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0):
+    fn = {"a100": train_a100, "h100": train_h100}[gpu]
+    print(fn.remote(key, out, setname, epochs, limit=limit))

@@ -1,0 +1,92 @@
+"""mrd-medgemma: MedGemma 2 / Gemma 4 vision reader+extractor for EHRC scans on Modal (own app, own volume; reuses the ddi-hf secret read-only).
+Weights, data and adapters live on Modal volumes, never in git.
+  modal run mrd_medgemma.py::fetch --models e4b,26b,ctl     # cache weights
+Inference: ReaderE4B / Reader26B / ReaderFT (any model dir on the volume) .run_batch(items) -> texts + timing."""
+import time
+import modal
+
+MODELS = {
+    "e4b": "google/medgemma-2-E4B-it",
+    "26b": "google/medgemma-2-26B-A4B-it",
+    "ctl": "google/gemma-4-E4B-it",          # same-size general vision control
+    "ctl_q3": "Qwen/Qwen2.5-VL-7B-Instruct",
+}
+VOL_PATH, DATA_PATH = "/models", "/data"
+app = modal.App("mrd-medgemma")
+vol = modal.Volume.from_name("mrd-medgemma-weights", create_if_missing=True)
+data = modal.Volume.from_name("mrd-medgemma-data", create_if_missing=True)
+hf = modal.Secret.from_name("ddi-hf")
+
+base = modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH, "HF_HUB_ENABLE_HF_TRANSFER": "1"})
+infer_image = base.pip_install("vllm", "huggingface_hub[hf_transfer]", "pillow").env({"VLLM_USE_FLASHINFER_SAMPLER": "0"})
+train_image = base.pip_install("torch", "torchvision", "transformers", "peft", "accelerate", "huggingface_hub[hf_transfer]", "pillow", "bitsandbytes", "safetensors")
+
+
+@app.function(image=base.pip_install("huggingface_hub[hf_transfer]"), secrets=[hf], volumes={VOL_PATH: vol}, timeout=7200)
+def fetch(which: str = "e4b,26b,ctl"):
+    import os
+    from huggingface_hub import snapshot_download
+    tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    for k in which.split(","):
+        p = snapshot_download(MODELS[k], token=tok)
+        print(k, MODELS[k], "->", p, flush=True)
+        vol.commit()
+
+
+def model_path(key: str):
+    """key: e4b|26b|ctl|... (HF repo cached in HF_HOME) or 'ft/<dir>' (merged model dir on the weights volume)."""
+    if key.startswith("ft/"):
+        return f"{VOL_PATH}/{key}"
+    from huggingface_hub import snapshot_download
+    return snapshot_download(MODELS[key], local_files_only=True)
+
+
+class _Base:
+    @modal.enter()
+    def load(self):
+        from vllm import LLM
+        self.t_load = time.time()
+        self.llm = LLM(model=model_path(self.key), max_model_len=self.max_len, gpu_memory_utilization=0.92,
+                       limit_mm_per_prompt={"image": 4}, max_num_seqs=32, trust_remote_code=False)
+        self.t_load = time.time() - self.t_load
+
+    @modal.method()
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0):
+        """items: [{id, system, user, jpegs:[bytes]}] -> {results:[{id,text,in_tok,out_tok,finish}], wall_s, n}"""
+        import base64
+        from vllm import SamplingParams
+        msgs = []
+        for it in items:
+            content = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(j).decode()}} for j in it["jpegs"]]
+            content.append({"type": "text", "text": it.get("user") or "Process this page."})
+            m = ([{"role": "system", "content": it["system"]}] if it.get("system") else []) + [{"role": "user", "content": content}]
+            msgs.append(m)
+        sp = SamplingParams(temperature=temperature, max_tokens=max_tokens)
+        t0 = time.time()
+        outs = self.llm.chat(msgs, sp, use_tqdm=False)
+        wall = time.time() - t0
+        res = [{"id": it["id"], "text": o.outputs[0].text, "in_tok": len(o.prompt_token_ids), "out_tok": len(o.outputs[0].token_ids),
+                "finish": o.outputs[0].finish_reason} for it, o in zip(items, outs)]
+        return {"results": res, "wall_s": wall, "n": len(items), "load_s": self.t_load}
+
+
+_common = dict(image=infer_image, secrets=[hf], volumes={VOL_PATH: vol}, timeout=3600, scaledown_window=120, max_containers=1)
+
+
+@app.cls(gpu="L40S", **_common)
+class ReaderL40S(_Base):
+    key: str = modal.parameter(default="e4b")
+    max_len: int = modal.parameter(default=16384)
+
+@app.cls(gpu="A10G", **_common)
+class ReaderA10G(_Base):
+    key: str = modal.parameter(default="e4b")
+    max_len: int = modal.parameter(default=16384)
+
+@app.cls(gpu="A100-80GB", **_common)
+class ReaderA100(_Base):
+    key: str = modal.parameter(default="e4b")
+    max_len: int = modal.parameter(default=16384)
+
+READERS = {"L40S": ReaderL40S, "A10G": ReaderA10G, "A100": ReaderA100}
+GPU_USD_HR = {"L4": 0.80, "A10G": 1.10, "L40S": 1.95, "A100": 2.50, "H100": 3.95}  # Modal list, verify on the billing page
