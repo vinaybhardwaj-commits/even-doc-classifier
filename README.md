@@ -27,3 +27,7 @@ Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may s
 - Uploads, 1,404 sampled files: the two readers agree on 92.8%; where they agree they are right 98% of the time; stored Firestore types are right 79% by volume.
 
 Split out of `even-mrd` (last shared commit d15623d), which keeps the Drive mirror, filing and upload-tool code.
+
+## Patient-link resolver (`classifier/resolver`)
+`python -m classifier.resolver run-batch --files f.jsonl --identity id.jsonl --registry reg.csv --visits visits.csv --out-dir out [--pages pages.jsonl] [--labels labels.jsonl] [--cap-usd 5] [--pages-dir PNGs] [--objects objects.jsonl --bucket B] [--offline]`
+runs the ladder R1 floor, R2 scored, R3 issuer-aware re-read (Sonnet), R4 Opus + R5 Gemini on page images, FAMILY (folder family), R6 unresolved. A USD cap stops model calls; answers are cached per file in `<out>/state`, so re-running the same command resumes and only pays for what is missing. `--offline` replays from caches with no model calls. `sheet` writes the Pages / Patients / Unlinked / Method workbook; `calibrate` reports precision and recall per rung. Behaviour looser than the reviewed defaults (folder family, name + date R4 candidates, extra re-read pages, single-admission match) is in `config.BATCH_PROFILE` and used only by `run-batch`.
