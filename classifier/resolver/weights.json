@@ -4,6 +4,7 @@
   "T_margin": 6.0,
   "require_anchor": true,
   "require_name_agree": true,
+  "unknown_issuer_is_even": false,
   "confusable_needs_ip_or_date": true,
   "name_agree_sim": 0.85,
   "name_weak_sim": 0.65,
@@ -17,6 +18,8 @@
   "age_younger_tolerance": 2.0,
   "age_older_tolerance": 5.0,
   "ip_date_slack_days": 1,
+  "outside_days_before_admission": 60,
+  "outside_days_after_discharge": 30,
   "opd_date_slack_days": 1,
   "w": {
     "uhid_exact": 10.0,

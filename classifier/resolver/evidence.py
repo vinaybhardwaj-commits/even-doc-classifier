@@ -6,21 +6,46 @@ from . import uhid as U, names as NM
 FIELDS = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date")
 
 
-def build(row):
+ISSUERS = ("even", "other_institution", "unknown")
+
+
+def page_issuer(p):
+    """-> 'even' | 'other_institution' | 'unknown'. An explicit page['issuer'] from the reader wins, but 'even' is only
+    accepted when the printed hospital is not another institution (fail closed). Otherwise derived from the printed
+    institution (identity.normalize.normalize_hospital)."""
+    uid, label = N.normalize_hospital(p.get("hospital"))
+    derived = "even" if uid else ("other_institution" if label else "unknown")
+    given = str(p.get("issuer") or "").strip().lower()
+    if given in ("outside", "other"): given = "other_institution"
+    if given not in ISSUERS: return derived
+    if given == "even" and derived == "other_institution": return "other_institution"
+    return given
+
+
+def build(row, unknown_issuer_is_even=False):
+    """Only ids printed by Even count as UHID / IP evidence. Outside hospitals' and labs' own patient ids are kept as
+    external_ids and never anchor or generate candidates. A page with no printed institution counts as Even only when
+    another page of the file is Even (or unknown_issuer_is_even is set)."""
     pages = row.get("pages") or [{"page": 1, **{k: row.get(k, "") for k in FIELDS}}]
-    uhids, raws, ips, dates, hosp = Counter(), [], set(), set(), []
-    for p in pages:
+    issuers = {i: page_issuer(p) for i, p in enumerate(pages)}
+    if "even" in issuers.values() or unknown_issuer_is_even:
+        issuers = {i: ("even" if v == "unknown" else v) for i, v in issuers.items()}
+    uhids, raws, ext, ips, dates = Counter(), [], [], set(), set()
+    hu = next((N.normalize_hospital(p.get("hospital"))[0] for i, p in enumerate(pages) if issuers[i] == "even" and N.normalize_hospital(p.get("hospital"))[0]), "")
+    hl = next((N.normalize_hospital(p.get("hospital"))[1] for p in pages if N.normalize_hospital(p.get("hospital"))[1]), "")
+    for i, p in enumerate(pages):
         raw = str(p.get("uhid") or "").strip()
-        if raw:
-            raws.append(raw)
-            n = N.normalize_uhid(raw)
-            if n: uhids[n] += 1
-    hu, hl = N.normalize_hospital(row.get("hospital") or next((p.get("hospital") for p in pages if p.get("hospital")), ""))
-    for p in pages:
-        h = N.normalize_hospital(p.get("hospital"))
-        if h[0] or h[1]: hosp.append(h)
-        ip = N.normalize_ip(p.get("ip_number"), hu or h[0])
-        if ip: ips.add(ip)
+        ipraw = str(p.get("ip_number") or "").strip()
+        if issuers[i] != "even":
+            if raw: ext.append(raw)
+            if ipraw: ext.append(ipraw)
+        else:
+            if raw:
+                raws.append(raw)
+                n = N.normalize_uhid(raw)
+                if n: uhids[n] += 1
+            ip = N.normalize_ip(p.get("ip_number"), hu)
+            if ip: ips.add(ip)
         d = N.parse_date(p.get("document_date"))
         if d: dates.add(d)
     names = [p.get("patient_name") for p in pages if N.name_tokens(p.get("patient_name"))]
@@ -29,20 +54,23 @@ def build(row):
     for p in [row] + pages:
         a, s = N.parse_age_sex(p.get("age_sex"))
         age = a if age is None else age; sex = sex or s
+    has_even = "even" in issuers.values()
     return {"pages": pages, "uhid_raw": raws, "uhids": sorted(uhids), "ips": sorted(ips), "dates": sorted(dates),
+            "external_ids": ext, "page_issuer": issuers, "has_even_page": has_even,
             "name": name or "", "names": [str(n) for n in names], "age": age, "sex": sex,
-            "hospital_uid": hu, "hospital_label": hl, "outside": bool(hl and not hu),
+            "hospital_uid": hu, "hospital_label": hl, "outside": (not has_even) and "other_institution" in issuers.values(),
             "baby": any(NM.is_baby(n) for n in names) or NM.is_baby(row.get("patient_name")),
             "rel": any(N.has_relationship(n) for n in names) or N.has_relationship(row.get("patient_name"))}
 
 
-def page_conflicts(pages, max_ops=2, reg=None):
+def page_conflicts(pages, max_ops=2, reg=None, issuers=None):
     """0-based indexes of pages whose identity conflicts with the first values seen. Like identity.family.flag_pages
     but a UHID within OCR-confusion distance of the reference is the same UHID (a misread, not another patient)."""
     ref_u = ref_ip = ref_n = None
     bad = []
     for i, p in enumerate(pages or []):
         u, ip, n = N.normalize_uhid(p.get("uhid")), N.normalize_ip(p.get("ip_number")), p.get("patient_name")
+        if issuers is not None and issuers.get(i) != "even": u = ip = None       # an outside lab's own ids are not Even ids
         if i:
             c_u = u and ref_u and not U.equivalent(u, ref_u, max_ops)
             if u and ref_u and u != ref_u and reg is not None and u in reg.by_uhid and ref_u in reg.by_uhid:

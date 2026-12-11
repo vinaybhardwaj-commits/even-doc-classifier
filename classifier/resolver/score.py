@@ -61,7 +61,10 @@ def admission_for(ev, ind, cfg):
     flags, visits = [], ind["visits"]
     ip_visits = [v for v in visits if v["ip"]]
     sl = timedelta(days=cfg["ip_date_slack_days"])
-    def in_win(v, d): return v["start"] and d >= v["start"] - sl and (v["end"] is None or d <= v["end"] + sl)
+    # outside reports (no Even page): pre-admission workup / late reports are normal -> wider window
+    before = timedelta(days=cfg["outside_days_before_admission"]) if ev["outside"] else sl
+    after = timedelta(days=cfg["outside_days_after_discharge"]) if ev["outside"] else sl
+    def in_win(v, d): return v["start"] and d >= v["start"] - before and (v["end"] is None or d <= v["end"] + after)
     for ip in ev["ips"]:
         hits = [v for v in ip_visits if v["ip"] == ip and (not ev["hospital_uid"] or v["hospital_uid"] in ("", ev["hospital_uid"]))]
         if len({(v["ip"], v["hospital_uid"]) for v in hits}) == 1:
@@ -85,7 +88,7 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     w, parts, blocks = cfg["w"], [], []
     def add(feat, key, note=""):
         parts.append({"feature": feat, "weight": w[key], "note": note})
-    anchor, exact_uhid = False, False
+    anchor, exact_uhid, age_ok, sex_ok = False, False, False, False
     # --- UHID ---
     if ev["uhids"] or ev["uhid_raw"]:
         if any(u in ind["uhids"] for u in ev["uhids"]):
@@ -109,9 +112,9 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     # --- age / sex ---
     if ev["age"] is not None and ind["age"] is not None:
         ok = ind["age"] - cfg["age_younger_tolerance"] <= ev["age"] <= ind["age"] + cfg["age_older_tolerance"]
-        add("age", "age_agree" if ok else "age_disagree", f"page {ev['age']:.0f} reg {ind['age']:.0f}")
+        add("age", "age_agree" if ok else "age_disagree", f"page {ev['age']:.0f} reg {ind['age']:.0f}"); age_ok = ok
     if ev["sex"] and ind["gender"] in ("M", "F"):
-        add("sex", "sex_agree" if ev["sex"] == ind["gender"] else "sex_disagree")
+        sex_ok = ev["sex"] == ind["gender"]; add("sex", "sex_agree" if sex_ok else "sex_disagree")
     # --- IP number ---
     if ev["ips"]:
         ip_visits = [v for v in ind["visits"] if v["ip"]]
@@ -132,10 +135,9 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     if ev["hospital_uid"]:
         hs = {v["hospital_uid"] for v in ind["visits"] if v["hospital_uid"]} | ({ind["hospital_uid"]} - {""})
         if hs: add("hospital", "hospital_agree" if ev["hospital_uid"] in hs else "hospital_disagree")
-    if ev["outside"]: blocks.append("outside_record")
     if sibling_agree: add("sibling", "sibling_agree", "sibling files link here")
     return {"individual_id": ind["individual_id"], "uhid": ind["kx_uhid"], "score": round(sum(p["weight"] for p in parts), 3),
-            "parts": parts, "anchor": anchor or ip_anchor, "page_anchor": anchor or ip_anchor, "exact_uhid": exact_uhid, "ip_anchor": ip_anchor,
+            "parts": parts, "anchor": anchor or ip_anchor, "page_anchor": anchor or ip_anchor, "exact_uhid": exact_uhid, "age_ok": age_ok, "sex_ok": sex_ok, "ip_anchor": ip_anchor,
             "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "name_ok": name_ok, "name_label": lab, "blocks": blocks, "sources": sorted(how)}
 
 

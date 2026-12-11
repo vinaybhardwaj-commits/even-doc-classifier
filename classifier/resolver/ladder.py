@@ -37,7 +37,7 @@ def r1(ev_row, reg, ev):
 
 
 def _hard_conflict(ev, cfg, reg):
-    return E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg)
+    return E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg, ev["page_issuer"])
 
 
 class Resolver:
@@ -51,6 +51,8 @@ class Resolver:
         f["verdicts"] = {}
         f["conflict"] = bool(_hard_conflict(ev, self.cfg, self.reg))
         v1, dec = r1(row, self.reg, ev) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
+        if dec and dec.uhid not in ev["uhids"]:
+            v1, dec = {"linked": False, "reason": "external_issuer", "detail": "UHID not printed by Even"}, None
         f["verdicts"]["R1"] = v1
         f["dec"] = dec
         f["cands"] = S.rank(ev, self.reg, self.cfg)
@@ -88,7 +90,7 @@ class Resolver:
         cfg, reg = self.cfg, self.reg
         fs = []
         for x in files:
-            ev = E.build(x["row"])
+            ev = E.build(x["row"], cfg["unknown_issuer_is_even"])
             fs.append({"file": x["file"], "batch": x.get("batch") or "", "row": x["row"], "ev": ev})
         for f in fs: self._first_pass(f)
         # ---- pass 1 links (page evidence only) ----
@@ -123,14 +125,14 @@ class Resolver:
     def _r3(self, f, sib):
         if self.reread is None:
             f["verdicts"]["R3"] = {"linked": False, "reason": "skipped_no_hook"}; return
-        pages = [p["page"] for p in f["ev"]["pages"] if N.normalize_uhid(p.get("uhid")) not in self.reg.known_uhids]
+        pages = [p["page"] for i, p in enumerate(f["ev"]["pages"]) if f["ev"]["page_issuer"][i] != "other_institution" and N.normalize_uhid(p.get("uhid")) not in self.reg.known_uhids]
         pages = pages[: self.cfg["reread_max_pages"]]
         if not pages:
             f["verdicts"]["R3"] = {"linked": False, "reason": "no_pages_to_reread"}; return
         got = self.reread({"file": f["file"], "row": f["row"]}, pages) or {}
         new = [dict(p, **{k: v for k, v in (got.get(p["page"]) or {}).items() if k in E.FIELDS and v}) for p in f["ev"]["pages"]]
         row = dict(f["row"], pages=new)
-        f["row"], f["ev"] = row, E.build(row)
+        f["row"], f["ev"] = row, E.build(row, self.cfg["unknown_issuer_is_even"])
         f["flags_extra"] = f.get("flags_extra", []) + ["reread"]
         saved = f["verdicts"]
         self._first_pass(f); v = f["verdicts"]; f["verdicts"] = saved
@@ -144,6 +146,11 @@ class Resolver:
     # ---- R4 / R5 ----
     def _r4_r5(self, f):
         live = [c for c in f["cands"] if not c["blocks"] and c["page_anchor"]][:3]   # folder/name-only candidates never reach R4
+        if f["ev"]["outside"]:
+            # outside document: no Even anchor of its own. It may reach R4+R5 only for a patient already linked on page
+            # evidence in the same (non-mixed) folder, and only with name + age + sex + date all agreeing.
+            live = [c for c in f["cands"] if not c["blocks"] and "sibling" in c["sources"] and c["name_ok"] and c["age_ok"]
+                    and c["sex_ok"] and c["date_ok"]][:3]
         if self.adjudicate is None:
             f["verdicts"]["R4"] = {"linked": False, "reason": "skipped_no_hook"}; return
         if not live:
@@ -173,7 +180,7 @@ class Resolver:
     def _pack(self, f, live):
         ev = f["ev"]
         evd = {"uhids_read": ev["uhid_raw"][:6], "names_read": ev["names"][:4], "ip_numbers": ev["ips"], "age": ev["age"], "sex": ev["sex"],
-               "hospital": ev["hospital_label"], "document_dates": [d.isoformat() for d in ev["dates"]][:4]}
+               "hospital": ev["hospital_label"], "outside_document": ev["outside"], "document_dates": [d.isoformat() for d in ev["dates"]][:4]}
         cands = []
         for c in live:
             ind = self.reg.inds[c["individual_id"]]
@@ -190,6 +197,8 @@ class Resolver:
         if fb["mixed"]: flags.append("mixed_folder")
         if not f["ev"]["uhids"] and not f["ev"]["uhid_raw"]: flags.append("no_readable_uhid")
         if f["ev"]["baby"]: flags.append("baby_record")
+        if f["ev"]["external_ids"]: flags.append("external_id")
+        if f["ev"]["outside"]: flags.append("outside_document")
         if f["link"]:
             rung, cand = f["link"]
             f["verdicts"].setdefault(rung if rung != "R4+R5" else "R5", {"linked": True})
