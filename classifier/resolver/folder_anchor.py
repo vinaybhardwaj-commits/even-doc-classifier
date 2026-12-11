@@ -1,0 +1,227 @@
+"""PATH B for EHBR: folder-number anchor, page-verified. Independent of the resolver ladder (PATH A); run both and compare.
+
+python -m classifier.resolver.folder_anchor --files files.jsonl --identity identity.jsonl --registry reg_ehbr.csv
+                                            [--results-a results.jsonl] --out-dir DIR
+
+A case folder is named by the patient's AH number. Canonicalise it; when it is in the registry the folder names the candidate
+individual and every file is VERIFIED against the pages (nothing links on the folder name alone):
+  (a) a page patient name agrees with the registry name (identity.normalize.name_agrees: >=2 tokens, or both single-token;
+      relationship-marker names (B/O W/O S/O D/O C/O guardian attender ...) never count),
+  (b) no page shows a DIFFERENT registered UHID (anyone else's),
+  (c) sex does not contradict; age at the DOCUMENT date within `b_age_tolerance` (3 y) of the dob when both are known.
+Files with no usable name link only when >=1 other file of the folder linked by (a)-(c) and the existing folder-family
+contradiction check (family.check) finds nothing.
+A file present in two or more anchored folders links only to the one whose patient name matches the page; both/neither ->
+unlinked `duplicate_ambiguous`. A folder whose AH number is not in the registry (`not_in_kx`) searches AH-series individuals by
+page name + sex + age and links only a unique candidate with >=2 name tokens and age known and within tolerance (no phone is read).
+Folders that are not AH-named are not PATH B's business: `folder_not_ah_named`.
+Outputs: results_b.jsonl, results_ab.jsonl (A+B combined; A/B naming different patients -> unlinked `ab_disagree`), summary_ab.json."""
+import argparse, json, os, sys
+from collections import Counter, defaultdict
+from ..identity import normalize as N
+from ..identity import match as M
+from ..run import folders as FO
+from . import config as C, evidence as E, family as FM, score as S, names as NM
+from .registry import Registry
+
+B_AGE_TOL = 3.0
+
+
+def folder_ah(batch):
+    """folder path -> canonical AH number or None (hint = last path segment)."""
+    seg = (batch or "").replace("\\", "/").rstrip("/").split("/")[-1]
+    for cand in (seg, FO.parse_folder_hint(seg)):
+        u = N.normalize_uhid(cand) if cand else None
+        if u and u.startswith("AH"): return u
+    return None
+
+
+def _cfg(cfg):
+    c = dict(cfg or C.load_batch())
+    c["dob_age_tolerance"] = B_AGE_TOL
+    return c
+
+
+def _names(ev):
+    seen, out = set(), []
+    for n in list(ev["names"]) + ([ev["name"]] if ev["name"] else []):
+        if n and n not in seen: seen.add(n); out.append(n)
+    return out
+
+
+def verify(ev, ind, reg, cfg):
+    """-> {name: agree|disagree|rel_only|none, contra: reason|None}. Pure page-vs-individual checks (a)-(c)."""
+    names = _names(ev)
+    usable = [n for n in names if N.name_tokens(n) and not N.has_relationship(n)]
+    if any(N.name_agrees(n, rn) for n in usable for rn in ind["names"]): nm = "agree"
+    elif usable: nm = "disagree"
+    elif any(N.name_tokens(n) for n in names): nm = "rel_only"
+    else: nm = "none"
+    contra = None
+    for i, p in enumerate(ev["pages"]):
+        if ev["page_issuer"].get(i) != "even": continue
+        u = FM.read_uhid(p.get("uhid"), reg)
+        if u and u in reg.known_uhids and u not in ind["uhids"]: contra = "other_registered_uhid"; break
+    if not contra and ev["sex"] and ind["gender"] in ("M", "F") and ev["sex"] != ind["gender"]: contra = "sex_contradiction"
+    if not contra:
+        ok, _ = S.age_check(ev, ind, cfg)
+        if ok is False: contra = "age_contradiction"
+    return {"name": nm, "contra": contra}
+
+
+def _rec(f, status, reason="", ind=None, rung="", flags=()):
+    return {"file": f["file"], "sha256": f.get("sha256"), "path": "B", "status": status, "rung": rung if status == "linked" else "B6",
+            "patient_uhid": ind["kx_uhid"] if ind and status == "linked" else None,
+            "individual_id": ind["individual_id"] if ind and status == "linked" else None,
+            "reasons": [] if status == "linked" else [reason], "flags": sorted(flags)}
+
+
+def _search_not_in_kx(ev, reg, cfg):
+    """AH folder number absent from the registry: unique AH-series individual by name (>=2 tokens) + sex + age. -> ind | reason"""
+    names = [n for n in _names(ev) if len([t for t in N.name_tokens(n) if len(t) > 1]) >= 2 and not N.has_relationship(n)]
+    if not names: return "not_in_kx"
+    hits = {}
+    for n in names:
+        for t in N.name_tokens(n):
+            for iid in reg.name_idx.get(NM.phon(t), ()):
+                hits[iid] = hits.get(iid, 0) + 1
+    out = []
+    for iid in hits:
+        ind = reg.inds[iid]
+        if not S.is_ah(ind): continue
+        if not any(N.name_agrees(n, rn) for n in names for rn in ind["names"]): continue
+        v = verify(ev, ind, reg, cfg)
+        if v["contra"]: continue
+        ok, _ = S.age_check(ev, ind, cfg)
+        if ok is not True: continue                        # age must be known AND within tolerance
+        out.append(ind)
+    return out[0] if len(out) == 1 else "not_in_kx"
+
+
+def link_b(files, ids, reg, cfg=None):
+    """files: [{file, sha256, batch}], ids: sha -> identity row. -> list of PATH B records (same order as files)."""
+    cfg = _cfg(cfg)
+    evs = {}
+    def ev_of(f):
+        if f["sha256"] not in evs:
+            row = ids.get(f["sha256"])
+            evs[f["sha256"]] = E.build(row, cfg["unknown_issuer_is_even"]) if row else None
+        return evs[f["sha256"]]
+    anchor = {}                                   # folder -> individual | "ambiguous" | "not_in_kx" | None (not AH)
+    for f in files:
+        b = f["batch"]
+        if b in anchor: continue
+        u = folder_ah(b)
+        if not u: anchor[b] = None
+        else:
+            iids = reg.by_uhid.get(u, [])
+            anchor[b] = reg.inds[iids[0]] if len(iids) == 1 else ("ambiguous" if iids else "not_in_kx")
+    # duplicate files across anchored folders
+    where = defaultdict(set)
+    for f in files:
+        if isinstance(anchor[f["batch"]], dict): where[f["sha256"]].add(f["batch"])
+    dup = {s: bs for s, bs in where.items() if len(bs) > 1}
+    # pass 1: verified decisions
+    st = {}
+    for f in files:
+        a, ev = anchor[f["batch"]], ev_of(f)
+        if a is None: st[f["file"]] = ("unlinked", "folder_not_ah_named", None); continue
+        if a == "ambiguous": st[f["file"]] = ("unlinked", "folder_uhid_ambiguous", None); continue
+        if ev is None: st[f["file"]] = ("unlinked", "no_identity_row", None); continue
+        if a == "not_in_kx":
+            r = _search_not_in_kx(ev, reg, cfg)
+            st[f["file"]] = ("linked", "", r) if isinstance(r, dict) else ("unlinked", r, None)
+            continue
+        v = verify(ev, a, reg, cfg)
+        if v["contra"]: st[f["file"]] = ("unlinked", v["contra"], None)
+        elif v["name"] == "agree": st[f["file"]] = ("linked", "", a)
+        elif v["name"] == "disagree": st[f["file"]] = ("unlinked", "name_disagrees", None)
+        else: st[f["file"]] = ("pending", v["name"], a)
+    # duplicates: link only to the one anchored folder whose name matches the page
+    for s, bs in dup.items():
+        good = [f for f in files if f["sha256"] == s and f["batch"] in bs and st[f["file"]][0] == "linked"]
+        gb = {f["batch"] for f in good}
+        for f in files:
+            if f["sha256"] == s and f["batch"] in bs:
+                if len(gb) != 1: st[f["file"]] = ("unlinked", "duplicate_ambiguous", None)
+    # pass 2: nameless files join a folder that has a name-verified file
+    by_b = defaultdict(list)
+    for f in files: by_b[f["batch"]].append(f)
+    out = []
+    for b, fs in by_b.items():
+        a = anchor[b]
+        if not isinstance(a, dict): continue
+        linked = [x for x in fs if st[x["file"]][0] == "linked"]
+        dates = [d for x in linked for d in (ev_of(x)["dates"] if ev_of(x) else [])]
+        for f in fs:
+            if st[f["file"]][0] != "pending": continue
+            ev = ev_of(f)
+            if not linked: st[f["file"]] = ("unlinked", "nameless_no_verified_sibling", None); continue
+            bad = FM.check({"ev": ev, "row": ids[f["sha256"]]}, a, reg, dates, cfg)
+            st[f["file"]] = ("unlinked", bad, None) if bad else ("linked", "", a)
+    recs = []
+    for f in files:
+        s, reason, ind = st[f["file"]]
+        flags = []
+        if s == "linked" and isinstance(anchor[f["batch"]], dict):
+            ev = ev_of(f); v = verify(ev, ind, reg, cfg)
+            rung = "B-name" if v["name"] == "agree" else "B-folder"
+        elif s == "linked": rung, flags = "B-search", ["not_in_kx_search"]
+        else: rung = ""
+        recs.append(_rec(f, s, reason, ind, rung, flags))
+    return recs
+
+
+def combine(recs_a, recs_b):
+    """A (ladder results) + B -> final records. Both link the same individual: linked (both). Different individuals: unlinked
+    `ab_disagree` (listed). One path only: linked with its path flag."""
+    A = {r["file"]: r for r in recs_a}
+    out, cnt = [], Counter()
+    for b in recs_b:
+        a = A.get(b["file"])
+        al, bl = bool(a and a["status"] == "linked"), b["status"] == "linked"
+        rec = dict(a) if a else {"file": b["file"], "status": "unresolved"}
+        rec["sha256"] = b.get("sha256")
+        if al and bl:
+            if a["individual_id"] == b["individual_id"]: rec["paths"] = "A+B"; cnt["both_agree"] += 1
+            else:
+                rec.update(status="unresolved", patient_uhid=None, individual_id=None, paths="A!=B", reasons=["ab_disagree"], rung="AB6")
+                rec["a_individual"], rec["b_individual"] = a["individual_id"], b["individual_id"]; cnt["disagree"] += 1
+        elif al: rec["paths"] = "A"; cnt["a_only"] += 1
+        elif bl:
+            rec.update(status="linked", patient_uhid=b["patient_uhid"], individual_id=b["individual_id"], rung=b["rung"], paths="B",
+                       admission_ip=None, admission_match_by="pre_kx_altius", reasons=[])
+            rec["flags"] = sorted(set((a or {}).get("flags", [])) | set(b["flags"]) | {"linked_by_path_b_only"}); cnt["b_only"] += 1
+        else: rec["paths"] = "none"; cnt["neither"] += 1
+        out.append(rec)
+    return out, dict(cnt)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m classifier.resolver.folder_anchor")
+    for k in ("files", "identity", "registry", "out-dir"): ap.add_argument("--" + k, required=True)
+    ap.add_argument("--results-a")
+    a = ap.parse_args(argv)
+    reg = Registry.from_files(a.registry)
+    ids = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
+    files = M._read_rows(a.files)
+    recs_b = link_b(files, ids, reg)
+    os.makedirs(a.out_dir, exist_ok=True)
+    w = lambda name, rows: open(os.path.join(a.out_dir, name), "w").write("".join(json.dumps(r, default=str) + "\n" for r in rows))
+    w("results_b.jsonl", recs_b)
+    summ = {"files": len(recs_b), "b_linked": sum(r["status"] == "linked" for r in recs_b),
+            "b_linked_by_rung": dict(Counter(r["rung"] for r in recs_b if r["status"] == "linked")),
+            "b_unlinked_reasons": dict(Counter(r["reasons"][0] for r in recs_b if r["status"] != "linked").most_common())}
+    if a.results_a:
+        recs_a = [json.loads(l) for l in open(a.results_a) if l.strip()]
+        final, cnt = combine(recs_a, recs_b)
+        w("results_ab.jsonl", final)
+        summ.update(a_linked=sum(r["status"] == "linked" for r in recs_a), overlap_counts=cnt,
+                    final_linked=sum(r["status"] == "linked" for r in final))
+    json.dump(summ, open(os.path.join(a.out_dir, "summary_ab.json"), "w"), indent=1)
+    print(json.dumps(summ, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

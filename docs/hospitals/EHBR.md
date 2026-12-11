@@ -20,6 +20,15 @@ Scans, folder names and vendors write it many ways: `AH2122-000417`, `AH2122_417
 Near-miss (OCR confusion) matching works on the canonical form: edits apply to the 6-digit sequence only, the FY must match
 exactly (`uhid.near_misses`, `uhid.equivalent`). Same table and budget as `UHID-`.
 
+## Path B: folder-number anchor, page-verified (`classifier/resolver/folder_anchor.py`)
+
+Independent of the resolver ladder (Path A); run both and compare (`python -m classifier.resolver.folder_anchor ... --results-a results.jsonl`).
+The AH folder number picks the candidate individual; a file links only when a non-relationship page name agrees with the registry name,
+no page shows another registered UHID, sex does not contradict and age at the document date is within 3 years. Nameless files join only
+behind a name-verified sibling and the family contradiction check. A file in two anchored folders links only to the folder whose patient
+matches (both/neither -> `duplicate_ambiguous`). A folder number not in the registry (`not_in_kx`) falls back to a unique AH-series
+name+sex+age search. Where A and B name different patients the file is unlinked (`ab_disagree`). Phone is not read by identity extraction, so it is not used.
+
 ## Letterhead
 
 Pages from the Altius era print "Altius Hospital(s)" (HBR Layout, Bengaluru), never "Even" or "EHBR". `normalize_hospital` therefore
@@ -70,3 +79,6 @@ be used to pick a patient.
   (206 by page UHID, 31 by folder family), all `pre_kx_altius`. 1,151 stay unlinked at `mixed_identity` (pages of one scan read
   different UHIDs/names), so recall is limited by page-level mixing, not by the UHID convention. In AH-named folders, page-linked
   UHIDs agree with the folder number every time (14 of 14 folders, 0 disagree).
+* 2026-12-11 (Path B, same 1,669 paths): this export holds only 30 AH-named folders = 116 files, every one a byte-identical twin of a file in
+  a numeric-named folder (which Path B does not cover). B linked 69 of the 116; A linked 237 overall; both agree on 23, A only 214, B only 46
+  (41 of those A refused as mixed_pages), 0 A/B disagreements. Final A+B: 283 linked.

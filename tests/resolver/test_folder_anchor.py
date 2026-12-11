@@ -1,0 +1,116 @@
+"""PATH B (folder-number anchor, page-verified). Synthetic data only."""
+import pytest
+from helpers import idrow
+from classifier.resolver.registry import Registry
+from classifier.resolver import folder_anchor as FA
+
+BR = "F8jrPHlVTWsvNtB1Iz0k"
+HOSP = "Altius Hospitals, HBR Layout, Bengaluru"
+
+
+def _reg(extra=()):
+    r = lambda i, u, n, g, dob: {"individual_id": i, "kx_uhid": u, "old_kx_uhids": "", "name": n, "gender": g, "age": "", "dob": dob, "hospital_uid": BR}
+    rows = [r("p1", "AH2122/000417", "Meena Sample", "F", "1980-06-15"), r("p2", "AH2122/000477", "Karthik Demo", "M", "1990-02-02"),
+            r("p3", "AH2223/000012", "Latha Example", "F", "1960-09-09"), r("p4", "AH2122/000411", "Zoya", "F", "2001-03-03"),
+            r("p5", "AH2223/000100", "Ravi Kumar Sample", "M", "1975-01-01"), r("p6", "AH2122/000500", "Meena Sample", "F", "1980-06-15"), *extra]
+    return Registry(rows, [])
+
+
+def row(name="", age_sex="", date="2022-02-10", uhid="", sha="s"):
+    return idrow(uhid=uhid, name=name, age_sex=age_sex, hospital=HOSP, date=date, sha=sha)
+
+
+def run(items, reg=None):
+    """items: (file, folder, idrow) -> {file: record}"""
+    files = [{"file": f, "sha256": r["sha256"], "batch": "EHBR/" + b} for f, b, r in items]
+    ids = {r["sha256"]: r for _, _, r in items}
+    return {x["file"]: x for x in FA.link_b(files, ids, reg or _reg())}
+
+
+F1 = "AH2122-000417"
+
+
+def test_name_agrees_links_on_pages_not_folder_alone():
+    out = run([("a", F1, row("Meena Sample", "41/F", sha="a")), ("b", F1, row("Karthik Demo", "41/F", sha="b"))])
+    assert out["a"]["status"] == "linked" and out["a"]["patient_uhid"] == "AH2122/000417" and out["a"]["rung"] == "B-name"
+    assert out["b"]["status"] == "unlinked" and out["b"]["reasons"] == ["name_disagrees"]     # folder number alone never links
+
+
+def test_folder_number_spelling_is_canonicalised():
+    for b in ("AH2122_417", "ah2122 000417", "AH2122-000417"):
+        assert run([("a", b, row("Meena Sample", "41/F"))])["a"]["status"] == "linked", b
+
+
+def test_relationship_names_never_count():
+    out = run([("a", F1, row("W/o Meena Sample", "", sha="a"))])
+    assert out["a"]["reasons"] == ["nameless_no_verified_sibling"]
+    out = run([("a", F1, row("Meena Sample", "41/F", sha="a")), ("b", F1, row("D/o Meena Sample", "", sha="b"))])
+    assert out["b"]["status"] == "linked" and out["b"]["rung"] == "B-folder"
+
+
+def test_other_registered_uhid_on_a_page_blocks():
+    out = run([("a", F1, row("Meena Sample", "41/F", uhid="AH2122-000477"))])
+    assert out["a"]["reasons"] == ["other_registered_uhid"]
+    assert run([("a", F1, row("Meena Sample", "41/F", uhid="AH2122-000417"))])["a"]["status"] == "linked"    # her own number is fine
+
+
+def test_sex_and_age_gates():
+    assert run([("a", F1, row("Meena Sample", "41/M"))])["a"]["reasons"] == ["sex_contradiction"]
+    assert run([("a", F1, row("Meena Sample", "43/F"))])["a"]["status"] == "linked"          # within 3 y of 41.6
+    assert run([("a", F1, row("Meena Sample", "46/F"))])["a"]["reasons"] == ["age_contradiction"]
+    assert run([("a", F1, row("Meena Sample", "", date=""))])["a"]["status"] == "linked"      # nothing to compare
+
+
+def test_nameless_file_needs_verified_sibling_and_no_contradiction():
+    items = [("a", F1, row("Meena Sample", "41/F", sha="a")), ("b", F1, row("", "", date="2022-02-12", sha="b")),
+             ("c", F1, row("", "", date="2025-01-01", sha="c")), ("d", F1, row("", "41/M", sha="d"))]
+    out = run(items)
+    assert out["b"]["status"] == "linked" and out["b"]["rung"] == "B-folder"
+    assert out["c"]["reasons"] == ["date_outside_admissions"]            # existing folder-family rule
+    assert out["d"]["reasons"] == ["sex_contradiction"]
+    assert run([("b", F1, row("", "", sha="b"))])["b"]["reasons"] == ["nameless_no_verified_sibling"]
+
+
+def test_single_token_registry_name():
+    assert run([("a", "AH2122-000411", row("Zoya", "21/F"))])["a"]["status"] == "linked"
+
+
+def test_duplicate_in_two_folders_links_to_matching_folder_only():
+    page = row("Meena Sample", "41/F", sha="d")
+    out = run([("d1", F1, page), ("d2", "AH2122-000477", page)])
+    assert out["d1"]["status"] == "linked" and out["d1"]["individual_id"] == "p1"
+    assert out["d2"]["status"] == "unlinked"                                  # its folder patient is someone else
+    # both folders' patients carry the page name -> ambiguous
+    out = run([("d1", F1, page), ("d2", "AH2122-000500", page)])
+    assert out["d1"]["reasons"] == out["d2"]["reasons"] == ["duplicate_ambiguous"]
+    # neither
+    out = run([("d1", F1, row("Someone Else", "", sha="e")), ("d2", "AH2122-000477", row("Someone Else", "", sha="e"))])
+    assert out["d1"]["status"] == "unlinked" and out["d2"]["status"] == "unlinked"
+
+
+def test_folder_not_in_registry_searches_ah_individuals():
+    F = "AH2223-000999"
+    assert run([("a", F, row("Ravi Kumar Sample", "47/M"))])["a"]["individual_id"] == "p5"          # unique, 2+ tokens, age ok
+    assert run([("a", F, row("Ravi Sample", "47/M"))])["a"]["status"] == "linked"
+    assert run([("a", F, row("Ravi", "47/M"))])["a"]["reasons"] == ["not_in_kx"]                     # one token
+    assert run([("a", F, row("Ravi Kumar Sample", "60/M"))])["a"]["reasons"] == ["not_in_kx"]        # age out
+    assert run([("a", F, row("Ravi Kumar Sample", "", ))])["a"]["reasons"] == ["not_in_kx"]          # age unknown
+    assert run([("a", F, row("Ravi Kumar Sample", "47/F"))])["a"]["reasons"] == ["not_in_kx"]        # sex contradicts
+    twin = {"individual_id": "p7", "kx_uhid": "AH2223/000101", "old_kx_uhids": "", "name": "Ravi Kumar Sample", "gender": "M", "age": "", "dob": "1975-01-01", "hospital_uid": BR}
+    assert run([("a", F, row("Ravi Kumar Sample", "47/M"))], _reg([twin]))["a"]["reasons"] == ["not_in_kx"]   # not unique
+
+
+def test_non_ah_folder_is_not_path_b():
+    assert run([("a", "123456", row("Meena Sample", "41/F"))])["a"]["reasons"] == ["folder_not_ah_named"]
+
+
+def test_combine_flags_disagreements():
+    A = lambda f, i, st="linked": {"file": f, "status": st, "individual_id": i, "patient_uhid": "U" + str(i), "flags": [], "rung": "R2"}
+    B = lambda f, i: {"file": f, "sha256": f, "status": "linked" if i else "unlinked", "individual_id": i, "patient_uhid": "U" + str(i), "flags": [], "rung": "B-name", "reasons": []}
+    final, cnt = FA.combine([A("x", "p1"), A("y", "p1"), A("z", "p2"), A("w", None, "unresolved")], [B("x", "p1"), B("y", "p2"), B("z", None), B("w", "p3")])
+    d = {r["file"]: r for r in final}
+    assert d["x"]["status"] == "linked" and d["x"]["paths"] == "A+B"
+    assert d["y"]["status"] == "unresolved" and d["y"]["reasons"] == ["ab_disagree"] and d["y"]["individual_id"] is None
+    assert d["z"]["status"] == "linked" and d["z"]["paths"] == "A"
+    assert d["w"]["status"] == "linked" and d["w"]["paths"] == "B" and "linked_by_path_b_only" in d["w"]["flags"]
+    assert cnt == {"both_agree": 1, "disagree": 1, "a_only": 1, "b_only": 1}
