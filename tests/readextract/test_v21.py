@@ -411,3 +411,13 @@ def test_batch_split_page_two_records_roundtrip(tmp_path, env, monkeypatch):
     assert stats["ok"] == 1 and stats["redo_realtime"] == 0 and r["text"] == TEXT and r["route_reason"] == "split_table"
     assert r["cost_usd"] == pytest.approx(2 * 0.5 * (2000 * 3.0 + 500 * 15.0) / 1e6)
     assert next(x for x in recs if x["kind"] == "extract")["identity"]["patient_name"]["value"] == "Asha Rao"
+
+
+def test_estimate21_cheaper_than_v2_and_batch_is_half_of_tokens(tmp_path):
+    from classifier.readextract import replay
+    p = tmp_path / "l.jsonl"
+    p.write_text("".join(json.dumps({"form_code": c}) + "\n" for c in ["DISCHARGE_SUMMARY"] * 3 + ["LAB_REPORT", "PRESCRIPTION", "BLANK_OR_STRUCK_THROUGH"]))
+    v2, v21 = replay.estimate(str(p))["usd_per_1000"]["total"], replay.estimate21(str(p))
+    assert v21["realtime_usd_per_1000"]["total"] < v2
+    assert v21["batch_usd_per_1000"]["tokens"] == pytest.approx(v21["realtime_usd_per_1000"]["tokens"] / 2, abs=0.01)
+    assert v21["batch_usd_per_1000"]["flags"] == v21["realtime_usd_per_1000"]["flags"]
