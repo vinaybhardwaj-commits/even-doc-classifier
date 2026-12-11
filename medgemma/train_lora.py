@@ -50,7 +50,7 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
     total = math.ceil(len(rows) * epochs / grad_accum); step = 0
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 10) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / max(1, total)))))
     ck_state = [ckpt]
-    model.train(); t0 = time.time(); seen = 0; tok = 0; run_loss = 0.0; run_n = 0; skipped = 0
+    model.train(); t0 = time.time(); seen = 0; tok = 0; run_loss = 0.0; run_n = 0; skipped = 0; nan_skips = 0
     for ep in range(epochs):
         random.Random(ep).shuffle(rows)
         for k, r in enumerate(rows):
@@ -64,12 +64,20 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
             b = {kk: (v.to("cuda") if hasattr(v, "to") else v) for kk, v in b.items()}
             if "pixel_values" in b: b["pixel_values"] = b["pixel_values"].to(torch.bfloat16)
             loss = model(**b).loss
+            if not torch.isfinite(loss):   # one bad batch must not poison the weights (26B run produced a NaN at ~step 405)
+                nan_skips += 1; seen += 1
+                if seen % grad_accum == 0: opt.zero_grad(set_to_none=True)
+                continue
             (loss / grad_accum).backward()
             run_loss += loss.item(); run_n += 1; seen += 1; tok += b["input_ids"].shape[1]
             if seen % grad_accum == 0:
-                torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step(); opt.zero_grad(set_to_none=True); step += 1
+                gn = torch.nn.utils.clip_grad_norm_(params, 1.0)
+                if torch.isfinite(gn): opt.step()
+                else: nan_skips += 1
+                sched.step(); opt.zero_grad(set_to_none=True); step += 1
+                if step % 100 == 0 and save: model.save_pretrained(f"{VOL_PATH}/adapters/{out}-step"); vol.commit()
                 if step % print_every == 0:
-                    print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped}", flush=True); run_loss = 0.0; run_n = 0
+                    print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped} nan_skips {nan_skips}", flush=True); run_loss = 0.0; run_n = 0
     if not save: return dict(examples=len(rows), steps=step, wall_s=time.time() - t0, tokens=tok, tok_s=tok / (time.time() - t0), skipped=skipped, peak_gb=torch.cuda.max_memory_allocated() / 1e9)
     model.save_pretrained(f"{VOL_PATH}/adapters/{out}")
     # merge into a full model dir that vLLM can load
