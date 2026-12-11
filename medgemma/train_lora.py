@@ -15,7 +15,7 @@ image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH
 hf = modal.Secret.from_name("ddi-hf")
 
 
-def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True, init=""):
+def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True, init="", skip=0):
     import json, os, random, math, torch
     from PIL import Image
     from huggingface_hub import snapshot_download
@@ -51,12 +51,14 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
 
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
+    if skip:  # resume: same shuffle as the interrupted run, drop the rows it already trained on
+        random.Random(0).shuffle(rows); rows = rows[skip:]
     total = math.ceil(len(rows) * epochs / grad_accum); step = 0
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 10) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / max(1, total)))))
     ck_state = [ckpt]
     model.train(); t0 = time.time(); seen = 0; tok = 0; run_loss = 0.0; run_n = 0; skipped = 0; nan_skips = 0
     for ep in range(epochs):
-        random.Random(ep).shuffle(rows)
+        if not (ep == 0 and skip): random.Random(ep).shuffle(rows)
         for k, r in enumerate(rows):
             b = encode(r)
             if b["input_ids"].shape[1] > max_len: skipped += 1; continue
@@ -67,12 +69,18 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
                 ck_state[0] = ck_now
             b = {kk: (v.to("cuda") if hasattr(v, "to") else v) for kk, v in b.items()}
             if "pixel_values" in b: b["pixel_values"] = b["pixel_values"].to(torch.bfloat16)
-            loss = model(**b).loss
+            try: loss = model(**b).loss
+            except torch.OutOfMemoryError:   # a very long Kannada page: drop it, free memory, carry on
+                nan_skips += 1; seen += 1; del b; torch.cuda.empty_cache()
+                if seen % grad_accum == 0: opt.zero_grad(set_to_none=True)
+                continue
             if not torch.isfinite(loss):   # one bad batch must not poison the weights (26B run produced a NaN at ~step 405)
                 nan_skips += 1; seen += 1
                 if seen % grad_accum == 0: opt.zero_grad(set_to_none=True)
                 continue
-            (loss / grad_accum).backward()
+            try: (loss / grad_accum).backward()
+            except torch.OutOfMemoryError:
+                nan_skips += 1; seen += 1; del loss, b; torch.cuda.empty_cache(); opt.zero_grad(set_to_none=True); continue
             run_loss += loss.item(); run_n += 1; seen += 1; tok += b["input_ids"].shape[1]
             if seen % grad_accum == 0:
                 gn = torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -93,16 +101,16 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
 
 
 @app.function(image=image, gpu="A100-80GB", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
-def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = ""):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init)
+def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip)
 
 
 @app.function(image=image, gpu="H100", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
-def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = ""):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init)
+def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip)
 
 
 @app.local_entrypoint()
-def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, grad_accum: int = 16, lr: float = 1e-4, init: str = ""):
+def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, grad_accum: int = 16, lr: float = 1e-4, init: str = "", skip: int = 0):
     fn = {"a100": train_a100, "h100": train_h100}[gpu]
-    print(fn.remote(key, out, setname, epochs, limit=limit, ckpt=ckpt, print_every=print_every, save=save, grad_accum=grad_accum, lr=lr, init=init))
+    print(fn.remote(key, out, setname, epochs, limit=limit, ckpt=ckpt, print_every=print_every, save=save, grad_accum=grad_accum, lr=lr, init=init, skip=skip))
