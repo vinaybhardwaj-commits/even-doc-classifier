@@ -1,0 +1,209 @@
+"""Bedrock batch inference for the backlog (50% price). Four resumable steps, state in <work>/batch.json:
+  prepare : route every page; typed pages the cheap reader accepts are finished in real time (written to --out); everything else becomes one JSONL
+            model-invocation record per page (shards per model, <= MAX_RECORDS / MAX_BYTES each).
+  submit  : upload the shards to S3 and CreateModelInvocationJob (needs an S3 bucket + a service role: see REPORT.md for the exact IAM).
+  poll    : GetModelInvocationJob for each shard (one short call; never blocks).
+  ingest  : download the output files, parse the combined answer, write the same read/extract records as real-time (cost at 50%).
+          A record that errored, was cut off or came back malformed is redone in real time on the same reader, so nothing is dropped.
+Record format = Anthropic InvokeModel body: byte-identical constant system prompt per class with cache_control on the LAST system block, no temperature.
+Whether batch honours that cache point is NOT verified (needs a live job); ingest tallies cache_read tokens so the first job answers it."""
+import io, json, os, re
+from . import combined, router, schemas, read as rd, extract as ex
+from .cost import PRICES, call_cost
+from .engines import BEDROCK_IDS, CallFailed
+from .pipeline import doc_class, read_jsonl
+from .pipeline21 import PageResult, read_record, extract_record
+
+BATCH_DISCOUNT = 0.5
+MAX_RECORDS, MAX_BYTES, MIN_RECORDS = 5000, 200 * 1024 * 1024, 100   # Bedrock job limits as documented (records per job >= 100); override after checking quotas
+DONE, FAILED = {"Completed", "PartiallyCompleted"}, {"Failed", "Stopped", "Expired"}
+
+
+def system_for(cls, with_fields):
+    return combined.system_prompt(cls) if with_fields else rd.TRANSCRIBE_PROMPT
+
+
+def build_record(rid, system, jpeg, max_tokens=combined.COMBINED_MAX_TOKENS):
+    import base64
+    return {"recordId": rid, "modelInput": {
+        "anthropic_version": "bedrock-2023-05-31", "max_tokens": max_tokens,
+        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],      # constant text, cache point last (only block)
+        "messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}},
+            {"type": "text", "text": combined.USER_TEXT}]}]}}                                        # no temperature (Anthropic)
+
+
+def parse_output(line):
+    """One output JSONL line -> (rid, text, in_tok, out_tok, cache_read, truncated) or (rid, None, ...) when the record errored."""
+    j = json.loads(line)
+    mo = j.get("modelOutput")
+    if not mo or j.get("error"):
+        return j.get("recordId"), None, 0, 0, 0, False
+    u = mo.get("usage", {})
+    text = "".join(c.get("text", "") for c in mo.get("content", []) if c.get("type") == "text")
+    return (j["recordId"], text, u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0),
+            u.get("cache_read_input_tokens", 0), mo.get("stop_reason") == "max_tokens")
+
+
+def batch_cost(engine, in_tok, out_tok, cache_read=0):
+    pi, po = PRICES[engine]
+    return BATCH_DISCOUNT * ((in_tok * pi + cache_read * pi * 0.1 + out_tok * po) / 1e6)
+
+
+class Batch:
+    def __init__(self, work, loader, s3=None, bedrock=None):
+        self.work, self.loader, self.s3, self.bedrock = work, loader, s3, bedrock
+        os.makedirs(work, exist_ok=True)
+        self.path = os.path.join(work, "batch.json")
+        self.st = json.load(open(self.path)) if os.path.exists(self.path) else {"docs": {}, "shards": [], "next_rid": 0}
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        json.dump(self.st, open(tmp, "w"))
+        os.replace(tmp, self.path)
+
+    # ---- prepare ----------------------------------------------------------------------------------------------------
+    def prepare(self, deferred, max_records=MAX_RECORDS, max_bytes=MAX_BYTES):
+        """deferred: Runner21.defer entries. Writes shard JSONL files under work/ and the page/doc manifest."""
+        have = {e["id"] for d in self.st["docs"].values() for e in d["pages"]}
+        by_engine = {}
+        for d in deferred:
+            if d["doc_id"] in self.st["docs"]:
+                continue
+            self.st["docs"][d["doc_id"]] = d
+            for e in d["pages"]:
+                if e["id"] not in have:
+                    by_engine.setdefault(e["engine"], []).append(e)
+        n0 = len(self.st["shards"])
+        for eng, ents in by_engine.items():
+            cur, size = None, 0
+            for e in ents:
+                rid = f"R{self.st['next_rid']:010d}"
+                self.st["next_rid"] += 1
+                rec = json.dumps(build_record(rid, system_for(e["doc_cls"], e["with_fields"]), self.loader(e["path"]), combined.COMBINED_MAX_TOKENS if e["with_fields"] else 8000))
+                if cur is None or len(cur["rids"]) >= max_records or size + len(rec) > max_bytes:
+                    if cur:
+                        self.st["shards"].append(cur)
+                    k = len(self.st["shards"])
+                    cur, size = {"name": f"shard{k:04d}", "engine": eng, "rids": [], "map": {}, "file": os.path.join(self.work, f"shard{k:04d}.jsonl"), "status": "prepared"}, 0
+                    open(cur["file"], "w").close()
+                with open(cur["file"], "a") as f:
+                    f.write(rec + "\n")
+                size += len(rec) + 1
+                cur["rids"].append(rid)
+                cur["map"][rid] = e["id"]
+            if cur:
+                self.st["shards"].append(cur)
+        self.save()
+        small = [s["name"] for s in self.st["shards"][n0:] if len(s["rids"]) < MIN_RECORDS]
+        return {"shards": len(self.st["shards"]) - n0, "records": sum(len(s["rids"]) for s in self.st["shards"][n0:]), "docs": len(deferred),
+                "shards_below_min_records": small}
+
+    # ---- submit / poll ----------------------------------------------------------------------------------------------
+    def submit(self, bucket, role_arn, prefix="readextract-v21", tag="re21"):
+        for s in self.st["shards"]:
+            if s["status"] != "prepared":
+                continue
+            if len(s["rids"]) < MIN_RECORDS:
+                s["status"] = "too_small_run_realtime"
+                continue
+            key = f"{prefix}/{s['name']}.jsonl"
+            self.s3.upload_file(s["file"], bucket, key)
+            r = self.bedrock.create_model_invocation_job(
+                jobName=re.sub(r"[^A-Za-z0-9-]", "-", f"{tag}-{s['name']}")[:63], modelId=BEDROCK_IDS[s["engine"]], roleArn=role_arn,
+                inputDataConfig={"s3InputDataConfig": {"s3Uri": f"s3://{bucket}/{key}", "s3InputFormat": "JSONL"}},
+                outputDataConfig={"s3OutputDataConfig": {"s3Uri": f"s3://{bucket}/{prefix}/out/{s['name']}/"}})
+            s.update(status="submitted", job_arn=r["jobArn"], bucket=bucket, out_prefix=f"{prefix}/out/{s['name']}/")
+            self.save()
+        return [(s["name"], s["status"]) for s in self.st["shards"]]
+
+    def poll(self):
+        for s in self.st["shards"]:
+            if s["status"] in ("submitted", "InProgress", "Submitted", "Validating", "Scheduled"):
+                s["status"] = self.bedrock.get_model_invocation_job(jobIdentifier=s["job_arn"])["status"]
+        self.save()
+        return {s["name"]: s["status"] for s in self.st["shards"]}
+
+    # ---- ingest -----------------------------------------------------------------------------------------------------
+    def _output_lines(self, s):
+        pages = self.s3.get_paginator("list_objects_v2").paginate(Bucket=s["bucket"], Prefix=s["out_prefix"])
+        for pg in pages:
+            for o in pg.get("Contents", []):
+                if o["Key"].endswith(".jsonl.out"):
+                    body = self.s3.get_object(Bucket=s["bucket"], Key=o["Key"])["Body"].read().decode("utf-8")
+                    yield from (l for l in body.splitlines() if l.strip())
+
+    def ingest(self, runner, out_write, done_reads=None):
+        """Parse finished shards and write records through `out_write(rec)`. runner is a Runner21 (used for the real-time redo of failed pages)."""
+        done_reads = done_reads or {}
+        stats = {"ok": 0, "redo_realtime": 0, "cache_read_tokens": 0, "in_tok": 0, "docs_written": 0, "errors": 0}
+        pend = {}
+        for s in self.st["shards"]:
+            if s["status"] not in DONE or s.get("ingested"):
+                continue
+            seen = set()
+            for line in self._output_lines(s):
+                rid, text, i, o, cr, trunc = parse_output(line)
+                if rid not in s["map"]:
+                    continue
+                seen.add(rid)
+                pend[s["map"][rid]] = (text, i, o, cr, trunc, s["engine"])
+            s["seen"] = len(seen)
+        for d in self.st["docs"].values():
+            if d.get("written"):
+                continue
+            if not all(e["id"] in pend for e in d["pages"]):
+                continue   # shard of this document is not finished yet
+            results, ok = [], True
+            for e in d["pages"]:
+                text, i, o, cr, trunc, eng = pend[e["id"]]
+                pr = self._page_result(runner, d, e, text, i, o, cr, trunc, eng, stats)
+                if pr is None:
+                    ok = False
+                    break
+                results.append(pr)
+            if not ok:
+                stats["errors"] += 1
+                continue
+            had = {e["id"] for e in d["pages"] if e["had_read"] or e["id"] in done_reads}
+            for r in results:
+                if r.id not in had:
+                    out_write(read_record(r))
+            if d["extracting"] and any(r.norm is not None for r in results):
+                out_write(extract_record(d["doc_id"], d["doc_cls"], d["page_ids"], results, had))
+            d["written"] = True
+            stats["docs_written"] += 1
+        page_doc = {e["id"]: d for d in self.st["docs"].values() for e in d["pages"]}
+        for s in self.st["shards"]:
+            if s["status"] in DONE and all(page_doc[p].get("written") for p in s["map"].values()):
+                s["ingested"] = True
+        self.save()
+        return stats
+
+    def _page_result(self, runner, d, e, text, i, o, cr, trunc, eng, stats):
+        base = dict(id=e["id"], doc_id=d["doc_id"], label=e["label"], page_cls=e["page_cls"], flags=e["flags"])
+        cost = batch_cost(eng, i, o, cr)
+        stats["cache_read_tokens"] += cr
+        stats["in_tok"] += i
+        if text is not None and not trunc:
+            if e["with_fields"]:
+                parsed = combined.parse_combined(text)
+                if parsed:
+                    stats["ok"] += 1
+                    return PageResult(**base, engine=eng, route_reason=e["route_reason"], text=parsed[0], norm=schemas.normalize(d["doc_cls"], parsed[1]), cost=cost,
+                                      in_tok=i, out_tok=o, calls=[{"engine": eng, "cost_usd": round(cost, 6), "in_tok": i, "out_tok": o, "role": "batch"}])
+            elif text.strip():
+                stats["ok"] += 1
+                return PageResult(**base, engine=eng, route_reason=e["route_reason"], text=text, norm=None, cost=cost, in_tok=i, out_tok=o,
+                                  calls=[{"engine": eng, "cost_usd": round(cost, 6), "role": "batch_read_only"}])
+        # errored / cut off / malformed: redo this page in real time on the same reader (full price), keep what the batch record cost
+        stats["redo_realtime"] += 1
+        p = {"id": e["id"], "path": e["path"]}
+        try:
+            pr = runner.process_page(p, e["label"], e["page_cls"], d["doc_cls"], d["doc_id"], e["with_fields"], force_main=True,
+                                     pre=(e["flags"]["handwritten"], e["flags"]["kannada"], e["flags"]["source"], 0.0))
+        except CallFailed:
+            return None
+        pr.cost += cost
+        pr.calls = [{"engine": eng, "cost_usd": round(cost, 6), "role": "batch_unusable"}] + pr.calls
+        return pr
