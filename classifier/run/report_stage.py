@@ -73,7 +73,7 @@ def dupes_section(ctx, files):
     byv = collections.Counter()
     for f in files:
         if f.get("duplicate_across_folders"):
-            for b in (f.get("batches") or [f.get("batch") or "unknown"]): byv[b or "unknown"] += 1
+            for b in (f.get("batches") or [f.get("vendor") or "unknown"]): byv[b or "unknown"] += 1
     return {"duplicate_files": sum(bool(f.get("duplicate_across_folders")) for f in files),
             "extra_paths": sum(max(len(f.get("paths") or [1]) - 1, 0) for f in files),
             "same_file_under_two_case_folders": [[_fid(a), _fid(b)] for a, b in pairs],

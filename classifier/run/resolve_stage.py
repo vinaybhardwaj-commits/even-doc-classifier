@@ -106,7 +106,7 @@ def run(ctx):
     env, cwd = resolver_env(ctx)
     A = os.path.abspath
     cmd = [sys.executable, "-m", "classifier.resolver", "run-batch", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
-           "--registry", A(paths["registry"]), "--out-dir", A(ctx.resolve_dir), "--pages", A(paths["pages"])]
+           "--registry", A(paths["registry"]), "--out-dir", A(ctx.resolve_dir), "--pages", A(paths["pages"]), "--reviewed-defaults"]
     if paths["visits"]: cmd += ["--visits", A(paths["visits"])]
     if offline: cmd += ["--offline"]
     else: cmd += ["--cap-usd", str(cap)]

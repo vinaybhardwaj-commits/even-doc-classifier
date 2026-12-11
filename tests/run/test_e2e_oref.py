@@ -14,7 +14,6 @@ def _row(rel, sha): return {"rel": rel, "sha256": sha, "size": 1, "mtime": 1, "k
 
 
 # ---------------------------------------------------------------- BLOCKER: wrong-patient risk via resolver folder grouping
-@pytest.mark.xfail(strict=True, reason="BLOCKER: files.jsonl batch = vendor, but the resolver treats batch as the case folder (siblings, FAMILY)")
 def test_resolver_batch_is_the_case_folder_not_the_vendor(tmp_path):
     src = tmp_path / "s.jsonl"
     write_jsonl_atomic(str(src), [_row("RCR/vendX/caseP/f1.pdf", "a" * 64), _row("RCR/vendX/caseQ/f2.pdf", "b" * 64)])
@@ -26,7 +25,6 @@ def test_resolver_batch_is_the_case_folder_not_the_vendor(tmp_path):
 
 
 # ---------------------------------------------------------------- MAJOR: resolver run with the looser BATCH_PROFILE
-@pytest.mark.xfail(strict=True, reason="MAJOR: run-batch is called without --reviewed-defaults, so resolver BATCH_PROFILE (looser) applies")
 def test_resolver_called_with_reviewed_defaults(resolver_ctx, tmp_path):
     write_jsonl_atomic(resolver_ctx.identity_jsonl, [{"sha256": "a" * 64, "uhid": "U1", "pages": []}])
     resolve_stage.run(resolver_ctx)
@@ -42,7 +40,6 @@ def _h(s): return hashlib.sha256(s.encode()).hexdigest()[:16]
 REAL_ID_HASHES = {"28dfefb979ebe4be", "d0eaa1e9c8c1c939"}
 
 
-@pytest.mark.xfail(strict=True, reason="MAJOR: tests/run/test_dupes_hints.py, test_learning.py and folders.py docstring carry identifiers found in real patient data")
 def test_no_real_identifiers_in_branch_sources():
     tok = re.compile(r"[A-Z]{1,4}\d{2,4}[-/]\d{4,8}|\b\d{5,8}\b")
     hits = []
