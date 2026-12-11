@@ -8,7 +8,7 @@ from PIL import Image
 from classifier.ocr.engines import TRANSCRIBE_PROMPT
 from classifier.readextract import schemas as rs
 
-H = os.path.expanduser("~"); OUT = f"{H}/rcr/medgemma/train"; os.makedirs(f"{OUT}/imgs", exist_ok=True)
+H = os.path.expanduser("~"); OUT = os.environ.get("MG_OUT", f"{H}/rcr/medgemma/train"); os.makedirs(f"{OUT}/imgs", exist_ok=True)
 random.seed(7)
 
 def bench_files():
@@ -27,6 +27,9 @@ def main(target=5000, val_files=60):
         if os.path.exists(p):
             for r in jl(p): pages[r["id"]] = r
     rows = jl(f"{H}/rcr/rx/rx.jsonl")
+    import glob
+    for tf in glob.glob(f"{H}/rcr/teach/*.jsonl"):   # round-2 teacher pages from other lanes (same schema; their pages must also appear in a rx/in/*.pages.jsonl-style file or carry a path)
+        rows += jl(tf)
     reads = {}
     for r in rows:
         if r["kind"] == "read" and r.get("text") and r["id"] in pages: reads[r["id"]] = r

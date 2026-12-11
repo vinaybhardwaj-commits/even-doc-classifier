@@ -10,7 +10,7 @@ MODELS = {"e4b": "google/medgemma-2-E4B-it", "26b": "google/medgemma-2-26B-A4B-i
 app = modal.App("mrd-medgemma-train")
 vol = modal.Volume.from_name("mrd-medgemma-weights", create_if_missing=True)
 data = modal.Volume.from_name("mrd-medgemma-data", create_if_missing=True)
-image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH, "HF_HUB_ENABLE_HF_TRANSFER": "1"})
+image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH, "HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})
          .pip_install("torch", "torchvision", "transformers", "peft", "accelerate", "huggingface_hub[hf_transfer]", "pillow", "safetensors"))
 hf = modal.Secret.from_name("ddi-hf")
 
@@ -49,12 +49,18 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
     total = math.ceil(len(rows) * epochs / grad_accum); step = 0
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 10) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / max(1, total)))))
+    ck_state = [ckpt]
     model.train(); t0 = time.time(); seen = 0; tok = 0; run_loss = 0.0; run_n = 0; skipped = 0
     for ep in range(epochs):
         random.Random(ep).shuffle(rows)
         for k, r in enumerate(rows):
             b = encode(r)
             if b["input_ids"].shape[1] > max_len: skipped += 1; continue
+            ck_now = ckpt or b["input_ids"].shape[1] > 3000   # long sequences: checkpoint (the 262k-vocab logits alone are ~5 GB at 5000 tokens)
+            if ck_now != ck_state[0]:
+                if ck_now: model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.enable_input_require_grads()
+                else: model.gradient_checkpointing_disable()
+                ck_state[0] = ck_now
             b = {kk: (v.to("cuda") if hasattr(v, "to") else v) for kk, v in b.items()}
             if "pixel_values" in b: b["pixel_values"] = b["pixel_values"].to(torch.bfloat16)
             loss = model(**b).loss
