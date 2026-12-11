@@ -1,0 +1,49 @@
+import argparse, sys
+from .config import Ctx, HOSPITALS, READERS, STAGES
+from . import orchestrator
+
+
+def parse_readers(s):
+    out = []
+    for r in [x.strip() for x in (s or "").split(",") if x.strip()]:
+        if r not in READERS: raise SystemExit(f"unknown reader {r!r}; choose from {READERS}")
+        if r not in out: out.append(r)
+    return [r for r in out if r != "bedrock"] + (["bedrock"] if "bedrock" in out else [])      # bedrock (paid) always last
+
+
+def parse_stages(s):
+    if not s: return list(STAGES)
+    out = [x.strip() for x in s.split(",") if x.strip()]; bad = [x for x in out if x not in STAGES]
+    if bad: raise SystemExit(f"unknown stage(s): {bad}; choose from {STAGES}")
+    return [x for x in STAGES if x in out]
+
+
+def build_parser():
+    a = argparse.ArgumentParser(prog="python -m classifier.run", description="Chained pipeline: " + " > ".join(STAGES) + ". Re-run the same command to resume.")
+    a.add_argument("--source", required=True, help="local manifest jsonl, gs://bucket/prefix[/manifest.jsonl], or a directory of files")
+    a.add_argument("--hospital", required=True, choices=sorted(HOSPITALS)); a.add_argument("--out", required=True)
+    a.add_argument("--max-usd", type=float, default=0.0, help="0 = no paid model calls"); a.add_argument("--readers", default="", help="comma list from " + ",".join(READERS))
+    a.add_argument("--stages", help="comma list from " + ",".join(STAGES)); a.add_argument("--force", default="", help="comma list of stages to rerun")
+    a.add_argument("--student", action="store_true"); a.add_argument("--student-run"); a.add_argument("--student-thresholds")
+    a.add_argument("--max-lanes-glob"); a.add_argument("--modal-ft-glob"); a.add_argument("--identity-cache"); a.add_argument("--registry"); a.add_argument("--visits")
+    a.add_argument("--resolver-path"); a.add_argument("--resolver-online", action="store_true"); a.add_argument("--objects-dir"); a.add_argument("--seed-dir")
+    a.add_argument("--novelty-proposals", action="store_true", help="paid Opus title proposals (needs --max-usd > 0)")
+    return a
+
+
+def build_ctx(a):
+    c = Ctx(out=a.out, hospital=a.hospital, source=a.source, max_usd=a.max_usd, readers=parse_readers(a.readers), stages=parse_stages(a.stages), student=a.student,
+            student_run=a.student_run, student_thresholds=a.student_thresholds, max_lanes_glob=a.max_lanes_glob, modal_ft_glob=a.modal_ft_glob,
+            identity_cache=a.identity_cache, registry=a.registry, visits=a.visits, resolver_path=a.resolver_path, resolver_offline=not a.resolver_online,
+            objects_dir=a.objects_dir, seed_dir=a.seed_dir)
+    c.novelty_proposals = a.novelty_proposals      # not a Ctx field (config.py untouched); read with getattr
+    return c
+
+
+def main(argv=None, hooks=None):
+    a = build_parser().parse_args(argv); ctx = build_ctx(a)
+    ok, _ = orchestrator.run(ctx, force=parse_stages(a.force) if a.force else [], hooks=hooks)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__": sys.exit(main())

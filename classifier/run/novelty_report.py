@@ -1,0 +1,27 @@
+"""Stage `novelty`: unknown printed titles grouped with counts, samples, vendors. Never edits the catalogue."""
+import collections, json, os
+from .config import read_jsonl
+
+
+def run(ctx, backends=None, **_):
+    from classifier.pipeline import common as C, stages as S
+    P = C.Paths(ctx.work, ctx.hospital)
+    vendor = {r["sha256"]: r.get("vendor") for r in read_jsonl(ctx.ingest_manifest)}
+    asked = ctx.max_usd > 0 and getattr(ctx, "novelty_proposals", False)
+    prop = None
+    if asked:
+        from .classify import make_backends
+        prop = S.novelty(P, backends or make_backends(ctx, paid=True), log=ctx.log)
+    groups = S.unknown_titles(P)
+    proposals = {r.get("raw_title"): r for r in C.read_jsonl(P.proposals) if r.get("raw_title")}
+    items = []
+    for t, (ids, codes) in sorted(groups.items(), key=lambda kv: (-len(kv[1][0]), kv[0])):
+        v = collections.Counter(vendor.get(C.split_id(i)[0]) or "unknown" for i in ids)
+        items.append({"title": t, "pages": len(ids), "sample_ids": ids[:4], "vendors": dict(v.most_common()), "model_codes": codes, "proposal": proposals.get(t)})
+    rep = {"hospital": ctx.hospital, "unknown_titles": len(items), "pages": sum(i["pages"] for i in items), "proposals_requested": asked, "items": items}
+    os.makedirs(os.path.dirname(ctx.novelty_report), exist_ok=True)
+    tmp = ctx.novelty_report + ".tmp"; json.dump(rep, open(tmp, "w"), indent=1); os.replace(tmp, ctx.novelty_report)
+    ctx.log(f"novelty: {len(items)} unknown titles")
+    info = {"unknown_titles": len(items), "pages": rep["pages"]}
+    if prop: info["proposals"] = prop
+    return info
