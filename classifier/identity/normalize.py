@@ -1,0 +1,196 @@
+"""Normalisation of identity fields read off pages. Pure functions, no I/O."""
+import re
+from datetime import date, datetime
+
+# ---------- UHID ----------
+_UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D)(?:NUMBER|NO)?)?[\-:#./]*", re.I)
+
+
+def normalize_uhid(raw):
+    """-> canonical UHID string or None.
+    digits -> UHID-<digits>; UHID-n -> upper; AH... -> upper verbatim (spaces stripped).
+    O->0 only inside the digit run (so the letters of 'UHID'/'AH' are never touched)."""
+    if not raw:
+        return None
+    s = re.sub(r"\s+", "", str(raw)).upper()
+    if not s:
+        return None
+    body = _UHID_PREFIX.sub("", s, count=1)
+    if body.startswith("AH") and len(body) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", body):
+        return body
+    if not body or not re.fullmatch(r"[0-9O]+", body) or not re.search(r"[0-9]", body):
+        return None
+    return "UHID-" + body.replace("O", "0")
+
+
+# ---------- hospital ----------
+# Edit keyword lists here; order matters (specific branches before bare "even").
+HOSPITALS = {
+    "EHBR": ("F8jrPHlVTWsvNtB1Iz0k", ("ehbr", "brigade")),
+    "EHIN": ("qVRaCiMTi0yfVVbFvxnd", ("ehin", "indiranagar", "indira nagar")),
+    "EHRC": ("vZmEPseTKP3vS3DrZzrv", ("ehrc", "race course", "racecourse", "rcr")),
+}
+UID_TO_CODE = {u: c for c, (u, _) in HOSPITALS.items()}
+
+
+def normalize_hospital(raw):
+    """-> (hospital_uid, label). Even branches map to their uid; bare 'Even' / 'Even Hospital(s)' -> EHRC.
+    Anything else (outside labs, other hospitals) keeps its name with empty uid; empty input -> ('', '')."""
+    if not raw or not str(raw).strip():
+        return "", ""
+    name = re.sub(r"\s+", " ", str(raw)).strip()
+    low = name.lower()
+    def has(k): return re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", low) is not None
+    is_even = has("even") or any(has(c.lower()) for c in HOSPITALS)
+    if is_even:
+        for code, (uid, keys) in HOSPITALS.items():
+            if any(has(k) for k in keys):
+                return uid, name
+        return HOSPITALS["EHRC"][0], name
+    return "", name
+
+
+# ---------- IP number ----------
+_IP_ADM = re.compile(r"^ADM(\d+)/(\d+)$")
+_IP_PFX = re.compile(r"^(IPNO|IP|ERN|ER)[\-:#./]*(\d+)$")
+
+
+def normalize_ip(raw, hospital_uid=""):
+    """-> canonical IP/ER number or None. Facility forms: EHRC IP-9999 / ER-999; EHBR IPNO-999 / ERN-999;
+    ADM2627/000401 stays as is. Prefix is converted to the facility's own form when the hospital is known;
+    bare digits become IP-/IPNO- (an ER encounter then simply fails to match -> fail closed)."""
+    if not raw:
+        return None
+    s = re.sub(r"\s+", "", str(raw)).upper()
+    s = re.sub(r"^(?:IPD|IPNUMBER|IP\.NO\.?)[:#]*(?=\d)", "IP", s)
+    m = _IP_ADM.match(s)
+    if m:
+        return f"ADM{m.group(1)}/{m.group(2)}"
+    code = UID_TO_CODE.get(hospital_uid, "")
+    m = _IP_PFX.match(s)
+    if m:
+        pfx, num = m.group(1), str(int(m.group(2)))
+    elif re.fullmatch(r"\d+", s):
+        pfx, num = "IP", str(int(s))
+    else:
+        return None
+    if code == "EHBR":
+        pfx = {"IP": "IPNO", "ER": "ERN"}.get(pfx, pfx)
+    elif code in ("EHRC", "EHIN"):
+        pfx = {"IPNO": "IP", "ERN": "ER"}.get(pfx, pfx)
+    return f"{pfx}-{num}"
+
+
+def ip_uid(canon):
+    """Firestore ip_events form: hyphen-stripped (IP-1234 -> IP1234)."""
+    return canon.replace("-", "") if canon else None
+
+
+# ---------- names ----------
+HONORIFICS = {"mr", "mrs", "ms", "miss", "master", "dr", "smt", "shri", "sri", "shree", "late", "prof", "mst"}
+# Relationship markers are NEVER stripped: the text after them is someone else's name.
+_REL = re.compile(r"(?<![a-z])[bwsdcmfh]\s*[./]?\s*/\s*o(?![a-z])|(?<![a-z])[bwsdcmfh]\.\s*o\.|"
+                  r"(?<![a-z])(?:guardian|attender|attendant|relative|caretaker|spouse)(?![a-z])|"
+                  r"(?<![a-z])(?:sister|brother|uncle|aunt)\s+of(?![a-z])|"
+                  r"(?<![a-z])(?:baby|infant|newborn|son|daughter|wife|husband|child|mother|father)(?![a-z])|"
+                  r"(?<![a-z])(?:son|daughter|wife|husband|child|mother|father|baby)\s+of(?![a-z])|(?<![a-z])care\s+of(?![a-z])", re.I)
+
+
+def has_relationship(raw):
+    return bool(raw) and _REL.search(str(raw)) is not None
+
+
+def name_tokens(raw):
+    if not raw:
+        return []
+    s = str(raw).lower().replace(".", " ")
+    s = re.sub(r"[^a-z\s]", " ", s)
+    return [t for t in s.split() if t not in HONORIFICS]
+
+
+def normalize_name(raw):
+    return " ".join(name_tokens(raw))
+
+
+def name_agrees(a, b):
+    """Token match after normalisation. Every token of the shorter name must match a distinct token of the
+    longer (exact, or initial <-> token starting with it), at least one non-initial exact match, and at least
+    two tokens matched unless both names are single-token. No fuzzy matching: fail closed."""
+    if has_relationship(a) or has_relationship(b):
+        return False
+    ta, tb = name_tokens(a), name_tokens(b)
+    if not ta or not tb:
+        return False
+    short, long_ = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    if len(short) == 1 and len(long_) > 1:
+        return False
+    if len(short) < 2 and len(long_) > 1:
+        return False
+    pool = list(long_)
+    exact = 0
+    # exact tokens first so initials don't steal them
+    rest = []
+    for t in short:
+        if t in pool and len(t) > 1:
+            pool.remove(t); exact += 1
+        else:
+            rest.append(t)
+    for t in rest:
+        hit = None
+        for p in pool:
+            if (len(t) == 1 and p.startswith(t)) or (len(p) == 1 and t.startswith(p)):
+                hit = p; break
+        if hit is None:
+            return False
+        pool.remove(hit)
+    return exact >= 1
+
+
+# ---------- age / sex ----------
+def parse_age_sex(raw):
+    """'45/M', '45 Y / Male', '3 months F', '45yrs, Female' -> (age_years|None, 'M'|'F'|None)."""
+    if not raw:
+        return None, None
+    s = str(raw).lower()
+    sex = None
+    m = re.search(r"(?<![a-z])(female|male|f|m)(?![a-z])", s)
+    if m:
+        sex = "F" if m.group(1).startswith("f") else "M"
+    age = None
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(years?|yrs?|y|months?|mos?|mths?|days?|weeks?|wks?)?(?![a-z])", s)
+    if m:
+        v, unit = float(m.group(1)), (m.group(2) or "y")
+        if unit.startswith(("mo", "mt")):
+            age = v / 12
+        elif unit.startswith("d"):
+            age = v / 365
+        elif unit.startswith("w"):
+            age = v / 52
+        else:
+            age = v
+    return age, sex
+
+
+def parse_registry_age(raw):
+    return parse_age_sex(raw)[0]
+
+
+# ---------- dates ----------
+def parse_date(raw):
+    """ISO date / datetime string or date object -> date | None."""
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    s = str(raw).strip()
+    for f in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s[:10], f).date()
+        except ValueError:
+            pass
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
