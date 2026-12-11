@@ -103,7 +103,10 @@ class Resolver:
         for b, members in by_batch.items():
             linked = [m for m in members if m["link"] and m["link"][1]["anchor"]]
             cnt = Counter(m["link"][1]["individual_id"] for m in linked)
-            folder[b] = {"patients": cnt, "mixed": bool(b) and len(cnt) > 1, "dates": [d for m in linked for d in m["ev"]["dates"]]}
+            seen_u = {self.reg.inds[i]["kx_uhid"] for i in cnt}
+            for m in members:        # any registered Even UHID printed in the folder, linked or not, is a patient the folder may hold
+                if not m["conflict"]: seen_u |= {u for u in m["ev"]["uhids"] if u in self.reg.known_uhids}
+            folder[b] = {"patients": cnt, "mixed": bool(b) and len(cnt) > 1, "dates": [d for m in linked for d in m["ev"]["dates"]], "uhids_seen": seen_u}
         # ---- pass 2: siblings, R3, R4, R5 ----
         for f in fs:
             if f["link"]: continue
@@ -229,6 +232,10 @@ class Resolver:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "no_single_patient_folder"}; return
         iid = next(iter(fb["patients"]))
         ind = self.reg.inds[iid]
+        if f["ev"]["outside"]:
+            f["verdicts"]["FAMILY"] = {"linked": False, "reason": "outside_document"}; return
+        if fb["uhids_seen"] - {ind["kx_uhid"], *ind["uhids"]}:
+            f["verdicts"]["FAMILY"] = {"linked": False, "reason": "folder_holds_other_uhid"}; return
         cand = S.score_candidate(f["ev"], ind, {"sibling"}, self.cfg, sibling_agree=True)
         if cand["blocks"]:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "blocked:" + cand["blocks"][0]}; return

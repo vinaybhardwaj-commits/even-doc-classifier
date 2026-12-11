@@ -8,6 +8,8 @@ Contradictions (all fail closed):
   different_name_on_page  a non-relative page name sharing no token (within one edit) with the folder patient
   date_outside_admissions a document date more than +-family_date_slack_days from every visit of the patient AND from
                           the dates of the folder's own linked files
+Outside-hospital documents never join by folder (they need R4+R5 with name, age, sex and date). A folder also counts as
+mixed when ANY of its files prints a registered Even UHID of a different patient, even if that file did not link by itself.
 Reads: row['reads'] (alternative reads of the same pages, e.g. earlier passes) if given, else the evidence pages."""
 from datetime import timedelta
 from ..identity import normalize as N
@@ -38,10 +40,9 @@ def check(f, folder_ind, reg, folder_dates, cfg):
             if not misread: bad = "different_uhid_on_page"
         if n and not N.has_relationship(n) and N.name_tokens(n) and folder_ind["names"] and not any(name_ok(n, nm) for nm in folder_ind["names"]):
             bad = bad or "different_name_on_page"
-    dates = ev["dates"]
-    if dates:
+    d = next((x for x in (N.parse_date(p.get("document_date")) for p in ev["pages"]) if x), None)      # first date in page order
+    if d:
         W = timedelta(days=cfg["family_date_slack_days"])
-        d = dates[0]
         in_adm = any(v["start"] and v["start"] - W <= d <= (v["end"] or v["start"]) + W for v in folder_ind["visits"])
         in_fold = bool(folder_dates) and min(folder_dates) - W <= d <= max(folder_dates) + W
         if not in_adm and not in_fold: bad = bad or "date_outside_admissions"

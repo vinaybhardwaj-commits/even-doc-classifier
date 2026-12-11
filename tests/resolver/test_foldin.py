@@ -205,3 +205,14 @@ def test_prompts_match_the_11_dec_run():
     import ast
     d = {n.targets[0].id: ast.literal_eval(n.value) for n in ast.parse(open(p).read()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("SYS_ISSUER", "SYS_ADJ")}
     assert d["SYS_ISSUER"] == I.SYS_ISSUER and d["SYS_ADJ"] == AB.SYS_ADJ
+
+
+def test_family_skips_outside_documents_and_folders_with_another_registered_uhid():
+    outside = idrow(uhid="", name="", hospital="City Diagnostics Lab", sha="b")
+    r = fam(outside)["b"]
+    assert r["rung"] != "FAMILY"
+    # a third file prints another registered patient's UHID but fails its own page link (name does not agree): folder is not single-patient
+    other = idrow(uhid="UHID-700007", name="Someone Else Entirely", age_sex="", sha="c")
+    recs = run([("a", "F1", idrow(sha="a")), ("c", "F1", other), ("b", "F1", {"sha256": "b", "pages": [pg(1)]})])
+    assert recs["c"]["status"] == "unresolved" and recs["b"]["status"] == "unresolved"
+    assert recs["b"]["rung_verdicts"]["FAMILY"]["reason"] == "folder_holds_other_uhid"
