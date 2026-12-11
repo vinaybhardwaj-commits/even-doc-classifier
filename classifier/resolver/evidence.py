@@ -123,6 +123,22 @@ def _relaxed_conflicts(pages, reg, issuers):
         if n is None: continue
         if ref_n is None: ref_n = n; continue
         if (NM.similarity(n, ref_n) or 0) < 0.5: bad.add(i)
+    # An outside-institution page is not exempt from the identity veto: its patient name shares no token with the file's name AND its
+    # age differs by > 3 y (at the page dates) or its sex differs -> another person's report in this file.
+    ref_age, ref_sex, ref_date = None, None, None
+    for i, p in ev:
+        a, sx = N.parse_age_sex(p.get("age_sex"))
+        if ref_age is None and a is not None: ref_age, ref_date = a, N.parse_date(p.get("document_date"))
+        ref_sex = ref_sex or sx
+    if ref_n:
+        for i, p in enumerate(pages or []):
+            if issuers is None or issuers.get(i) == "even": continue
+            n = p.get("patient_name")
+            if not N.name_tokens(n) or N.has_relationship(n) or NM.share_token(n, [ref_n]): continue
+            a, sx = N.parse_age_sex(p.get("age_sex"))
+            d = N.parse_date(p.get("document_date"))
+            gap = ((d - ref_date).days / 365.25) if (d and ref_date) else 0.0
+            if (sx and ref_sex and sx != ref_sex) or (a is not None and ref_age is not None and abs((a - gap) - ref_age) > 3): bad.add(i)
     ref = next(((i, p) for i, p in ev if _AH_WELL_FORMED.fullmatch(N.normalize_uhid(p.get("uhid")) or "")), None)
     if ref:
         ru, rn, rsex = N.normalize_uhid(ref[1].get("uhid")), usable_name(ref[1]), N.parse_age_sex(ref[1].get("age_sex"))[1]

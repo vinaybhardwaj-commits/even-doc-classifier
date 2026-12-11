@@ -88,16 +88,39 @@ def test_duplicate_in_two_folders_links_to_matching_folder_only():
     assert out["d1"]["status"] == "unlinked" and out["d2"]["status"] == "unlinked"
 
 
-def test_folder_not_in_registry_searches_ah_individuals():
+def test_folder_not_in_registry_never_links_by_name_search():
     F = "AH2223-000999"
-    assert run([("a", F, row("Ravi Kumar Sample", "47/M"))])["a"]["individual_id"] == "p5"          # unique, 2+ tokens, age ok
-    assert run([("a", F, row("Ravi Sample", "47/M"))])["a"]["status"] == "linked"
-    assert run([("a", F, row("Ravi", "47/M"))])["a"]["reasons"] == ["not_in_kx"]                     # one token
-    assert run([("a", F, row("Ravi Kumar Sample", "60/M"))])["a"]["reasons"] == ["not_in_kx"]        # age out
-    assert run([("a", F, row("Ravi Kumar Sample", "", ))])["a"]["reasons"] == ["not_in_kx"]          # age unknown
-    assert run([("a", F, row("Ravi Kumar Sample", "47/F"))])["a"]["reasons"] == ["not_in_kx"]        # sex contradicts
-    twin = {"individual_id": "p7", "kx_uhid": "AH2223/000101", "old_kx_uhids": "", "name": "Ravi Kumar Sample", "gender": "M", "age": "", "dob": "1975-01-01", "hospital_uid": BR}
-    assert run([("a", F, row("Ravi Kumar Sample", "47/M"))], _reg([twin]))["a"]["reasons"] == ["not_in_kx"]   # not unique
+    for r in (row("Ravi Kumar Sample", "47/M"), row("Ravi Sample", "47/M"), row("Ravi", "47/M")):
+        out = run([("a", F, r)])["a"]
+        assert out["status"] == "unlinked" and out["reasons"] == ["not_in_kx"], out                 # a name+age+sex match alone is never enough
+
+
+def test_folder_not_in_registry_links_on_a_page_printing_a_different_registered_uhid():
+    F = "AH2223-000999"
+    ok = row("Ravi Kumar Sample", "47/M", uhid="AH2223-000100")
+    out = run([("a", F, ok)])["a"]
+    assert out["status"] == "linked" and out["individual_id"] == "p5" and out["rung"] == "B-page-uhid"
+    assert run([("a", F, row("Ravi Kumar Sample", "60/M", uhid="AH2223-000100"))])["a"]["status"] == "unlinked"      # age
+    assert run([("a", F, row("Ravi Kumar Sample", "47/F", uhid="AH2223-000100"))])["a"]["status"] == "unlinked"      # sex
+    assert run([("a", F, row("Ravi", "47/M", uhid="AH2223-000100"))])["a"]["status"] == "unlinked"                   # one name token
+    assert run([("a", F, row("Karthik Demo", "47/M", uhid="AH2223-000100"))])["a"]["status"] == "unlinked"          # name of someone else
+
+
+def _outside_file(name, age_sex):
+    pages = [{"page": 1, "uhid": "AH2122-000417", "ip_number": "", "patient_name": "Meena Sample", "age_sex": "41/F", "hospital": HOSP, "document_date": "2022-02-10"},
+             {"page": 2, "uhid": "", "ip_number": "", "patient_name": name, "age_sex": age_sex, "hospital": "Sunrise Diagnostics Pvt Ltd", "document_date": "2022-02-11"}]
+    r = row("Meena Sample", "41/F", sha="o"); r["pages"] = pages
+    return r
+
+
+def test_outside_report_of_another_person_blocks_path_b():
+    assert run([("o", F1, _outside_file("Suresh Nair", "76/M"))])["o"]["reasons"] == ["outside_page_other_person"]    # sex
+    assert run([("o", F1, _outside_file("Anita Nair", "13/F"))])["o"]["reasons"] == ["outside_page_other_person"]    # age > 3 y off
+    assert run([("o", F1, _outside_file("Meena S", "41/F"))])["o"]["status"] == "linked"                              # shares a token
+    assert run([("o", F1, _outside_file("Anita Nair", "40/F"))])["o"]["status"] == "linked"                           # no token, but age/sex fit
+    assert run([("o", F1, _outside_file("Dr Suresh Nair", "76/M"))])["o"]["status"] == "linked"                       # a doctor's name is not a patient
+    assert FA.combine([{"file": "x", "status": "linked", "individual_id": "p1", "patient_uhid": "u", "flags": [], "rung": "R2"}],
+                      [{"file": "x", "sha256": "s", "status": "unlinked", "reasons": ["outside_page_other_person"], "flags": [], "individual_id": None}])[0][0]["reasons"] == ["a_b_conflict"]
 
 
 def test_non_ah_folder_is_not_path_b():

@@ -52,11 +52,7 @@ def _names(ev):
 _DOCTOR = re.compile(r"(?<![a-z])(?:dr|doctor)(?![a-z])", re.I)
 
 
-def _token_overlap(name, ind):
-    """True when any token of the page name matches any token of any registry name of the patient (exact, phonetic or one OCR-variant edit)."""
-    ta = [t for t in N.name_tokens(name) if len(t) > 1]
-    tb = [t for n in ind["names"] for t in N.name_tokens(n) if len(t) > 1]
-    return any(x == y or NM.phon(x) == NM.phon(y) or NM.token_sim(x, y) >= 0.75 or (min(len(x), len(y)) >= 4 and NM.lev(x, y) <= 1) for x in ta for y in tb)
+def _token_overlap(name, ind): return NM.share_token(name, ind["names"])
 
 
 def _clearly_another_person(p, ind, own_ips, ev, cfg):
@@ -90,7 +86,18 @@ def verify(ev, ind, reg, cfg):
     contra = None
     nb = NB.pages(ev, ind, cfg)            # the mother's newborn pages (clinical ruling): not a different patient
     for i, p in enumerate(ev["pages"]):
-        if ev["page_issuer"].get(i) != "even" or i in nb: continue
+        if ev["page_issuer"].get(i) != "even":
+            # not exempt from the identity veto: another person's outside report (no shared name token AND age > 3 y off or sex differs)
+            n = p.get("patient_name")
+            if N.name_tokens(n) and not N.has_relationship(n) and not _DOCTOR.search(str(n)) and not _token_overlap(n, ind):
+                age, sex = N.parse_age_sex(p.get("age_sex"))
+                if sex and ind["gender"] in ("M", "F") and sex != ind["gender"]: contra = contra or "outside_page_other_person"
+                elif age is not None:
+                    d = N.parse_date(p.get("document_date"))
+                    ok, _ = S.age_check({"age": age, "dates": [d] if d else list(ev["dates"])}, ind, cfg)
+                    if ok is False: contra = contra or "outside_page_other_person"
+            continue
+        if i in nb: continue
         n = p.get("patient_name")
         if N.name_tokens(n):
             names_seen = True
@@ -124,26 +131,22 @@ def _rec(f, status, reason="", ind=None, rung="", flags=()):
             "reasons": [] if status == "linked" else [reason], "flags": sorted(flags)}
 
 
-def _search_not_in_kx(ev, reg, cfg):
-    """AH folder number absent from the registry: unique AH-series individual by name (>=2 tokens) + sex + age. -> ind | reason"""
-    names = [n for n in _names(ev) if len([t for t in N.name_tokens(n) if len(t) > 1]) >= 2 and not N.has_relationship(n)]
-    if not names: return "not_in_kx"
-    hits = {}
-    for n in names:
-        for t in N.name_tokens(n):
-            for iid in reg.name_idx.get(NM.phon(t), ()):
-                hits[iid] = hits.get(iid, 0) + 1
-    out = []
-    for iid in hits:
-        ind = reg.inds[iid]
-        if not S.is_ah(ind): continue
-        if not any(N.name_agrees(n, rn) for n in names for rn in ind["names"]): continue
-        v = verify(ev, ind, reg, cfg)
-        if v["contra"]: continue
-        ok, _ = S.age_check(ev, ind, cfg)
-        if ok is not True: continue                        # age must be known AND within tolerance
-        out.append(ind)
-    return out[0] if len(out) == 1 else "not_in_kx"
+def _link_by_page_uhid(ev, reg, cfg):
+    """AH folder number absent from the registry. NO name search. The file links only when a page prints a DIFFERENT registered
+    UHID (the folder's own number is unregistered) and the registry individual that owns it agrees on name (>= 2 tokens), sex and
+    age (every page), with every registered UHID on every page belonging to that one individual. -> ind | "not_in_kx" """
+    owners = set()
+    for p in ev["pages"]:
+        u = N.normalize_uhid(p.get("uhid"))
+        if u and u in reg.by_uhid: owners |= set(reg.by_uhid[u])
+    if len(owners) != 1: return "not_in_kx"
+    ind = reg.inds[next(iter(owners))]
+    if not S.is_ah(ind): return "not_in_kx"
+    v = verify(ev, ind, reg, cfg)
+    if v["contra"] or v["name"] != "agree": return "not_in_kx"
+    if not any(len([t for t in N.name_tokens(n) if len(t) > 1]) >= 2 and N.name_agrees(n, rn) for n in _names(ev) for rn in ind["names"]): return "not_in_kx"
+    ok, _ = S.age_check(ev, ind, cfg)
+    return ind if ok is True else "not_in_kx"
 
 
 def link_b(files, ids, reg, cfg=None):
@@ -177,7 +180,7 @@ def link_b(files, ids, reg, cfg=None):
         if a == "ambiguous": st[f["file"]] = ("unlinked", "folder_uhid_ambiguous", None); continue
         if ev is None: st[f["file"]] = ("unlinked", "no_identity_row", None); continue
         if a == "not_in_kx":
-            r = _search_not_in_kx(ev, reg, cfg)
+            r = _link_by_page_uhid(ev, reg, cfg)
             st[f["file"]] = ("linked", "", r) if isinstance(r, dict) else ("unlinked", r, None)
             continue
         v = verify(ev, a, reg, cfg)
@@ -215,7 +218,7 @@ def link_b(files, ids, reg, cfg=None):
             ev = ev_of(f); v = verify(ev, ind, reg, cfg)
             rung = "B-name" if v["name"] == "agree" else "B-folder"
             if v["newborn"]: flags.append("newborn_in_mother_chart")
-        elif s == "linked": rung, flags = "B-search", ["not_in_kx_search"]
+        elif s == "linked": rung, flags = "B-page-uhid", ["not_in_kx_page_uhid"]
         else: rung = ""
         recs.append(_rec(f, s, reason, ind, rung, flags))
     return recs
@@ -223,7 +226,7 @@ def link_b(files, ids, reg, cfg=None):
 
 # A link that B REFUSES for one of these is a conflict between two independent paths: the file is unlinked. (Reasons B gives for
 # "cannot tell" - not_in_kx, nameless_*, duplicate_*, no_identity_row, folder_not_ah_named - are not a refusal and leave A's link alone.)
-B_CONTRADICTIONS = {"age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page", "page_name_other_person"}
+B_CONTRADICTIONS = {"age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page", "page_name_other_person", "outside_page_other_person"}
 
 
 def combine(recs_a, recs_b):

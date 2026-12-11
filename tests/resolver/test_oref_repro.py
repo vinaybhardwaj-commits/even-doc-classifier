@@ -1,6 +1,12 @@
 """Refuter repros (synthetic): each asserts the SAFE outcome."""
 from classifier.resolver import config as C
-from test_altius import _both, _pg
+from test_altius import _both, _pg as _pg0
+
+
+def _pg(*a, hospital=None, **k):
+    p = _pg0(*a, **k)
+    if hospital: p["hospital"] = hospital
+    return p
 from test_folder_anchor import run, row, F1, _reg as _regB
 from classifier.resolver.registry import Registry
 from classifier.resolver import folder_anchor as FA
@@ -28,3 +34,11 @@ def test_F4_pathB_overrides_A_mixed_identity():
     b = [{"file": "x", "status": "linked", "individual_id": "p1", "patient_uhid": "AH2122/000417", "rung": "B-name", "flags": [], "sha256": "s"}]
     final, _ = FA.combine(a, b)
     assert final[0]["status"] != "linked"
+
+
+def test_F5_outside_report_of_another_person_blocks_the_relaxed_rule():
+    for name, age_sex in (("Suresh Nair", "76/M"), ("Anita Nair", "13/F")):
+        out = _both([_pg(1, "AH2122-000417", "Meena Sample"), _pg(2, "", name, age_sex=age_sex, hospital="Sunrise Diagnostics Pvt Ltd")])
+        assert out[1]["status"] != "linked", (name, out[1])
+    _, ok = _both([_pg(1, "AH2122-000417", "Meena Sample"), _pg(2, "", "Meena S", age_sex="41/F", hospital="Sunrise Diagnostics Pvt Ltd")])
+    assert ok["status"] == "linked"

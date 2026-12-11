@@ -110,3 +110,9 @@ be used to pick a patient.
 * 2026-12-11 (page-name refusal narrowed): of the 227 A links B questioned only on page names, 9 are clearly another person (page_name_other_person) and are unlinked, 218 stay linked.
   A 595, B 251; both agree 152, A only 293, B only 99, neither 975, A-only links dropped 150 (age 56, other_registered_uhid 40, name_disagrees 28, sex 17, page_name_other_person 9);
   A/B disagreements 0; FINAL linked 544/1,669.
+* 2026-12-12 (Fable gate fixes): (1) Path B name search REMOVED. A folder whose AH number is not in the registry links only when a page prints a different
+  registered UHID whose owner agrees on name (>= 2 tokens), sex and age (rung B-page-uhid), else `not_in_kx`; a name+age+sex match alone never links (the folder's own number
+  is unregistered, so a "match" is some other person issued a later number). (2) Outside-institution pages are not exempt from the identity veto: an outside page whose patient
+  name shares no token with the patient AND whose age differs > 3 y (at the page date) or sex differs blocks the file, in the relaxed Path A rule and in Path B
+  (`outside_page_other_person`, also a refusal in combine). Doctor/relationship names are not patient names. Result: 11 files unlinked (8 B-search, 3 with an outside page of another person);
+  A 591, B 242; both agree 151, A only 291, B only 91, neither 987; A/B disagreements 0; FINAL linked 533/1,669 (was 544).
