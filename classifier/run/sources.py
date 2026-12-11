@@ -104,7 +104,7 @@ def run(ctx, gcs_read=None, **_):
     frows = []
     for r in out:
         hints = hints_of_folders(r["folders"])
-        frows.append({"file": r["rel"], "sha256": r["sha256"], "batch": _folder(r["rel"]), "vendor": r.get("vendor") or "", "rel": r["rel"], "source": ctx.source,
+        frows.append({"file": r["rel"], "sha256": r["sha256"], "batch": ("" if os.path.basename(_folder(r["rel"])) == (r.get("vendor") or "\0") else _folder(r["rel"])), "vendor": r.get("vendor") or "", "rel": r["rel"], "source": ctx.source,
                       "paths": r["paths"], "folders": r["folders"], "batches": r["batches"], "duplicate_across_folders": r["duplicate_across_folders"],
                       "folder_hint": hints[0] if hints else None, "folder_hints": hints})
     write_jsonl_atomic(ctx.files_jsonl, frows)

@@ -75,7 +75,7 @@ def sync(ctx, led=None):
 
 class Gate:
     """Per-stage allowance for stages with no meter of their own: reserves EST cost per call against what the ledger had left at start.
-    Calls past the allowance raise Capped (so the stage records error rows, never a paid call); charge() books what was used as an estimate."""
+    Calls past the allowance raise Capped (so the stage records error rows, never a paid call); take() books each call's estimate in the ledger before the call."""
     class Capped(RuntimeError): pass
 
     def __init__(self, led, stage):
@@ -86,8 +86,9 @@ class Gate:
         with self.lock:
             if self.left + 1e-12 < usd: self.capped = True; raise Gate.Capped("spend cap reached")
             self.left -= usd; self.used += usd; self.calls += 1
+            self.led.charge(self.stage, usd, estimate=True, note="call")     # reserve-before-call: on disk before the paid call starts, so a kill never loses it
 
     def charge(self):
-        self.led.charge(self.stage, self.used, estimate=True, note=f"{self.calls} calls")
+        """already booked per call in take(); returns the USD this gate booked (for stage info)"""
         u, self.used = self.used, 0.0
         return u

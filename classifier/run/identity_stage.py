@@ -107,6 +107,7 @@ def run(ctx):
             inp, outp = ctx.p("identity", "extract_in.jsonl"), ctx.p("identity", "extract_out.jsonl")
             srcs = {f["sha256"]: f.get("rel") or f.get("file", "") for f in files if f.get("sha256")}
             write_jsonl_atomic(inp, [{"sha256": s, "src": srcs.get(s, ""), "object": (manifest.get(s) or {}).get("object", "")} for s in pick])
+            led.charge("identity", est, estimate=True, note=f"{len(pick)} files")      # reserve before the paid subprocess: a kill must not lose it
             with open(ctx.p("identity", "extract.log"), "a") as lg:
                 cp = subprocess.run([sys.executable, "-m", "classifier.identity.extract", "--in", os.path.abspath(inp), "--out", os.path.abspath(outp)],
                                     env=env, cwd=cwd, stdout=lg, stderr=subprocess.STDOUT)
@@ -114,7 +115,7 @@ def run(ctx):
             for r in read_jsonl(outp):
                 if r.get("sha256") in pick and "error" not in r:
                     out[r["sha256"]] = r; info["from_extract"] += 1
-            info["cost_usd"] = round(est, 4); led.charge("identity", est, estimate=True, note=f"{len(pick)} files")
+            info["cost_usd"] = round(est, 4)
             if cp.returncode != 0: ctx.log(f"identity: extract exited {cp.returncode}, see identity/extract.log")
     info["no_identity"] = [s for s in shas if s not in out]
     write_jsonl_atomic(ctx.identity_jsonl, [out[s] for s in out])
