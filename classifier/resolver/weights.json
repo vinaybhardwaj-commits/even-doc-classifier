@@ -21,6 +21,13 @@
   "outside_days_before_admission": 60,
   "outside_days_after_discharge": 30,
   "opd_date_slack_days": 1,
+  "name_date_days_even": 7,
+  "r4_name_date": false,
+  "r4_max_candidates": 3,
+  "reread_pages": 0,
+  "admission_single_no_date": false,
+  "family": false,
+  "family_date_slack_days": 7,
   "w": {
     "uhid_exact": 10.0,
     "uhid_confusable_1": 6.0,

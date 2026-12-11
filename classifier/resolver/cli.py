@@ -1,4 +1,6 @@
 """python -m classifier.resolver run --files files.jsonl --identity id.jsonl --registry reg.csv --visits visits.csv --out out.jsonl [--adjudicate]
+python -m classifier.resolver run-batch --files f --identity i --registry r --visits v --out-dir d [--pages p --labels l --cap-usd 5 --offline]
+python -m classifier.resolver sheet --results out.jsonl --files f --pages p --identity i --registry r --out x.xlsx
 python -m classifier.resolver calibrate --results out.jsonl --labels labels.jsonl [--precision 0.995]
 files.jsonl rows: {file, sha256, batch}; identity rows (identity.extract output) are joined on sha256."""
 import argparse, json, sys
@@ -35,6 +37,14 @@ def calibrate(a):
     print(json.dumps({"per_rung": K.per_rung(recs, labels), "suggested": K.suggest(recs, labels, a.precision)}, indent=1))
 
 
+def sheet(a):
+    from . import sheet as SH
+    reg = Registry.from_files(a.registry, a.visits)
+    idrows = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
+    res = [json.loads(l) for l in open(a.results) if l.strip()]
+    print(json.dumps(SH.build(res, M._read_rows(a.files), M._read_rows(a.pages), idrows, reg, a.out)))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m classifier.resolver")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -44,6 +54,19 @@ def main(argv=None):
     r.add_argument("--profile", default="page-classifier")
     c = sub.add_parser("calibrate"); c.add_argument("--results", required=True); c.add_argument("--labels", required=True)
     c.add_argument("--precision", type=float, default=0.995)
+    b = sub.add_parser("run-batch", help="R1..R6 end to end with a USD cap; resumable (see batch.py)")
+    for k in ("files", "identity", "registry", "out-dir"): b.add_argument("--" + k, required=True)
+    b.add_argument("--visits"); b.add_argument("--config"); b.add_argument("--pages"); b.add_argument("--labels")
+    b.add_argument("--state-dir"); b.add_argument("--cap-usd", type=float, default=5.0); b.add_argument("--offline", action="store_true")
+    b.add_argument("--no-family", action="store_true"); b.add_argument("--reviewed-defaults", action="store_true", help="skip BATCH_PROFILE"); b.add_argument("--precision", type=float, default=0.995)
+    b.add_argument("--profile", default="page-classifier"); b.add_argument("--pages-dir"); b.add_argument("--objects")
+    b.add_argument("--bucket"); b.add_argument("--project", default="clinical-infra")
+    s = sub.add_parser("sheet", help="patient sheet xlsx (Pages / Patients / Unlinked / Method) from a run's results")
+    for k in ("results", "files", "pages", "identity", "registry", "out"): s.add_argument("--" + k, required=True)
+    s.add_argument("--visits")
     a = ap.parse_args(argv)
-    {"run": run, "calibrate": calibrate}[a.cmd](a)
+    if a.cmd == "run-batch":
+        from .batch import run_batch
+        return run_batch(a)
+    {"run": run, "calibrate": calibrate, "sheet": sheet}[a.cmd](a)
     return 0

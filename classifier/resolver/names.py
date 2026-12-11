@@ -1,14 +1,16 @@
 """Name similarity across honorifics, initials, token order, transliteration and vowel/double-letter drift.
 Blend of edit-distance ratio on the plain token and on a phonetic key. Relationship markers are handled by callers."""
 import re
+from functools import lru_cache
 from ..identity import normalize as N
 
 _DIGRAPHS = [("ksh", "ks"), ("sch", "s"), ("sh", "s"), ("zh", "s"), ("ph", "f"), ("th", "t"), ("dh", "d"), ("kh", "k"),
              ("gh", "g"), ("bh", "b"), ("jh", "j"), ("ch", "c"), ("ck", "k"), ("x", "ks"), ("q", "k"), ("w", "v"), ("z", "s")]
-_BABY = re.compile(r"(?<![a-z])(?:baby|infant|newborn)(?![a-z])|(?<![a-z])b\s*[./]?\s*/\s*o(?![a-z])|(?<![a-z])b\.\s*o\.|(?<![a-z])baby\s+of", re.I)
-_SPLIT = re.compile(r"(?<![a-z])(?:baby\s+of|b\s*[./]?\s*/\s*o|b\.\s*o\.|baby|infant|newborn)(?![a-z])\.?", re.I)
+_BABY = re.compile(r"(?<![a-z])(?:baby|infant|newborn)(?![a-z])|(?<![a-z])babyof(?![a-z])|(?<![a-z])b\s*[./]?\s*/\s*o(?![a-z])|(?<![a-z])b\.\s*o\.|(?<![a-z])baby\s+of", re.I)
+_SPLIT = re.compile(r"(?<![a-z])(?:baby\s*of|b\s*[./]?\s*/\s*o|b\.\s*o\.|baby|infant|newborn)(?![a-z])\.?", re.I)
 
 
+@lru_cache(maxsize=1 << 20)
 def lev(a, b):
     if a == b: return 0
     if not a or not b: return max(len(a), len(b))
@@ -26,6 +28,7 @@ def ratio(a, b):
     return 1.0 if m == 0 else 1.0 - lev(a, b) / m
 
 
+@lru_cache(maxsize=1 << 20)
 def phon(tok):
     s = re.sub(r"[^a-z]", "", tok.lower())
     if re.fullmatch(r"m[ou]h+a?mm?[aeiu]d", s): return "muhamad"      # Mohammed / Muhammad / Mohamad
@@ -43,6 +46,7 @@ def _added_final_consonant(a, b):
     return len(l) == len(s) + 1 and len(s) <= 5 and l.startswith(s) and l[-1] not in "aeiouy"
 
 
+@lru_cache(maxsize=1 << 20)
 def token_sim(a, b):
     if a == b: return 1.0
     if _added_final_consonant(a, b): return min(0.8, 0.3 * ratio(a, b) + 0.7 * ratio(phon(a), phon(b)))   # Rafi != Rafiq, Ali != Alim
@@ -58,6 +62,7 @@ def baby_parent_name(raw):
     return parts[-1].strip(" .:-") if len(parts) > 1 else ""
 
 
+@lru_cache(maxsize=1 << 20)
 def similarity(a, b):
     """-> float in [0,1]; None when either side has no usable tokens. Callers must handle relationship markers first
     (this function ignores them: it only looks at letters). Initials count only as weak support."""

@@ -93,7 +93,7 @@ _REL = re.compile(r"(?<![a-z])[bwsdcmfh]\s*[./]?\s*/\s*o(?![a-z])|(?<![a-z])[bws
                   r"(?<![a-z])(?:guardian|attender|attendant|relative|caretaker|spouse)(?![a-z])|"
                   r"(?<![a-z])(?:sister|brother|uncle|aunt)\s+of(?![a-z])|"
                   r"(?<![a-z])(?:baby|infant|newborn|son|daughter|wife|husband|child|mother|father)(?![a-z])|"
-                  r"(?<![a-z])(?:son|daughter|wife|husband|child|mother|father|baby)\s+of(?![a-z])|(?<![a-z])care\s+of(?![a-z])", re.I)
+                  r"(?<![a-z])(?:son|daughter|wife|husband|child|mother|father)\s+of(?![a-z])|(?<![a-z])baby\s*of(?![a-z])|(?<![a-z])care\s+of(?![a-z])", re.I)
 
 
 def has_relationship(raw):
