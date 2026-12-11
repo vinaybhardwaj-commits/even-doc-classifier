@@ -7,7 +7,8 @@ HOSPITALS = {   # KX hospital_uid per code; path_hints = lower-case substrings o
     "EHBR": {"uid": "F8jrPHlVTWsvNtB1Iz0k", "name": "Even Hospital, Bannerghatta Road", "path_hints": ["bannerghatta", "ehbr"]},
     "EHIN": {"uid": "qVRaCiMTi0yfVVbFvxnd", "name": "Even Hospital, Indiranagar", "path_hints": ["indiranagar", "indira nagar", "ehin"]},
 }
-STAGES = ["ingest", "route", "classify", "novelty", "read", "identity", "resolve", "sheet", "report"]
+STAGES = ["ingest", "route", "classify", "novelty", "read", "identity", "resolve", "sheet", "report", "file"]
+DEFAULT_STAGES = [s for s in STAGES if s != "file"]     # `file` stages a filing package (writes to GCS unless --filing-dir): runs only when named
 READERS = ["max-lanes", "modal-ft", "bedrock"]     # default order; bedrock always last, and only when named in --readers
 
 
@@ -18,7 +19,7 @@ class Ctx:
     source: str = None
     max_usd: float = 0.0
     readers: list = field(default_factory=list)        # subset of READERS, in the order given (bedrock forced last)
-    stages: list = field(default_factory=lambda: list(STAGES))
+    stages: list = field(default_factory=lambda: list(DEFAULT_STAGES))
     student: bool = False                               # use the CPU student first pass (default off)
     student_run: str = None                             # dir with model.onnx + classes.json
     student_thresholds: str = None                      # json {"default": 0.991, "family": {FAMILY: t}}

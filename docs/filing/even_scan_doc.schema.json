@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "even_scan_doc.schema.json",
+  "title": "Even MRD scan filing contract (DRAFT, derived from monorepo master fac9807)",
+  "description": "Three Firestore docs per scan. Field names are the proto JSON/Firestore snake_case names. Enum values are strings. Timestamps are strings (timeutil String(); exact format UNVERIFIED). Dates are YYYY-MM-DD.",
+  "type": "object",
+  "required": ["miscellaneous_document", "all_document", "ip_event"],
+  "$defs": {
+    "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "docType": {
+      "type": "string",
+      "enum": ["UNKNOWN","LAB_REPORT","RADIOLOGY_REPORT","DIAGNOSTIC_REPORT","PRESCRIPTION","DISCHARGE_SUMMARY","INVOICE","INPATIENT_CASE_PAPER_OR_PROGRESS_NOTES","OUTPATIENT_PROGRESS_NOTES","RADIOLOGY_IMAGES","OTHER","DOCTOR_NOTES","MISC_IMAGES","IMMUN_CERTIFICATE","BIRTH_CERTIFICATE","MULTIPLE","MEDICAL_IMAGE","EXTERNAL_PRESCRIPTION","BLANK","RADIOLOGY_REPORTS","LAB_REPORTS","DIAGNOSTIC_IMAGE","CANCELLED_CHEQUE_BANK_STATEMENT","HOSPITAL_REGISTRATION_CERTIFICATE","PATIENT_ID_PROOF","CLAIM_FORM","FIR_COPY","DETAILED_INCIDENT_NARRATION","ALCOHOL_HISTORY","BIOMETRY_OR_SCAN_REPORT","LENS_STICKER","PATIENT_CHART","CONSENT_FORM","VITAL_FORM","PAN_CARD","TC_DOCS","LAB_REPORTS_INTRO_CONSULTATION","CARDIOLOGY","PROCEDURE_REPORT"]
+    },
+    "uploaded_document": {
+      "type": "object",
+      "required": ["uid", "name", "upload_uri", "upload_timestamp", "last_status", "classification", "ip_uid"],
+      "properties": {
+        "uid": {"type": "string", "minLength": 1, "description": "Equal to miscellaneous_document.uid"},
+        "name": {"type": "string", "description": "Free text. Suggest <form_code>_<pages>.pdf"},
+        "upload_uri": {"type": "string", "format": "uri", "description": "Must be fetchable by unauthenticated HTTP GET (hook computes sha256). UNVERIFIED for obj.URL in prod."},
+        "thumbnail_uri": {"type": "string"},
+        "upload_timestamp": {"type": "string"},
+        "last_status": {
+          "type": "object",
+          "required": ["status", "timestamp"],
+          "properties": {"status": {"enum": ["ACTIVE", "DELETED", "DRAFT"], "default": "ACTIVE"}, "timestamp": {"type": "string"}}
+        },
+        "classification": {
+          "type": "object",
+          "required": ["types", "timestamp"],
+          "properties": {
+            "types": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["type"], "properties": {"type": {"$ref": "#/$defs/docType"}, "other_text": {"type": "string"}}}},
+            "timestamp": {"type": "string"},
+            "service_uids": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "md5": {"type": "string"},
+        "ip_uid": {"type": "string", "description": "Normalised admission id; same rule as ip_event.ip_uid"},
+        "is_ingested": {"type": "boolean"}
+      }
+    }
+  },
+  "properties": {
+    "gcs": {
+      "description": "Where the bytes go (not a Firestore doc).",
+      "type": "object",
+      "properties": {
+        "bucket": {"const": "<project>-app-data"},
+        "object": {"type": "string", "description": "members/{individualUid}/drive_ingestion/{visitId}/{uid}.pdf (ingest.go layout); Karexpert uses members/{memberUid}/discharge_summary/{base}.pdf"}
+      }
+    },
+    "miscellaneous_document": {
+      "description": "accounts/{acc}/members/{mem}/miscellaneous_documents/{uid}",
+      "type": "object",
+      "required": ["uid", "upload_timestamp", "document", "additional_metadata"],
+      "properties": {
+        "uid": {"type": "string", "minLength": 1},
+        "upload_timestamp": {"type": "string"},
+        "document": {"$ref": "#/$defs/uploaded_document"},
+        "custodian": {"enum": ["UNKNOWN", "EVEN", "KAREXPERT", "MEMBER"]},
+        "additional_metadata": {
+          "type": "object",
+          "required": ["ip_uid"],
+          "properties": {
+            "ip_uid": {"type": "string"},
+            "drive_file_id": {"type": "string", "description": "ingest.go dedupes on this; reuse only as a stable per-scan key"},
+            "booking_id": {"type": "string"},
+            "group_name": {"type": "string", "description": "Candidate place for form_code (UNVERIFIED display use)"},
+            "document_received_date": {"$ref": "#/$defs/date"},
+            "modified_by": {"type": "string"},
+            "emr_id": {"type": "string"}
+          }
+        }
+      }
+    },
+    "all_document": {
+      "description": "all_documents/{uid}, uid = GetUidFromString(source_uid + document.uid). Normally derived by the Firestore trigger; shown here so we know what must result.",
+      "type": "object",
+      "required": ["uid", "sha", "source", "source_uid", "individual_uid", "member_uid", "account_uid", "uploaded_document", "document_types"],
+      "properties": {
+        "uid": {"type": "string"},
+        "sha": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "sha256 of file bytes; empty sha => doc dropped"},
+        "source": {"const": "MISCELLANEOUS_DOCUMENT"},
+        "source_uid": {"type": "string"},
+        "member_uid": {"type": "string"},
+        "account_uid": {"type": "string"},
+        "individual_uid": {"type": "string"},
+        "uploaded_document": {"$ref": "#/$defs/uploaded_document"},
+        "document_types": {"type": "array", "items": {"$ref": "#/$defs/docType"}},
+        "digital_values_extracted": {"const": false},
+        "source_path": {"type": "string"}
+      }
+    },
+    "ip_event": {
+      "description": "individuals/{ind}/ip_events/ip-{indUid}-{ipNumber}",
+      "type": "object",
+      "required": ["uid", "individual_uid", "membership_id", "ip_uid", "uhid", "created_at", "misc_document_uids", "ipd_details"],
+      "properties": {
+        "uid": {"type": "string", "pattern": "^ip-.+-.+$"},
+        "individual_uid": {"type": "string"},
+        "membership_id": {"type": "string"},
+        "ip_uid": {"type": "string", "description": "Karexpert rule: strip space, '-', '/'; uppercase. e.g. IP-259 -> IP259"},
+        "uhid": {"type": "string", "description": "individual.kx_uhid, e.g. UHID-XXXX"},
+        "created_at": {"type": "string"},
+        "misc_document_uids": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Use ArrayUnion; never overwrite"},
+        "ipd_details": {
+          "type": "object",
+          "required": ["hospitalization_details"],
+          "properties": {
+            "hospitalization_details": {
+              "type": "object",
+              "required": ["uid", "admission_date", "is_still_hospitalized", "requested_at"],
+              "properties": {
+                "uid": {"type": "string"},
+                "admission_date": {"$ref": "#/$defs/date"},
+                "discharge_date": {"$ref": "#/$defs/date"},
+                "is_still_hospitalized": {"type": "boolean"},
+                "requested_at": {"type": "string"},
+                "discharge_summary_documents": {"type": "array", "items": {"$ref": "#/$defs/uploaded_document"}}
+              }
+            },
+            "icd_codes": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "string"}, "desc": {"type": "string"}}}},
+            "disease_categories": {"type": "array", "items": {"type": "string"}},
+            "procedure_types": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      }
+    }
+  }
+}
