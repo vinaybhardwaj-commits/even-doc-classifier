@@ -13,8 +13,8 @@ def letterbox(path, size):
     return ((np.asarray(c, dtype=np.float32) / 255 - 0.5) / 0.25)[None, None]
 
 def export(run, arch, hdr):
-    import torch; sys.path.insert(0, os.path.dirname(__file__)); import train as T
-    cl = json.load(open(f"{run}/classes.json")); net = T.build(arch, len(cl["classes"]), len(cl["l1"]), bool(hdr))
+    import torch; from model import build
+    cl = json.load(open(f"{run}/classes.json")); net = build(arch, len(cl["classes"]), len(cl["l1"]), bool(hdr))
     net.load_state_dict(torch.load(f"{run}/best.pt", map_location="cpu")); net.eval()
     args = (torch.zeros(1, 1, S, S),) + ((torch.zeros(1, 1, HH, HW),) if hdr else ())
     torch.onnx.export(net, args, f"{run}/model.onnx", input_names=["x"] + (["h"] if hdr else []), output_names=["form", "l1"],

@@ -35,10 +35,12 @@ def stats(conf, ok, dec, t):
 
 def load(run):
     cl = json.load(open(f"{run}/classes.json")); classes = cl["classes"]; ci = {c: i for i, c in enumerate(classes)}
-    man = {r["key"]: r for r in read_jsonl(f"{DATA}/manifest.jsonl")}; out = {}
+    man = {r["key"]: r for r in read_jsonl(f"{DATA}/manifest.jsonl")}; out = {}; fam = catalogue_family()
     for sp in ("val", "test", "test_blind"):
         z = np.load(f"{run}/logits_{sp}.npz"); rs = [man[k] for k in z["keys"]]
-        truth = np.array([ci[cl["f2c"][(r["blind_truth"] if (sp == "test_blind" and r["blind_truth"]) else r["form_code"])]] for r in rs])
+        def to_class(f):   # forms never seen in labels (key-only) map to their family's RARE class, else to no class (-1, never correct)
+            c = cl["f2c"].get(f) or f"RARE_{fam.get(f)}"; return ci.get(c, -1)
+        truth = np.array([to_class(r["blind_truth"] if (sp == "test_blind" and r["blind_truth"]) else r["form_code"]) for r in rs])
         out[sp] = dict(rows=rs, form=z["form"], l1=z["l1"], y=truth)
     return cl, classes, out
 
@@ -48,6 +50,9 @@ def run(run_dir, out_json=None):
     def prep(sp):
         d = D[sp]; p = softmax(d["form"], T); pred = p.argmax(1); return p.max(1), pred, pred == d["y"], ~rare[pred]
     cv, pv, okv, dv = prep("val"); thr = {tg: threshold_for(cv[dv], okv[dv].astype(float), tg) for tg in (0.97, 0.99)}
+    untv = np.array([not titled(r["decided_by"]) for r in D["val"]["rows"]]); m = dv & untv
+    thr_u = {tg: threshold_for(cv[m], okv[m].astype(float), tg, min_n=20) for tg in (0.97, 0.99)}   # stricter: chosen on untitled val pages only
+    res["thresholds_from_val_untitled"] = {str(k): (None if v is None else round(v, 4)) for k, v in thr_u.items()}; res["val_untitled_n"] = int(untv.sum())
     # val-chosen thresholds, but thresholds are over decided pages only -> recompute against the decided subset
     res["thresholds_from_val"] = {str(k): (None if v is None else round(v, 4)) for k, v in thr.items()}
     def subsets(sp):
@@ -66,6 +71,7 @@ def run(run_dir, out_json=None):
             for tg in (0.97, 0.99):
                 e[f"at_{tg}_valthr"] = stats(conf[m], ok[m], dec[m], thr[tg])
                 tt = threshold_for(conf[m & dec], ok[m & dec].astype(float), tg, min_n=20)   # oracle threshold on this subset, for reference only
+                e[f"at_{tg}_untitledthr"] = stats(conf[m], ok[m], dec[m], thr_u[tg])
                 e[f"at_{tg}_oracle"] = stats(conf[m], ok[m], dec[m], tt)
             curve = []
             for t in (0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995, 0.999):
