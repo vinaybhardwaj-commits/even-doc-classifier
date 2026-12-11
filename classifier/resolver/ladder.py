@@ -234,7 +234,13 @@ class Resolver:
     # ---- folder family ----
     def _family(self, f, fb):
         v = f["verdicts"]
-        if f.get("cap") or any((v.get(k) or {}).get("verdict") == "different" or str((v.get(k) or {}).get("reason", "")).startswith("hook_error") for k in ("R4", "R5")):
+        fiid = next(iter(fb["patients"]), None) if fb else None
+        fuhids = set(self.reg.inds[fiid]["uhids"]) if fiid else set()
+        r4, r5 = v.get("R4") or {}, v.get("R5") or {}
+        positive_elsewhere = (r4.get("verdict") == "same" and r4.get("chosen_individual") != fiid) or \
+                             (r5.get("verdict") == "same" and str(r5.get("candidate") or "") not in fuhids | {fiid})
+        bad_model = any(x.get("verdict") == "different" or str(x.get("reason", "")).startswith(("hook_error", "cap_reached")) or "no cached answer" in str(x.get("reason", "")) for x in (r4, r5))
+        if f.get("cap") or positive_elsewhere or bad_model:
             v["FAMILY"] = {"linked": False, "reason": "model_said_different_or_unavailable"}; return
         if not f["batch"] or fb["mixed"] or len(fb["patients"]) != 1:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "no_single_patient_folder"}; return

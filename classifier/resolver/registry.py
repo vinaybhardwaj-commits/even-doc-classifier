@@ -10,6 +10,7 @@ from . import names as NM
 class Registry:
     def __init__(self, registry_rows, visit_rows=()):
         self.inds, self.by_uhid, self.name_idx, self.ip_idx = {}, defaultdict(list), defaultdict(set), defaultdict(set)
+        self.ip_any = defaultdict(set)        # ip -> individuals, any hospital
         ind_rows, reg_rows = [], []
         for r in registry_rows:
             iid = str(r.get("individual_id") or "").strip()
@@ -40,7 +41,7 @@ class Registry:
             rec = {"type": "IP" if is_ip else (typ or "OPD"), "ip": enc if is_ip else None, "hospital_uid": hosp, "start": start, "end": end}
             for iid in self.by_uhid.get(u, []):
                 self.inds[iid]["visits"].append(rec)
-                if rec["ip"]: self.ip_idx[(rec["ip"], hosp)].add(iid)
+                if rec["ip"]: self.ip_idx[(rec["ip"], hosp)].add(iid); self.ip_any[rec["ip"]].add(iid)
             if is_ip:
                 adm_rows.append({"encounter_id": v.get("encounter_id"), "uhid": u, "hospital_uid": hosp,
                                  "admission_date_time": raw_start, "discharge_date": v.get("discharge_date")})

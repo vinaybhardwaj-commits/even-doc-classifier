@@ -50,11 +50,13 @@ def other_patient_read(reads, own_uhids, reg):
 def check(f, folder_ind, reg, folder_dates, cfg):
     """-> contradiction reason or None. f: ladder file state; folder_ind: registry individual of the folder patient."""
     ev, row = f["ev"], f["row"]
-    reads = row.get("reads") or ev["pages"]
+    # every page AND every alternative read is checked (reads are earlier passes over the same pages)
+    extra = list(row.get("reads") or [])
+    reads = list(ev["pages"]) + extra
     U0 = folder_ind["kx_uhid"]
     bad = None
     for i, r in enumerate(reads):
-        issuer = ev["page_issuer"].get(i) if reads is ev["pages"] else "even"
+        issuer = ev["page_issuer"].get(i) if i < len(ev["pages"]) else "even"
         ru = read_uhid(r.get("uhid"), reg) if issuer == "even" else None
         n = r.get("patient_name") or ""
         if ru and ru not in folder_ind["uhids"]:
@@ -64,6 +66,15 @@ def check(f, folder_ind, reg, folder_dates, cfg):
             if not misread: bad = "different_uhid_on_page"
         if n and not N.has_relationship(n) and N.name_tokens(n) and folder_ind["names"] and not any(name_ok(n, nm) for nm in folder_ind["names"]):
             bad = bad or "different_name_on_page"
+    # a mother is not her baby: an adult-named page never joins a baby record by shared parent-name tokens
+    if any(NM.is_baby(nm) for nm in folder_ind["names"]):
+        for r in reads:
+            n = r.get("patient_name") or ""
+            if N.name_tokens(n) and not NM.is_baby(n) and not N.has_relationship(n): bad = bad or "adult_page_vs_baby_folder"
+    # an Even IP number of another patient's admission is a contradiction
+    own = {v["ip"] for v in folder_ind["visits"] if v["ip"]}
+    for ip in ev["ips"]:
+        if ip not in own and reg.ip_any.get(ip) and folder_ind["individual_id"] not in reg.ip_any[ip]: bad = bad or "other_patient_ip"
     d = next((x for x in (N.parse_date(p.get("document_date")) for p in list(reads) + list(ev["pages"])) if x), None)   # first date read (earlier passes first)
     if d:
         W = timedelta(days=cfg["family_date_slack_days"])
