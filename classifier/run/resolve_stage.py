@@ -5,14 +5,31 @@ from .folders import folder_flags
 from .identity_stage import resolver_env, spent_usd
 
 
-def filter_csv(src, dst, uid, col="hospital_uid"):
+def _registry_row(r):
+    """KX export (uhid,patient_name,gender,age,hospital_uid) -> resolver registry row. Rows that already have individual_id pass unchanged.
+    One individual per UHID row: merging people across UHIDs needs the KX individual table, which the export does not carry."""
+    if r.get("individual_id"): return r
+    return {"individual_id": r["uhid"], "kx_uhid": r["uhid"], "old_kx_uhids": "", "name": r.get("patient_name", ""), "gender": r.get("gender", ""),
+            "age": r.get("age", ""), "hospital_uid": r.get("hospital_uid", "")}
+
+
+def _visit_row(r):
+    """admissions export (src,uhid,ip,adm,dis,hospital_uid) -> resolver visits row (encounter_id, visit_type, visit_date, discharge_date)."""
+    if r.get("encounter_id") or "ip" not in r: return r
+    ip = (r.get("ip") or "").strip()
+    return {"uhid": r.get("uhid", ""), "encounter_id": ip, "hospital_uid": r.get("hospital_uid", ""), "visit_type": "IP" if ip and not ip.upper().startswith("ER") else "ER",
+            "visit_date": r.get("adm", ""), "discharge_date": r.get("dis", "")}
+
+
+def filter_csv(src, dst, uid, col="hospital_uid", convert=None):
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-    n = 0
+    n, w = 0, None
     with open(src, newline="", encoding="utf-8") as f, open(dst, "w", newline="", encoding="utf-8") as g:
-        rd = csv.DictReader(f)
-        w = csv.DictWriter(g, fieldnames=rd.fieldnames); w.writeheader()
-        for r in rd:
-            if (r.get(col) or "").strip() == uid: w.writerow(r); n += 1
+        for r in csv.DictReader(f):
+            if (r.get(col) or "").strip() != uid: continue
+            r = convert(r) if convert else r
+            if w is None: w = csv.DictWriter(g, fieldnames=list(r)); w.writeheader()
+            w.writerow(r); n += 1
     return n
 
 
@@ -47,8 +64,8 @@ def prepare(ctx):
     """filtered registry/visits + pages; -> dict of absolute paths"""
     if not ctx.registry: raise RuntimeError("resolve needs ctx.registry (--registry)")
     reg, vis = ctx.p("resolve", "registry.csv"), ctx.p("resolve", "visits.csv")
-    nreg = filter_csv(ctx.registry, reg, ctx.uid)
-    nvis = filter_csv(ctx.visits, vis, ctx.uid) if ctx.visits else None
+    nreg = filter_csv(ctx.registry, reg, ctx.uid, convert=_registry_row)
+    nvis = filter_csv(ctx.visits, vis, ctx.uid, convert=_visit_row) if ctx.visits else None
     pg, npg = pages_file(ctx)
     return {"registry": reg, "visits": vis if ctx.visits else None, "pages": pg}, {"registry_rows": nreg, "visits_rows": nvis, "pages": npg}
 
