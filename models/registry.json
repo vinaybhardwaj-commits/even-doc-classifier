@@ -54,6 +54,59 @@
    "production": false,
    "merged_bf16": null
   },
+  "26b-v3": {
+   "r2_path": "box:tailnet-box/models/medgemma-mrd/3-26b/",
+   "base_model": "google/medgemma-2-26B-A4B-it",
+   "base_revision": "7b3cfd24a9016d61812993108993b225c840f38e",
+   "files": {
+    "README.md": "e44347a70b410fe608f7ec4f6c3051d78806d2ed1e1dde7d3115abd445c1b1ce",
+    "adapter_config.json": "58606ed0639ef987d6b8cb84fbfc459e07b94ba98919f2f4c5f9ebd0cb0a07f8",
+    "adapter_model.safetensors": "648c6a03ad7fbe58e976326db490097ea574f0f102999cd41d82cdf6ab6393ea",
+    "manifest.json": "89f6ca49749e5bf61d6a4795f0b064ad77d1cd2c50edc86ad090abf6b9d9f7cc"
+   },
+   "bytes": 74414402,
+   "git_commit": "e15218d7efb5e2a1cfc8417ef968df60433ed7ad",
+   "bench_ocr_all": {
+    "sonnet": [
+     "200",
+     "9.3%",
+     "3.5%",
+     "2.5%",
+     "13.0%",
+     "95.2%",
+     "11.8%",
+     "86.4%",
+     "5.43",
+     "0.0207"
+    ],
+    "opus": [
+     "200",
+     "10.6%",
+     "1.1%",
+     "3.0%",
+     "17.2%",
+     "95.5%",
+     "4.5%",
+     "93.4%",
+     "7.91",
+     "0.0359"
+    ],
+    "this_model": [
+     "200",
+     "23.5%",
+     "11.1%",
+     "8.5%",
+     "38.8%",
+     "89.8%",
+     "48.0%",
+     "79.8%",
+     "2.33",
+     "0.0016"
+    ]
+   },
+   "production": false,
+   "merged_bf16": null
+  },
   "ctl-v1": {
    "r2_path": "box:tailnet-box/models/medgemma-mrd/1-ctl/",
    "base_model": "google/gemma-4-E4B-it",
