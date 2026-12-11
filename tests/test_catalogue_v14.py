@@ -65,17 +65,31 @@ def test_hospital_variants_parsing():
     assert hospital_variants({}) == []
 
 
-def test_only_agreed_decisions_enter_v14():
-    m = load_title_map(CAT_CSV_V14, hospital="EHBR"); g = load_title_map(CAT_CSV)
+def test_agreed_and_tiebreak_decisions_enter_v14():
+    m = load_title_map(CAT_CSV_V14, hospital="EHBR")
     dec = rows(c14.DECISIONS)
     assert all(d["hospital"] == "EHBR" for d in dec)
+    assert {d["decided_by"] for d in dec} == {"opus+gemini", "fable_tiebreak"}
     for d in dec:
-        t = norm(d["title"])
         if d["agree"] == "yes":
-            assert m[t] == ("NOT_A_FORM_TITLE" if d["decision"] == "not_a_title" else d["form_code"])
+            assert d["decided_by"] == "opus+gemini" and (d["final_decision"], d["final_form_code"]) == (d["decision"], d["form_code"])
         else:
-            assert m.get(t) == g.get(t)  # a disagreed title adds nothing for EHBR
-    assert m.get("DOCTOR'S ORDERS") is None
+            assert d["decided_by"] == "fable_tiebreak" and d["final_decision"] == d["tiebreak_decision"]
+        want = "NOT_A_FORM_TITLE" if d["final_decision"] == "not_a_title" else d["final_form_code"]
+        assert m[norm(d["title"])] == want
+    assert sum(d["decided_by"] == "fable_tiebreak" for d in dec) == 12
+    assert m["DOCTOR'S ORDERS"] == "PROGRESS_NOTE"
+    assert m["SURGERY / PROCEDURE CHART"] == "EQUIPMENT_USAGE_LOG"
+    assert m["ANAESTHESIA RECORD"] == "NOT_A_FORM_TITLE"
+    assert m["VULNERABLE PATIENT"] == "NURSING_INITIAL_ASSESSMENT"
+
+
+def test_disagreement_without_tiebreak_is_refused(tmp_path):
+    dec = rows(c14.DECISIONS); f = list(dec[0].keys())
+    bad = next(d for d in dec if d["decided_by"] == "fable_tiebreak"); bad["decided_by"] = ""
+    p = tmp_path / "d.csv"; w = csv.DictWriter(open(p, "w", newline=""), fieldnames=f); w.writeheader(); w.writerows(dec)
+    try: c14.build(decisions=str(p)); assert False, "should refuse"
+    except ValueError: pass
 
 
 def test_new_forms_are_well_formed():

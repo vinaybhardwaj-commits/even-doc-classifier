@@ -1,6 +1,7 @@
 """Catalogue v1.4 (11 Dec 2026): EHBR (Altius HBR Layout) printed titles, built from catalogue v1.3.1 (taxonomy/form_catalogue.csv,
 which is left unchanged). Input: taxonomy/ehbr_title_decisions_v1.4.csv, one row per EHBR title with >= 3 pages (Opus decision,
-Gemini 3.5 Flash blind decision, agree yes/no). Only agreed rows enter v1.4. EHBR titles are added as hospital-scoped variants in a
+Gemini 3.5 Flash blind decision, agree yes/no; for the 12 disagreements a Fable 5.1 tiebreak). Agreed rows and
+Fable tiebreak rows enter v1.4 through final_decision / final_form_code; decided_by says which. EHBR titles are added as hospital-scoped variants in a
 new column hospital_title_variants ("EHBR:TITLE | ..."), so they decide a page only when the caller passes hospital="EHBR".
 Writes taxonomy/form_catalogue_v1.4.csv and taxonomy/CHANGELOG_catalogue_v1.4.md."""
 import csv, os, sys
@@ -45,11 +46,12 @@ def build(src=SRC, decisions=DECISIONS):
     for r in cat: r[HOSPITAL_COL] = ""
     added_variants, added_forms, skipped = [], [], []
     for d in csv.DictReader(open(decisions)):
-        t, code, dec = norm(d["title"]), d["form_code"], d["decision"]
-        if d["agree"] != "yes": skipped.append(d); continue
+        t, code, dec = norm(d["title"]), d["final_form_code"], d["final_decision"]
+        if d["decided_by"] == "fable_tiebreak": skipped.append(d)
+        elif d["agree"] != "yes": raise ValueError(f"disagreed title without tiebreak: {t}")
         if dec == "not_a_title": code = "NOT_A_FORM_TITLE"
         if code not in by:
-            assert dec == "new_form" and code in NEW_FORMS, (t, code)
+            assert code in NEW_FORMS, (t, code)  # new form (or a tiebreak map_to one of the v1.4 new forms)
             name, fam, pc, cues = NEW_FORMS[code]
             row = {k: "" for k in fields}
             row.update(form_code=code, form_name=name, family=fam, title_variants="", pages="0", vendor_code="", pulse_class=pc, untitled_cues=cues)
@@ -57,7 +59,7 @@ def build(src=SRC, decisions=DECISIONS):
         row = by[code]
         vs = [v for v in row[HOSPITAL_COL].split(" | ") if v]
         vs.append(f"{HOSPITAL}:{t}"); row[HOSPITAL_COL] = " | ".join(vs)
-        added_variants.append((t, int(d["pages"]), dec, code))
+        added_variants.append((t, int(d["pages"]), dec, code, d["decided_by"]))
     return fields, cat, added_variants, added_forms, skipped
 
 
@@ -69,16 +71,17 @@ def main():
          "`taxonomy/ehbr_title_decisions_v1.4.csv`. Every addition is scoped to hospital **EHBR** (Altius, HBR Layout): it sits in the new "
          "`hospital_title_variants` column and decides a page only when `load_title_map(..., hospital=\"EHBR\")` is used.", "",
          "Decisions: Opus looked at 2-4 sample pages per EHBR title with >= 3 pages; Gemini 3.5 Flash (Vertex, thinking 0) decided blind from the "
-         "title, 2 sample pages and the catalogue. Only titles both agreed on are in v1.4.", "",
+         "title, 2 sample pages and the catalogue. Titles both agreed on are in v1.4; the titles they disagreed on were settled by a "
+         "**Fable tiebreak** (Fable 5.1) and are marked so below.", "",
          f"## New forms ({len(af)}, hospital EHBR)", "", "| form_code | name | family | pulse_class |", "| --- | --- | --- | --- |"]
     L += [f"| {c} | {n} | {f} | {p} |" for c, n, f, p in af]
-    L += ["", f"## Added title variants ({len(av)}, hospital EHBR)", "", "| hospital | title | pages in EHBR sample | decision | form_code |", "| --- | --- | --- | --- | --- |"]
-    L += [f"| EHBR | {t} | {n} | {d} | {c} |" for t, n, d, c in sorted(av, key=lambda x: (x[3], -x[1]))]
-    L += ["", f"## Left out: Opus and Gemini disagreed ({len(sk)} titles; pages stay on the model panel)", "",
-          "| hospital | title | pages | Opus | Gemini |", "| --- | --- | --- | --- | --- |"]
-    L += [f"| EHBR | {d['title']} | {d['pages']} | {d['decision']} {d['form_code']} | {d['gemini_decision']} {d['gemini_form_code']} |" for d in sk]
+    L += ["", f"## Added title variants ({len(av)}, hospital EHBR)", "", "| hospital | title | pages in EHBR sample | decision | form_code | decided by |", "| --- | --- | --- | --- | --- | --- |"]
+    L += [f"| EHBR | {t} | {n} | {d} | {c} | {'Fable tiebreak' if b == 'fable_tiebreak' else 'Opus + Gemini agreed'} |" for t, n, d, c, b in sorted(av, key=lambda x: (x[3], -x[1]))]
+    L += ["", f"## Fable tiebreak ({len(sk)} titles where Opus and Gemini disagreed)", "",
+          "| hospital | title | pages | Opus | Gemini | Fable tiebreak (in v1.4) |", "| --- | --- | --- | --- | --- | --- |"]
+    L += [f"| EHBR | {d['title']} | {d['pages']} | {d['decision']} {d['form_code']} | {d['gemini_decision']} {d['gemini_form_code']} | {d['final_decision']} {d['final_form_code']} |" for d in sk]
     open(LOG, "w").write("\n".join(L) + "\n")
-    print(f"forms {len(cat)} (+{len(af)}), EHBR variants {len(av)}, disagreements left out {len(sk)}")
+    print(f"forms {len(cat)} (+{len(af)}), EHBR variants {len(av)}, of which Fable tiebreak {len(sk)}")
 
 
 if __name__ == "__main__": main()
