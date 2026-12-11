@@ -3,13 +3,13 @@ from . import common as C, stages as S
 
 
 def run(batch_dir, manifest=None, stages=None, backends=None, regions=("asia-south1", "asia-southeast1"), concurrency=32, min_mem_gb=4.0,
-        title_workers=16, key_n=200, router=None, guard=None, log=print, sleep=time.sleep, bucket="clinical-infra-mrd-drive-mirror"):
+        title_workers=16, key_n=200, router=None, guard=None, log=print, sleep=time.sleep, bucket="clinical-infra-mrd-drive-mirror", hospital=None):
     stages = stages or C.DEFAULT_STAGES
     bad = [s for s in stages if s not in C.STAGES]
     if bad: raise SystemExit(f"unknown stage(s): {bad}; choose from {C.STAGES}")
     stages = [s for s in C.STAGES if s in stages]            # always in pipeline order
     if "fetch" in stages and not manifest: raise SystemExit("--manifest is required for the fetch stage")
-    os.makedirs(batch_dir, exist_ok=True); P = C.Paths(batch_dir)
+    os.makedirs(batch_dir, exist_ok=True); P = C.Paths(batch_dir, hospital)
     if backends is None:
         from .backends import RealBackends; backends = RealBackends(bucket=bucket)
     guard = guard or C.MemGuard(min_mem_gb)

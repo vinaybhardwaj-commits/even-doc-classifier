@@ -12,8 +12,8 @@ MAX_PASSES = 3
 
 
 class Paths:
-    def __init__(self, d):
-        self.d = d
+    def __init__(self, d, hospital=None):
+        self.d, self.hospital = d, hospital
         j = lambda *a: os.path.join(d, *a)
         self.objects, self.routed, self.pages = j("objects"), j("routed"), j("routed", "pages")
         self.route_manifest, self.route_jsonl = j("route_manifest.jsonl"), j("routed", "route.jsonl")
