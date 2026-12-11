@@ -145,7 +145,7 @@ class Resolver:
 
     # ---- R4 / R5 ----
     def _r4_r5(self, f):
-        live = [c for c in f["cands"] if not c["blocks"] and c["page_anchor"]][:3]   # folder/name-only candidates never reach R4
+        live = [c for c in f["cands"] if not c["blocks"] and c["page_anchor"] and S.corroborated(c, self.cfg)][:3]   # folder/name-only candidates never reach R4
         if f["ev"]["outside"]:
             # outside document: no Even anchor of its own. It may reach R4+R5 only for a patient already linked on page
             # evidence in the same (non-mixed) folder, and only with name + age + sex + date all agreeing.
