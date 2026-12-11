@@ -16,7 +16,7 @@ def load(path=None, **overrides):
 
 # What the 11 Dec linking run did beyond the reviewed defaults. Used by run-batch / sheet / replay; every key is looser than
 # the reviewed default but no looser than that run (v4 sheet).
-BATCH_PROFILE = {"family": True, "r4_name_date": True, "reread_pages": 6, "admission_single_no_date": True, "r4_max_candidates": 4}
+BATCH_PROFILE = {"family": True, "r4_name_date": True, "reread_pages": 6, "admission_single_no_date": True, "r4_max_candidates": 4, "name_fuzzy_v5": True}
 
 
 def load_batch(path=None, **overrides):

@@ -31,9 +31,9 @@ def _record(file, ev, reg, cfg, rung, cand, verdicts, flags, reasons, margin=Non
     return rec
 
 
-def r1(ev_row, reg, ev):
+def r1(ev_row, reg, ev, fuzzy_names=False):
     """Floor rule: identity.match.decide on the file's page identity. -> (verdict dict, Decision|None)."""
-    d = M.decide(ev_row, reg.src)
+    d = M.decide(ev_row, reg.src, fuzzy_names=fuzzy_names)
     return ({"linked": d.status == "linked", "reason": d.reason, "detail": d.detail}, d if d.status == "linked" else None)
 
 
@@ -54,7 +54,7 @@ class Resolver:
         if not f["conflict"] and f["row"].get("reads"):          # other passes show another registered patient: never an automatic link
             own = {u for u in ev["uhids"]}
             f["conflict"] = FM.other_patient_read(list(f["row"]["reads"]) + [p for i, p in enumerate(ev["pages"][1:], 1)], own, self.reg) if own else False
-        v1, dec = r1(row, self.reg, ev) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
+        v1, dec = r1(row, self.reg, ev, bool(self.cfg.get("name_fuzzy_v5"))) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
         if dec and dec.uhid not in ev["uhids"]:
             v1, dec = {"linked": False, "reason": "external_issuer", "detail": "UHID not printed by Even"}, None
         f["verdicts"]["R1"] = v1
