@@ -26,7 +26,7 @@ def build_parser():
     a.add_argument("--stages", help="comma list from " + ",".join(STAGES)); a.add_argument("--force", default="", help="comma list of stages to rerun")
     a.add_argument("--student", action="store_true"); a.add_argument("--student-run"); a.add_argument("--student-thresholds")
     a.add_argument("--max-lanes-glob"); a.add_argument("--modal-ft-glob"); a.add_argument("--identity-cache"); a.add_argument("--registry"); a.add_argument("--visits")
-    a.add_argument("--resolver-profile", default="batch", help="resolver profile name; default = resolver BATCH_PROFILE (same as run-batch)"); a.add_argument("--resolver-path"); a.add_argument("--resolver-online", action="store_true"); a.add_argument("--objects-dir"); a.add_argument("--seed-dir")
+    a.add_argument("--resolver-profile", default=None, help="resolver profile name; default = resolver BATCH_PROFILE (same as run-batch), EHBR = the ehbr profile"); a.add_argument("--resolver-path"); a.add_argument("--resolver-online", action="store_true"); a.add_argument("--objects-dir"); a.add_argument("--seed-dir")
     a.add_argument("--novelty-proposals", action="store_true", help="paid Opus title proposals (needs --max-usd > 0)")
     a.add_argument("--filing-dir", help="stage `file`: write the filing package under this local dir (dry run, no GCS access at all) instead of gs://clinical-infra-mrd-drive-mirror/filing-staging/")
     a.add_argument("--filing-limit", type=int, help="stage `file`: only the first N files (sorted by sha256; with --filing-dir only files whose object is on local disk)")
@@ -42,7 +42,7 @@ def build_ctx(a, confirmer_factory=None):
     c = Ctx(out=a.out, hospital=a.hospital, source=a.source, max_usd=a.max_usd, readers=parse_readers(a.readers), stages=parse_stages(a.stages), student=a.student,
             student_run=a.student_run, student_thresholds=a.student_thresholds, max_lanes_glob=a.max_lanes_glob, modal_ft_glob=a.modal_ft_glob,
             identity_cache=a.identity_cache, registry=a.registry, visits=a.visits, resolver_path=a.resolver_path, resolver_offline=not a.resolver_online,
-            objects_dir=a.objects_dir, seed_dir=a.seed_dir, resolver_profile=a.resolver_profile)
+            objects_dir=a.objects_dir, seed_dir=a.seed_dir, resolver_profile=a.resolver_profile or ("ehbr" if a.hospital == "EHBR" else "batch"))
     c.novelty_proposals = a.novelty_proposals      # not a Ctx field (config.py untouched); read with getattr
     c.filing_dir, c.filing_limit, c.filing_uid_map, c.filing_synthetic_uids, c.filing_app_bucket, c.filing_target = a.filing_dir, a.filing_limit, a.filing_uid_map, a.filing_synthetic_uids, a.filing_app_bucket, a.filing_target      # not Ctx fields; read with getattr
     c.novelty_confirm = None

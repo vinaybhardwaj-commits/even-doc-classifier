@@ -91,3 +91,10 @@ def similarity(a, b):
     if len(ta) != len(tb) and min(len(t) for t in ta + tb) > 1:      # split / joined spelling: 'Shree Devi' ~ 'Sridevi'
         score = max(score, token_sim("".join(ta), "".join(tb)))
     return round(score, 4)
+
+
+def share_token(a, names):
+    """True when any name token (len > 1) of `a` matches any token of any name in `names`: exact, phonetic, or one OCR-variant edit."""
+    ta = [t for t in N.name_tokens(a) if len(t) > 1]
+    tb = [t for n in names for t in N.name_tokens(n) if len(t) > 1]
+    return any(x == y or phon(x) == phon(y) or token_sim(x, y) >= 0.75 or (min(len(x), len(y)) >= 4 and lev(x, y) <= 1) for x in ta for y in tb)

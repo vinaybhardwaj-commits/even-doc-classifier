@@ -85,6 +85,23 @@ def _flag_info(ctx, info):
     info["misfiled_copies"] = len(f["misfiled_copies"]); info["hint_disagree_rate"] = f["hint"]["disagree_rate"]
 
 
+def _path_b(ctx, paths, res, info):
+    """EHBR only: PATH B (folder-number anchor, page-verified) next to the resolver ladder, then the A+B combine. Writes
+    resolve/pathB/{results_b,results_ab}.jsonl + summary_ab.json; never overrides results.jsonl (the ladder's own output)."""
+    if ctx.hospital != "EHBR": return
+    env, cwd = resolver_env(ctx)
+    A = os.path.abspath
+    out = ctx.p("resolve", "pathB")
+    cmd = [sys.executable, "-m", "classifier.resolver.folder_anchor", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
+           "--registry", A(paths["registry"]), "--results-a", A(res), "--out-dir", A(out), "--top-folder"]
+    with open(ctx.p("resolve", "run.log"), "a") as lg:
+        lg.write("$ " + " ".join(cmd) + "\n"); lg.flush()
+        cp = subprocess.run(cmd, env=env, cwd=cwd, stdout=lg, stderr=subprocess.STDOUT)
+    if cp.returncode != 0: raise RuntimeError(f"path B failed (rc={cp.returncode}); see {ctx.p('resolve', 'run.log')}")
+    try: info["path_b"] = json.load(open(os.path.join(out, "summary_ab.json")))
+    except (OSError, ValueError): info["path_b"] = {"error": "no summary"}
+
+
 def run(ctx):
     info = {}
     paths, counts = prepare(ctx); info.update(counts)
@@ -103,7 +120,7 @@ def run(ctx):
         except ValueError: complete = False
     if os.path.exists(res) and os.path.exists(shaf) and open(shaf).read().strip() == sig and complete:
         info["skipped"] = "inputs unchanged"
-        info["results"] = len(read_jsonl(res)); _flag_info(ctx, info); return info
+        info["results"] = len(read_jsonl(res)); _flag_info(ctx, info); _path_b(ctx, paths, res, info); return info
     env, cwd = resolver_env(ctx)
     A = os.path.abspath
     cmd = [sys.executable, "-m", "classifier.resolver", "run-batch", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
@@ -126,4 +143,5 @@ def run(ctx):
     try: info["cost_usd"] = float(json.load(open(ctx.p("resolve", "state", "cost.json"))).get("usd", 0))
     except (OSError, ValueError): pass
     _flag_info(ctx, info)
+    _path_b(ctx, paths, res, info)
     return info

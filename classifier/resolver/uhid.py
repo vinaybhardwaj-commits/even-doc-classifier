@@ -8,6 +8,7 @@ _PAIRS = {("5", "6"), ("3", "8"), ("1", "7"), ("2", "7")} | {(a, b) for a in "06
 CONFUSABLE = {}
 for a, b in list(_PAIRS):
     CONFUSABLE.setdefault(a, set()).add(b); CONFUSABLE.setdefault(b, set()).add(a)
+_AH_CANON = re.compile(r"AH\d{4}/\d{6}")
 LETTER_TO_DIGIT = {"O": "0", "I": "1", "S": "5", "B": "8"}
 
 
@@ -18,8 +19,8 @@ def parse(raw):
     s = re.sub(r"\s+", "", str(raw)).upper()
     body = N._UHID_PREFIX.sub("", s, count=1)
     if not body: return None
-    if body.startswith("AH") and len(body) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", body):
-        rest = body[2:]
+    if body.startswith("AH") and len(body) > 2 and (N.canonical_ah(body) or re.fullmatch(r"AH[A-Z0-9\-/]+", body)):
+        rest = (N.canonical_ah(body) or body)[2:]        # Altius reads are canonical AHyyyy/nnnnnn: edits reach the sequence only
         return ("AH", rest, 0) if rest else None
     fixes, out = 0, []
     for ch in body:
@@ -89,5 +90,7 @@ def equivalent(u1, u2, max_ops=2):
     if not u1 or not u2: return False
     if u1 == u2: return True
     if len(u1) != len(u2): return False
+    if _AH_CANON.fullmatch(u1) or _AH_CANON.fullmatch(u2):          # Altius: the financial year is never an OCR edit
+        if not (_AH_CANON.fullmatch(u1) and _AH_CANON.fullmatch(u2)) or u1[:7] != u2[:7]: return False
     diff = [(a, b) for a, b in zip(u1, u2) if a != b]
     return len(diff) <= max_ops and all(b in CONFUSABLE.get(a, ()) for a, b in diff)

@@ -2,7 +2,7 @@
 confirm -> R6 unresolved. Each rung records its verdict. A wrong link is worse than no link: every doubt ends at R6."""
 from collections import Counter, defaultdict
 from ..identity import match as M, normalize as N
-from . import evidence as E, score as S, config as C, family as FM
+from . import evidence as E, score as S, config as C, family as FM, newborn as NB
 from .meter import CapReached
 
 SCHEMA_KEYS = ("file", "patient_uhid", "individual_id", "admission_ip", "admission_match_by", "status", "rung", "score",
@@ -31,14 +31,15 @@ def _record(file, ev, reg, cfg, rung, cand, verdicts, flags, reasons, margin=Non
     return rec
 
 
-def r1(ev_row, reg, ev):
-    """Floor rule: identity.match.decide on the file's page identity. -> (verdict dict, Decision|None)."""
-    d = M.decide(ev_row, reg.src)
+def r1(ev_row, reg, ev, relaxed=False):
+    """Floor rule: identity.match.decide on the file's page identity. -> (verdict dict, Decision|None).
+    relaxed (EHBR profile): the page-mix check is evidence.page_conflicts(relaxed) done by the caller, not identity.family.flag_pages."""
+    d = M.decide(ev_row, reg.src, pages=[] if relaxed else None)
     return ({"linked": d.status == "linked", "reason": d.reason, "detail": d.detail}, d if d.status == "linked" else None)
 
 
 def _hard_conflict(ev, cfg, reg):
-    return E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg, ev["page_issuer"])
+    return E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg, ev["page_issuer"], relaxed=bool(cfg.get("relaxed_conflicts")))
 
 
 class Resolver:
@@ -54,12 +55,18 @@ class Resolver:
         if not f["conflict"] and f["row"].get("reads"):          # other passes show another registered patient: never an automatic link
             own = {u for u in ev["uhids"]}
             f["conflict"] = FM.other_patient_read(list(f["row"]["reads"]) + [p for i, p in enumerate(ev["pages"][1:], 1)], own, self.reg) if own else False
-        v1, dec = r1(row, self.reg, ev) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
+        if self.cfg.get("relaxed_conflicts"):          # audit: would the strict rule have blocked this file?
+            f["strict_conflict"] = bool(E.page_conflicts(ev["pages"], self.cfg["near_miss_max_ops"], self.reg, ev["page_issuer"]))
+        v1, dec = r1(row, self.reg, ev, bool(self.cfg.get("relaxed_conflicts"))) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
         if dec and dec.uhid not in ev["uhids"]:
             v1, dec = {"linked": False, "reason": "external_issuer", "detail": "UHID not printed by Even"}, None
+        f["cands"] = S.rank(ev, self.reg, self.cfg)
+        if dec:         # Altius people have a dob (age at the document date) the R1 floor rule cannot see: their hard blocks apply here too
+            c = next((c for c in f["cands"] if c["individual_id"] == dec.individual_id), None)
+            if c and any(b.startswith("ah_") for b in c["blocks"]):
+                v1, dec = {"linked": False, "reason": "name_mismatch", "detail": c["blocks"][0]}, None
         f["verdicts"]["R1"] = v1
         f["dec"] = dec
-        f["cands"] = S.rank(ev, self.reg, self.cfg)
         f["r2"] = S.r2_verdict(f["cands"], self.cfg) if not f["conflict"] else {"link": False, "reason": "mixed_identity", "top": None, "score": 0.0, "margin": 0.0}
         f["verdicts"]["R2"] = self._r2_summary(f["r2"])
 
@@ -254,8 +261,9 @@ class Resolver:
         if cand["blocks"]:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "blocked:" + cand["blocks"][0]}; return
         bad = None
-        if f["ev"]["age"] is not None and ind["age"] is not None and not cand["age_ok"]: bad = "age_mismatch"
-        if f["ev"]["sex"] and ind["gender"] in ("M", "F") and f["ev"]["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
+        evv = NB.view(f["ev"], ind, self.cfg)
+        if evv["age"] is not None and ind["age"] is not None and not cand["age_ok"]: bad = "age_mismatch"
+        if evv["sex"] and ind["gender"] in ("M", "F") and evv["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
         bad = bad or FM.check(f, ind, self.reg, fb["dates"], self.cfg)
         f["verdicts"]["FAMILY"] = {"linked": bad is None, "reason": bad or ""}
         if bad is None: f["link"] = ("FAMILY", cand)
@@ -265,6 +273,7 @@ class Resolver:
         fb = folder.get(f["batch"], {"patients": Counter(), "mixed": False})
         flags = list(f.get("flags_extra", []))
         if f["conflict"]: flags.append("mixed_pages")
+        if f.get("strict_conflict") and not f["conflict"] and f["link"]: flags.append("relaxed_conflict_ignored")
         if fb["mixed"]: flags.append("mixed_folder")
         if not f["ev"]["uhids"] and not f["ev"]["uhid_raw"]: flags.append("no_readable_uhid")
         if f["ev"]["baby"]: flags.append("baby_record")
@@ -274,6 +283,7 @@ class Resolver:
             rung, cand = f["link"]
             f["verdicts"].setdefault(rung if rung != "R4+R5" else "R5", {"linked": True})
             flags += self._flags_for(f, cand)
+            if cand.get("newborn_pages"): flags.append("newborn_in_mother_chart")
             tot = sum(fb["patients"].values())
             if tot:
                 dom, n = fb["patients"].most_common(1)[0]

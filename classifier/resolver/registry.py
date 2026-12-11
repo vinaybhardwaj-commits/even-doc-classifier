@@ -1,5 +1,6 @@
 """Registry + visits view used by the resolver. Built from rows (CSV/JSONL), no network.
-registry rows: individual_id, kx_uhid, old_kx_uhids, name, gender, age, hospital_uid [, alt_names]
+registry rows: individual_id, kx_uhid, old_kx_uhids, name, gender, age, hospital_uid [, alt_names] [, dob]
+  dob (optional, ISO date): age is then compared at the DOCUMENT date (never today); the fixed `age` column is not used for that row.
 visits rows:   uhid, encounter_id, hospital_uid, visit_type (IP|OPD|...), visit_date (or admission_date_time), discharge_date"""
 from collections import defaultdict
 from ..identity import normalize as N
@@ -18,13 +19,14 @@ class Registry:
             kx = (r.get("kx_uhid") or "").strip().upper()
             old = [x.strip().upper() for x in M._as_list(r.get("old_kx_uhids"))]
             names = [n for n in [r.get("name") or r.get("full_name") or "", *M._as_list(r.get("alt_names"))] if n]
-            ind = {"individual_id": iid, "kx_uhid": kx, "uhids": sorted({kx, *old} - {""}), "names": names,
+            dob = N.parse_date(r.get("dob"))
+            ind = {"individual_id": iid, "dob": dob, "kx_uhid": kx, "uhids": sorted({kx, *old} - {""}), "names": names,
                    "gender": str(r.get("gender") or "").strip()[:1].upper(), "age": N.parse_registry_age(r.get("age")), "age_raw": str(r.get("age") or ""), "gender_raw": str(r.get("gender") or ""),
                    "hospital_uid": r.get("hospital_uid") or "", "visits": []}
             self.inds[iid] = ind
             ind_rows.append({"individual_id": iid, "kx_uhid": kx, "old_kx_uhids": old, "name": r.get("name") or r.get("full_name") or ""})
             reg_rows.append({"uhid": kx, "patient_name": r.get("name") or r.get("full_name") or "", "gender": r.get("gender"),
-                             "age": r.get("age"), "hospital_uid": r.get("hospital_uid")})
+                             "age": None if dob else r.get("age"), "hospital_uid": r.get("hospital_uid")})
             for u in ind["uhids"]: self.by_uhid[u].append(iid)
             for n in names:
                 for t in N.name_tokens(NM.baby_parent_name(n) or n):

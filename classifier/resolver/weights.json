@@ -27,6 +27,8 @@
   "reread_pages": 0,
   "admission_single_no_date": false,
   "family": false,
+  "relaxed_conflicts": false,
+  "newborn_in_mother_chart": false,
   "family_date_slack_days": 7,
   "w": {
     "uhid_exact": 10.0,
