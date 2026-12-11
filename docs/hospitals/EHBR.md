@@ -107,3 +107,6 @@ be used to pick a patient.
 * 2026-12-11 (final): a_b_conflict rule + newborn age checked on dated pages and never on a child's own chart. A linked 595, B 251; both agree 152, A only 302,
   B only 99, neither 975, A-only links DROPPED because B refused for a contradiction 141 (age 56, other_registered_uhid 40, name_disagrees 28, sex 17); A/B disagreements 0;
   FINAL linked 553/1,669 (was 694). A links that B refuses only with page_name_disagrees (227) are kept: adding that reason would drop them too.
+* 2026-12-11 (page-name refusal narrowed): of the 227 A links B questioned only on page names, 9 are clearly another person (page_name_other_person) and are unlinked, 218 stay linked.
+  A 595, B 251; both agree 152, A only 293, B only 99, neither 975, A-only links dropped 150 (age 56, other_registered_uhid 40, name_disagrees 28, sex 17, page_name_other_person 9);
+  A/B disagreements 0; FINAL linked 544/1,669.

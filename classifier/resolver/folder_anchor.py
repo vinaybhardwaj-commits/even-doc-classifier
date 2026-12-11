@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from ..identity import normalize as N
 from ..identity import match as M
 from ..run import folders as FO
-from . import config as C, evidence as E, family as FM, score as S, names as NM, newborn as NB
+from . import config as C, evidence as E, family as FM, score as S, names as NM, newborn as NB, uhid as U
 from .registry import Registry
 
 B_AGE_TOL = 3.0
@@ -52,13 +52,40 @@ def _names(ev):
 _DOCTOR = re.compile(r"(?<![a-z])(?:dr|doctor)(?![a-z])", re.I)
 
 
+def _token_overlap(name, ind):
+    """True when any token of the page name matches any token of any registry name of the patient (exact, phonetic or one OCR-variant edit)."""
+    ta = [t for t in N.name_tokens(name) if len(t) > 1]
+    tb = [t for n in ind["names"] for t in N.name_tokens(n) if len(t) > 1]
+    return any(x == y or NM.phon(x) == NM.phon(y) or NM.token_sim(x, y) >= 0.75 or (min(len(x), len(y)) >= 4 and NM.lev(x, y) <= 1) for x in ta for y in tb)
+
+
+def _clearly_another_person(p, ind, own_ips, ev, cfg):
+    """A disagreeing page name is clearly ANOTHER PERSON when it shares no name token with the patient (phonetic/OCR variants counted as
+    shared) AND the page carries its own identity evidence: a different UHID or IP number, an age differing by > 3 y, or the opposite sex."""
+    if _token_overlap(p.get("patient_name"), ind): return False
+    u = N.normalize_uhid(p.get("uhid"))
+    if u and u not in ind["uhids"] and not any(U.equivalent(u, x, 2) for x in ind["uhids"]): return True
+    ip = N.normalize_ip(p.get("ip_number"))
+    if ip and own_ips and ip not in own_ips: return True
+    age, sex = N.parse_age_sex(p.get("age_sex"))
+    if sex and ind["gender"] in ("M", "F") and sex != ind["gender"]: return True
+    if age is not None:
+        d = N.parse_date(p.get("document_date"))
+        ok, _ = S.age_check({"age": age, "dates": [d] if d else list(ev["dates"])}, ind, cfg)
+        if ok is False: return True
+    return False
+
+
 def verify(ev, ind, reg, cfg):
     """-> {name: agree|disagree|rel_only|none, why, contra: reason|None}. Page-vs-individual checks, EVERY page (not page 1 only):
       names  every patient name (not a relationship-marker name, not a doctor) must agree with the registry name; one that does
-             not BLOCKS (`page_name_disagrees`; `name_disagrees` when none agrees); at least one must agree (a);
+             not BLOCKS this path's own link: `page_name_other_person` when that page is clearly ANOTHER PERSON (see
+             _clearly_another_person: a refusal), `page_name_disagrees` for spelling/OCR variance or partial overlap (a "cannot
+             tell"), `name_disagrees` when no page name agrees; at least one must agree (a);
       (b)    no page prints a different registered UHID;
       (c)    sex of every page that has one, and age of every page that has one at that page's document date (+-3 y)."""
-    agree = disagree = False
+    agree = False
+    disagreeing, own_ips = [], set()
     names_seen = False
     contra = None
     nb = NB.pages(ev, ind, cfg)            # the mother's newborn pages (clinical ruling): not a different patient
@@ -68,8 +95,11 @@ def verify(ev, ind, reg, cfg):
         if N.name_tokens(n):
             names_seen = True
             if not N.has_relationship(n) and not _DOCTOR.search(str(n)):
-                if any(N.name_agrees(n, rn) for rn in ind["names"]): agree = True
-                else: disagree = True
+                if any(N.name_agrees(n, rn) for rn in ind["names"]):
+                    agree = True
+                    ip = N.normalize_ip(p.get("ip_number"))
+                    if ip: own_ips.add(ip)
+                else: disagreeing.append(p)
         u = FM.read_uhid(p.get("uhid"), reg)
         if u and u in reg.known_uhids and u not in ind["uhids"]: contra = contra or "other_registered_uhid"
         age, sex = N.parse_age_sex(p.get("age_sex"))
@@ -78,7 +108,10 @@ def verify(ev, ind, reg, cfg):
             d = N.parse_date(p.get("document_date"))
             ok, _ = S.age_check({"age": age, "dates": [d] if d else list(ev["dates"])}, ind, cfg)
             if ok is False: contra = contra or "age_contradiction"
-    if disagree: nm, why = "disagree", ("page_name_disagrees" if agree else "name_disagrees")
+    own_ips |= {v["ip"] for v in ind["visits"] if v["ip"]}
+    if disagreeing:
+        other = any(_clearly_another_person(p, ind, own_ips, ev, cfg) for p in disagreeing)
+        nm, why = "disagree", ("name_disagrees" if not agree else "page_name_other_person" if other else "page_name_disagrees")
     elif agree: nm, why = "agree", ""
     else: nm, why = ("rel_only" if names_seen else "none"), ""
     return {"name": nm, "why": why, "contra": contra, "newborn": bool(nb)}
@@ -190,7 +223,7 @@ def link_b(files, ids, reg, cfg=None):
 
 # A link that B REFUSES for one of these is a conflict between two independent paths: the file is unlinked. (Reasons B gives for
 # "cannot tell" - not_in_kx, nameless_*, duplicate_*, no_identity_row, folder_not_ah_named - are not a refusal and leave A's link alone.)
-B_CONTRADICTIONS = {"age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page"}
+B_CONTRADICTIONS = {"age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page", "page_name_other_person"}
 
 
 def combine(recs_a, recs_b):

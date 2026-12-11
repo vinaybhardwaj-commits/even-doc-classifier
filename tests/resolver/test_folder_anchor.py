@@ -153,3 +153,30 @@ def test_dob_never_blanks_the_registry_age():
     assert reg.inds["q"]["age"] == 44.0                                                          # given age is kept next to the dob
     assert 41 < S.effective_age({"dates": [date(2022, 2, 10)]}, reg.inds["r"]) < 42               # no age column: age at the document date
     assert S.effective_age({"dates": []}, reg.inds["r"]) > 44                                       # no date: today, never None
+
+
+def _pgs(*pages):
+    base = lambda n, name, a, d, uhid="", ip="": {"page": n, "uhid": uhid, "ip_number": ip, "patient_name": name, "age_sex": a, "hospital": HOSP, "document_date": d}
+    r = row(pages[0][0], pages[0][1], sha="x")
+    r["pages"] = [base(i + 1, *p) for i, p in enumerate(pages)]
+    return run([("x", F1, r)])["x"]["reasons"]
+
+
+def test_disagreeing_name_is_a_refusal_only_when_clearly_another_person():
+    own = ("Meena Sample", "41/F", "2022-02-10", "", "IPNO-11")
+    # zero token overlap + the page's own identity evidence -> another person
+    assert _pgs(own, ("Syed Hussain", "41/F", "2022-02-11", "AH2223-009999", "IPNO-11")) == ["page_name_other_person"]      # a different (unregistered) UHID
+    assert _pgs(own, ("Syed Hussain", "41/F", "2022-02-11", "", "IPNO-99")) == ["page_name_other_person"]                  # a different IP number
+    # no evidence beyond the name: cannot tell
+    assert _pgs(own, ("Syed Hussain", "41/F", "2022-02-11", "", "IPNO-11")) == ["page_name_disagrees"]
+    # spelling / partial overlap stays a 'cannot tell', even with a different IP or UHID
+    assert _pgs(own, ("Meena Samples", "41/F", "2022-02-11", "AH2223-009999", "IPNO-99")) == ["page_name_disagrees"]
+    assert _pgs(own, ("Meena Rao", "41/F", "2022-02-11", "", "IPNO-99")) == ["page_name_disagrees"]                         # shares a token
+    assert _pgs(own, ("Mina Sampl", "41/F", "2022-02-11", "", "IPNO-99")) == ["page_name_disagrees"]                       # OCR variants of both tokens
+
+
+def test_other_person_refusal_unlinks_a_but_variance_does_not():
+    A = {"file": "x", "status": "linked", "individual_id": "p1", "patient_uhid": "AH2122/000417", "flags": [], "rung": "R2"}
+    mk = lambda why: {"file": "x", "sha256": "s", "status": "unlinked", "reasons": [why], "flags": [], "individual_id": None}
+    assert FA.combine([A], [mk("page_name_other_person")])[0][0]["reasons"] == ["a_b_conflict"]
+    assert FA.combine([A], [mk("page_name_disagrees")])[0][0]["status"] == "linked"
