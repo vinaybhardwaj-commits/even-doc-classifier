@@ -8,3 +8,4 @@ venv/
 .env
 *.json.key
 __pycache__/
+.bc/
