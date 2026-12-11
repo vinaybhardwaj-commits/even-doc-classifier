@@ -1,5 +1,5 @@
 import argparse, sys
-from .config import Ctx, HOSPITALS, READERS, STAGES
+from .config import Ctx, HOSPITALS, READERS, STAGES, DEFAULT_STAGES
 from . import orchestrator, catalogue_learn
 
 
@@ -12,7 +12,7 @@ def parse_readers(s):
 
 
 def parse_stages(s):
-    if not s: return list(STAGES)
+    if not s: return list(DEFAULT_STAGES)
     out = [x.strip() for x in s.split(",") if x.strip()]; bad = [x for x in out if x not in STAGES]
     if bad: raise SystemExit(f"unknown stage(s): {bad}; choose from {STAGES}")
     return [x for x in STAGES if x in out]
@@ -28,6 +28,8 @@ def build_parser():
     a.add_argument("--max-lanes-glob"); a.add_argument("--modal-ft-glob"); a.add_argument("--identity-cache"); a.add_argument("--registry"); a.add_argument("--visits")
     a.add_argument("--resolver-path"); a.add_argument("--resolver-online", action="store_true"); a.add_argument("--objects-dir"); a.add_argument("--seed-dir")
     a.add_argument("--novelty-proposals", action="store_true", help="paid Opus title proposals (needs --max-usd > 0)")
+    a.add_argument("--filing-dir", help="stage `file`: write the filing package under this local dir (dry run, no GCS access at all) instead of gs://clinical-infra-mrd-drive-mirror/filing-staging/")
+    a.add_argument("--filing-limit", type=int, help="stage `file`: only the first N files (sorted by sha256; with --filing-dir only files whose object is on local disk)")
     a.add_argument("--promote-catalogue", metavar="DEST", help="after the run, copy learned catalogue versions from <out>/catalogue into DEST (e.g. taxonomy/versions); never automatic")
     return a
 
@@ -38,6 +40,7 @@ def build_ctx(a, confirmer_factory=None):
             identity_cache=a.identity_cache, registry=a.registry, visits=a.visits, resolver_path=a.resolver_path, resolver_offline=not a.resolver_online,
             objects_dir=a.objects_dir, seed_dir=a.seed_dir)
     c.novelty_proposals = a.novelty_proposals      # not a Ctx field (config.py untouched); read with getattr
+    c.filing_dir, c.filing_limit = a.filing_dir, a.filing_limit      # not Ctx fields; read with getattr
     c.novelty_confirm = None
     if a.novelty_proposals:                         # Gemini second opinion for the Opus proposals; None when it cannot be built (novelty then makes no paid call)
         try: c.novelty_confirm = (confirmer_factory or catalogue_learn.make_gemini_confirmer)(c)

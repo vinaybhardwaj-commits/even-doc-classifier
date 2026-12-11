@@ -3,7 +3,7 @@ import importlib, json, os, time
 from .config import STAGES
 from . import ledger as LG
 
-EXTERNAL = {"read": "read_stage", "identity": "identity_stage", "resolve": "resolve_stage", "sheet": "sheet_stage", "report": "report_stage"}
+EXTERNAL = {"read": "read_stage", "identity": "identity_stage", "resolve": "resolve_stage", "sheet": "sheet_stage", "report": "report_stage", "file": "file_stage"}
 
 
 def load_state(ctx):

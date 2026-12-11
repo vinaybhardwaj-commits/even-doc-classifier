@@ -3,7 +3,7 @@ import json, os, sys
 import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from classifier.run import cli, orchestrator, sources
-from classifier.run.config import Ctx, STAGES, read_jsonl
+from classifier.run.config import Ctx, STAGES, DEFAULT_STAGES, read_jsonl
 
 SHA = lambda n: f"{n:064x}"
 RCR, BR, IN = "EVEN RACE COURSE ROAD", "EVEN BANNERGHATTA ROAD", "EVEN INDIRANAGAR"
@@ -65,7 +65,7 @@ def fake_stages(calls, fail=None):
 def test_resume_force_and_failure(tmp_path):
     calls = []; c = ctx_for(tmp_path, "x")
     ok, st = orchestrator.run(c, hooks={"stage_fns": fake_stages(calls)})
-    assert ok and calls == STAGES and all(st[s]["done"] and "at" in st[s] and st[s]["info"] == {"n": s} for s in STAGES)
+    assert ok and calls == DEFAULT_STAGES and "file" not in calls and all(st[s]["done"] and "at" in st[s] and st[s]["info"] == {"n": s} for s in DEFAULT_STAGES)      # `file` (GCS staging) runs only when named
     calls.clear(); ok, _ = orchestrator.run(c, hooks={"stage_fns": fake_stages(calls)}); assert ok and calls == []      # second run: no work
     ok, _ = orchestrator.run(c, force=["novelty", "route"], hooks={"stage_fns": fake_stages(calls)}); assert calls == ["route", "novelty"]
     # failure: recorded, stops, later stages not run, retried on the next run
