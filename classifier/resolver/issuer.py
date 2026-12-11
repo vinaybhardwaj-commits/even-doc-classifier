@@ -2,6 +2,7 @@
 (even | other_institution | unknown), plus the page's patient name / age-sex / date and whether the only name shown is a
 relative or attender. The prompt is the one that produced the 11 Dec adjudication run (do not edit casually: caches key on it)."""
 import re
+from ..identity import normalize as N
 from . import models as MD
 from .stagecache import StageCache
 
@@ -19,7 +20,9 @@ def fields_of(page):
     """One issuer-read page -> evidence fields. Only an Even-issued number becomes uhid / ip_number; page issuer is 'even'
     when any number is Even-issued, 'other_institution' when numbers exist and none is Even, else left to the printed hospital."""
     nums = [n for n in (page.get("numbers") or []) if isinstance(n, dict) and str(n.get("number") or "").strip()]
-    even = [n for n in nums if n.get("issuer") == "even"]
+    # a number labelled as someone else's (mother's MRN, attender's id) is never the patient's UHID / IP
+    own = lambda n: not N.has_relationship(n.get("label"))
+    even = [n for n in nums if n.get("issuer") == "even" and own(n)]
     out = {"page": page.get("page")}
     uh = [n for n in even if not _IP_LABEL.search(str(n.get("label") or ""))]
     ip = [n for n in even if _IP_LABEL.search(str(n.get("label") or ""))]
@@ -33,7 +36,7 @@ def fields_of(page):
     if nm: out["patient_name"] = ("C/O " + nm) if page.get("is_relative_or_attender_name") else nm
     if page.get("age_sex"): out["age_sex"] = str(page["age_sex"])
     if page.get("document_date"): out["document_date"] = str(page["document_date"])
-    out["external_numbers"] = [str(n["number"]).strip() for n in nums if n.get("issuer") != "even"]
+    out["external_numbers"] = [str(n["number"]).strip() for n in nums if n not in even]
     return out
 
 

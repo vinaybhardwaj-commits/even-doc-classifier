@@ -6,8 +6,8 @@ from ..identity import normalize as N
 
 _DIGRAPHS = [("ksh", "ks"), ("sch", "s"), ("sh", "s"), ("zh", "s"), ("ph", "f"), ("th", "t"), ("dh", "d"), ("kh", "k"),
              ("gh", "g"), ("bh", "b"), ("jh", "j"), ("ch", "c"), ("ck", "k"), ("x", "ks"), ("q", "k"), ("w", "v"), ("z", "s")]
-_BABY = re.compile(r"(?<![a-z])(?:baby|infant|newborn)(?![a-z])|(?<![a-z])b\s*[./]?\s*/\s*o(?![a-z])|(?<![a-z])b\.\s*o\.|(?<![a-z])baby\s+of", re.I)
-_SPLIT = re.compile(r"(?<![a-z])(?:baby\s+of|b\s*[./]?\s*/\s*o|b\.\s*o\.|baby|infant|newborn)(?![a-z])\.?", re.I)
+_BABY = re.compile(r"(?<![a-z])(?:baby|infant|newborn)(?![a-z])|(?<![a-z])babyof(?![a-z])|(?<![a-z])b\s*[./]?\s*/\s*o(?![a-z])|(?<![a-z])b\.\s*o\.|(?<![a-z])baby\s+of", re.I)
+_SPLIT = re.compile(r"(?<![a-z])(?:baby\s*of|b\s*[./]?\s*/\s*o|b\.\s*o\.|baby|infant|newborn)(?![a-z])\.?", re.I)
 
 
 @lru_cache(maxsize=1 << 20)

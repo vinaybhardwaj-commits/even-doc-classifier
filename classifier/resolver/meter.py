@@ -5,6 +5,9 @@ import json, os, threading
 PRICE = {"son": (2.0, 10.0, 0.10, 2.5), "opus": (4.0, 20.0, 0.20, 5.0), "gem": (0.5, 3.0, 0.5, 0.5)}
 
 
+RESERVE = {"son": 0.03, "opus": 0.05, "gem": 0.01}
+
+
 class CapReached(RuntimeError):
     pass
 
@@ -17,8 +20,9 @@ class Meter:
             try: self.cost.update(json.load(open(path)))
             except (OSError, ValueError): pass
 
-    def check(self):
-        if self.cost["usd"] >= self.cap: raise CapReached(f"USD cap {self.cap} reached")
+    def check(self, kind=None):
+        """Raise when the next call could take spend past the cap (reserve = a generous cost of one call of that kind)."""
+        if self.cost["usd"] + RESERVE.get(kind, 0.0) >= self.cap: raise CapReached(f"USD cap {self.cap} reached")
 
     def add(self, kind, inp=0, out=0, cache_read=0, cache_write=0):
         p = PRICE[kind]

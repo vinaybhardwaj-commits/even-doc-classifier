@@ -26,20 +26,17 @@ def test_batch_only_rules_off_by_default():
 
 
 # ---- conflict A: a printed UHID the normaliser cannot parse is ignored by the family check ----
-@pytest.mark.xfail(strict=True, reason="FAMILY: unparseable printed UHID (UHD- prefix) of another registered patient is not a contradiction")
 def test_family_unparseable_uhid_of_other_registered_patient_blocks():
     r = fam(idrow(uhid="UHD-200002", name="", age_sex="", sha="b"))["b"]
     assert r["rung"] != "FAMILY"
 
 
-@pytest.mark.xfail(strict=True, reason="FAMILY: a non-Even patient number + child age joins an adult folder patient (no age check)")
 def test_family_child_page_with_foreign_number_does_not_join_adult():
     r = fam(idrow(uhid="OHPU12LO1167305", name="", age_sex="3 Year(s)/Male", hospital="", date="2026-07-12", sha="b"))["b"]
     assert r["rung"] != "FAMILY"
 
 
 # ---- a model 'different' verdict must stop the folder family ----
-@pytest.mark.xfail(strict=True, reason="FAMILY runs after R4 said 'different' for the folder patient")
 def test_family_does_not_override_model_different():
     row = idrow(uhid="", name="Ramesh Kumar", age_sex="45/M", date="2026-07-12", sha="b")
     adj = lambda e, c, ctx=None: {"verdict": "different", "candidate": "UHID-100001", "reason": "child on page"}
@@ -48,12 +45,10 @@ def test_family_does_not_override_model_different():
 
 
 # ---- baby rules ----
-@pytest.mark.xfail(strict=True, reason="'Babyof X' (OCR-joined) is not recognised as a baby page")
 def test_joined_babyof_is_baby():
     assert NM.is_baby("Babyof Priya Rao") and NM.baby_parent_name("Babyof Priya Rao") == "Priya Rao"
 
 
-@pytest.mark.xfail(strict=True, reason="a relative-labelled Even number (mother's MRN) becomes the page UHID")
 def test_issuer_mother_mrn_is_not_patient_uhid():
     f = I.fields_of({"page": 1, "numbers": [{"number": "200002", "label": "MRN of Mother", "issuer": "even", "institution": "Even"}],
                      "patient_name": "Lakshmi Devi", "is_relative_or_attender_name": False})
@@ -61,7 +56,6 @@ def test_issuer_mother_mrn_is_not_patient_uhid():
 
 
 # ---- conflict B: R1/R2 link on page 1 while another read of the same file shows a different registered patient ----
-@pytest.mark.xfail(strict=True, reason="R2 ignores row['reads']: other passes show another registered patient (newborn page in mother's file)")
 def test_r2_not_automatic_when_other_reads_show_another_registered_patient():
     row = idrow(uhid="UHID-100001", name="Ramesh Kumar", sha="b", date="2026-07-12")
     row["reads"] = [{"uhid": "UHID-100001", "patient_name": "Ramesh Kumar"}, {"uhid": "UHID-200002", "ip_number": "IP-55", "patient_name": "Lakshmi Devi", "age_sex": "60/F"}]
@@ -81,7 +75,6 @@ class Cl:
         return {"usage": {}, "output": {"message": {"content": [{"text": json.dumps({"decision": "cannot_tell", "candidate_uhid": "", "reason": ""})}]}}}
 
 
-@pytest.mark.xfail(strict=True, reason="online: a cached answer without 'cands' (the 11 Dec caches) is reused for any candidate set")
 def test_online_reasks_when_cached_answer_has_no_candidate_list(tmp_path):
     co = StageCache(str(tmp_path / "opus.jsonl")); co.put("s1", {"decision": "same", "candidate_uhid": "UHID-100001", "reason": ""})
     cl = Cl()
@@ -89,7 +82,6 @@ def test_online_reasks_when_cached_answer_has_no_candidate_list(tmp_path):
     assert cl.calls == 1
 
 
-@pytest.mark.xfail(strict=True, reason="offline replay: cached answer reused although it was given for another candidate set")
 def test_offline_does_not_reuse_answer_for_other_candidates(tmp_path):
     co = StageCache(str(tmp_path / "opus.jsonl")); co.put("s1", {"decision": "same", "candidate_uhid": "UHID-100001", "reason": "", "cands": ["UHID-100001"]})
     out = AB.make_page_adjudicator(None, Meter(5), co, offline=True)({"document_dates": []}, CANDS, ctx={"sha256": "s1"})

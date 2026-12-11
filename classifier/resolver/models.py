@@ -15,10 +15,10 @@ def parse_json(t):
     return json.loads(m.group(0))
 
 
-def retry(fn, meter=None, tries=5, sleep=time.sleep):
+def retry(fn, meter=None, tries=5, sleep=time.sleep, kind=None):
     last = None
     for k in range(tries):
-        if meter: meter.check()
+        if meter: meter.check(kind)
         try: return fn()
         except CapReached: raise
         except Exception as e:
@@ -42,7 +42,7 @@ def call_bedrock(client, kind, model, system, images, text, meter, max_tokens=30
         u = r.get("usage", {})
         if meter: meter.add(kind, u.get("inputTokens", 0), u.get("outputTokens", 0), u.get("cacheReadInputTokens", 0), u.get("cacheWriteInputTokens", 0))
         return parse_json(next((x["text"] for x in r["output"]["message"]["content"] if "text" in x), ""))
-    return retry(go, meter, sleep=sleep)
+    return retry(go, meter, sleep=sleep, kind=kind)
 
 
 def gemini_client(project="clinical-infra", location="asia-south1"):
@@ -61,4 +61,4 @@ def call_gemini(client, system, images, text, meter, model=M_GEMINI, sleep=time.
         if meter: meter.add("gem", um.prompt_token_count or 0, um.candidates_token_count or 0)
         j, _ = json.JSONDecoder().raw_decode(r.text.strip())
         return j[0] if isinstance(j, list) else j
-    return retry(go, meter, sleep=sleep)
+    return retry(go, meter, sleep=sleep, kind="gem")

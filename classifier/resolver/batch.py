@@ -46,7 +46,7 @@ def build_hooks(a, state, meter):
 def run_batch(a):
     out = a.out_dir; os.makedirs(out, exist_ok=True)
     state = a.state_dir or os.path.join(out, "state"); os.makedirs(state, exist_ok=True)
-    cfg = C.load_batch(a.config)
+    cfg = C.load(a.config) if a.reviewed_defaults else C.load_batch(a.config)
     if a.no_family: cfg["family"] = False
     reg = Registry.from_files(a.registry, a.visits)
     idrows = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}

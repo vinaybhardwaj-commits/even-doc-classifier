@@ -28,7 +28,7 @@ def make_confirmer(project="clinical-infra", location="asia-south1", model=MODEL
 def make_page_confirmer(images, meter, cache=None, client=None, project="clinical-infra", location="asia-south1", model=MODEL, offline=False):
     """R5 with page images (same prompt and candidate block as R4, Gemini thinking 0). Contract as make_page_adjudicator."""
     from . import models as MD
-    from .adjudicate_bedrock import SYS_ADJ, cand_text, valid_page_reply, _to_verdict
+    from .adjudicate_bedrock import SYS_ADJ, cand_text, valid_page_reply, _to_verdict, cache_usable
     from .stagecache import StageCache
     cache = cache if cache is not None else StageCache(None)
     holder = {"c": client}
@@ -36,7 +36,7 @@ def make_page_confirmer(images, meter, cache=None, client=None, project="clinica
     def confirm(evidence, candidates, ctx=None):
         sha = (ctx or {}).get("sha256") or (ctx or {}).get("file")
         c = cache.get(sha)
-        if c is None or (not offline and c.get("cands") and c["cands"] != [x["uhid"] for x in candidates]):
+        if not cache_usable(c, [x["uhid"] for x in candidates]):
             if offline: return {"verdict": "cannot_tell", "candidate": "", "reason": "no cached answer"}
             imgs = images(sha, 6)
             if not imgs: return {"verdict": "cannot_tell", "candidate": "", "reason": "no page images"}

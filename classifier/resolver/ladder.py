@@ -51,6 +51,9 @@ class Resolver:
         row, ev = f["row"], f["ev"]
         f["verdicts"] = {}
         f["conflict"] = bool(_hard_conflict(ev, self.cfg, self.reg))
+        if not f["conflict"] and f["row"].get("reads"):          # other passes show another registered patient: never an automatic link
+            own = {u for u in ev["uhids"]}
+            f["conflict"] = FM.other_patient_read(list(f["row"]["reads"]) + [p for i, p in enumerate(ev["pages"][1:], 1)], own, self.reg) if own else False
         v1, dec = r1(row, self.reg, ev) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
         if dec and dec.uhid not in ev["uhids"]:
             v1, dec = {"linked": False, "reason": "external_issuer", "detail": "UHID not printed by Even"}, None
@@ -228,6 +231,9 @@ class Resolver:
 
     # ---- folder family ----
     def _family(self, f, fb):
+        v = f["verdicts"]
+        if f.get("cap") or any((v.get(k) or {}).get("verdict") == "different" or str((v.get(k) or {}).get("reason", "")).startswith("hook_error") for k in ("R4", "R5")):
+            v["FAMILY"] = {"linked": False, "reason": "model_said_different_or_unavailable"}; return
         if not f["batch"] or fb["mixed"] or len(fb["patients"]) != 1:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "no_single_patient_folder"}; return
         iid = next(iter(fb["patients"]))
@@ -239,7 +245,10 @@ class Resolver:
         cand = S.score_candidate(f["ev"], ind, {"sibling"}, self.cfg, sibling_agree=True)
         if cand["blocks"]:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "blocked:" + cand["blocks"][0]}; return
-        bad = FM.check(f, ind, self.reg, fb["dates"], self.cfg)
+        bad = None
+        if f["ev"]["age"] is not None and ind["age"] is not None and not cand["age_ok"]: bad = "age_mismatch"
+        if f["ev"]["sex"] and ind["gender"] in ("M", "F") and f["ev"]["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
+        bad = bad or FM.check(f, ind, self.reg, fb["dates"], self.cfg)
         f["verdicts"]["FAMILY"] = {"linked": bad is None, "reason": bad or ""}
         if bad is None: f["link"] = ("FAMILY", cand)
 

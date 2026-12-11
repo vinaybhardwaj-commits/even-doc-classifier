@@ -74,6 +74,15 @@ def cand_text(candidates, doc_dates=()):
     return "\n".join(lines) + "\nDo the pages show the same person as one of these candidates? JSON only."
 
 
+def cache_usable(c, asked):
+    """A cached answer may be reused only for the candidate set it was given for. Entries that do not record their candidates
+    are never reused. A 'same X' answer also stands for a SUBSET of the original set that still holds X (fewer alternatives)."""
+    if c is None or not c.get("cands"): return False
+    given, asked = set(c["cands"]), set(asked)
+    if given == asked: return True
+    return c.get("decision") == "same" and c.get("candidate_uhid") in asked and asked <= given
+
+
 def valid_page_reply(j): return isinstance(j, dict) and j.get("decision") in ("same", "different", "cannot_tell")
 
 
@@ -92,7 +101,7 @@ def make_page_adjudicator(images, meter, cache=None, client=None, profile=DEFAUL
     def adjudicate(evidence, candidates, ctx=None):
         sha = (ctx or {}).get("sha256") or (ctx or {}).get("file")
         c = cache.get(sha)
-        if c is None or (not offline and c.get("cands") and c["cands"] != [x["uhid"] for x in candidates]):
+        if not cache_usable(c, [x["uhid"] for x in candidates]):
             if offline: return {"verdict": "cannot_tell", "candidate": "", "reason": "no cached answer"}
             imgs = images(sha, 6)
             if not imgs: return {"verdict": "cannot_tell", "candidate": "", "reason": "no page images"}

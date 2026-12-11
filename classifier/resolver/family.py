@@ -11,6 +11,7 @@ Contradictions (all fail closed):
 Outside-hospital documents never join by folder (they need R4+R5 with name, age, sex and date). A folder also counts as
 mixed when ANY of its files prints a registered Even UHID of a different patient, even if that file did not link by itself.
 Reads: row['reads'] (alternative reads of the same pages, e.g. earlier passes) if given, else the evidence pages."""
+import re
 from datetime import timedelta
 from ..identity import normalize as N
 from . import names as NM, uhid as U
@@ -23,6 +24,29 @@ def name_ok(a, b):
     return any(NM.lev(x, y) <= 1 for x in ta for y in tb)
 
 
+def read_uhid(raw, reg):
+    """Normalised UHID of a printed read; a misprint the normaliser rejects ('UHD-123456') falls back to its digit run when
+    that run is a registered UHID, so an unparseable number of another patient is still seen."""
+    u = N.normalize_uhid(raw)
+    if u or not raw: return u
+    m = re.search(r"(\d{5,})", str(raw))
+    return ("UHID-" + m.group(1)) if m and ("UHID-" + m.group(1)) in reg.known_uhids else None
+
+
+def other_patient_read(reads, own_uhids, reg):
+    """True when a read prints a registered Even UHID of ANOTHER patient AND that read's name or IP number belongs to that
+    patient (a bare registered UHID may be a misread). Used to keep R1/R2 from linking a file that holds two patients."""
+    for r in reads:
+        u = read_uhid(r.get("uhid"), reg)
+        if not u or u in own_uhids or u not in reg.known_uhids or U.equivalent(u, next(iter(own_uhids), ""), 2) and not r.get("ip_number"): continue
+        inds = [reg.inds[i] for i in reg.by_uhid[u]]
+        n = r.get("patient_name") or ""
+        ip = N.normalize_ip(r.get("ip_number"))
+        if (n and not N.has_relationship(n) and any(name_ok(n, nm) for x in inds for nm in x["names"])) or (ip and any(v["ip"] == ip for x in inds for v in x["visits"])):
+            return True
+    return False
+
+
 def check(f, folder_ind, reg, folder_dates, cfg):
     """-> contradiction reason or None. f: ladder file state; folder_ind: registry individual of the folder patient."""
     ev, row = f["ev"], f["row"]
@@ -31,7 +55,7 @@ def check(f, folder_ind, reg, folder_dates, cfg):
     bad = None
     for i, r in enumerate(reads):
         issuer = ev["page_issuer"].get(i) if reads is ev["pages"] else "even"
-        ru = N.normalize_uhid(r.get("uhid")) if issuer == "even" else None
+        ru = read_uhid(r.get("uhid"), reg) if issuer == "even" else None
         n = r.get("patient_name") or ""
         if ru and ru not in folder_ind["uhids"]:
             other = reg.by_uhid.get(ru) and any(name_ok(n, nm) for iid in reg.by_uhid[ru] for nm in reg.inds[iid]["names"])
