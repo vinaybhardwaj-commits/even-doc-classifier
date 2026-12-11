@@ -14,12 +14,14 @@ FIELDS_PROMPT = (
  'dates as written (dd/mm/yyyy where possible); drug_names are medicine names written on the page. Use null / [] if absent. Do not guess.')
 
 BEDROCK_IDS = {"opus": "global.anthropic.claude-opus-5-5", "sonnet": "global.anthropic.claude-sonnet-5-5", "qwen3vl": "qwen.qwen3-vl-235b-a22b"}
-VERTEX_IDS = {"gflash": "gemini-3.5-flash"}
+VERTEX_IDS = {"gflash": "gemini-3.5-flash", "gpro": "gemini-3.5-pro"}
+VERTEX_LOC = {"gflash": "asia-south1", "gpro": "global"}  # gpro: only if available in global
 ENGINE_NAMES = ["gflash", "opus", "sonnet", "qwen3vl"]
 # Engines checked and unavailable (reported by bench.availability): gemini-3.5-pro (404 in asia-south1/asia-southeast1), Textract (AccessDenied), Mistral OCR (not on Bedrock), Document AI (no processor).
 
 class Engine:
     name = "base"
+    raw = False  # True: engine gets the original page bytes (PNG), not the resized jpeg
     def call(self, jpeg, prompt):  # -> (text, in_tok, out_tok)
         raise NotImplementedError
     def run(self, jpeg, prompt=TRANSCRIBE_PROMPT, retries=3):
@@ -53,8 +55,8 @@ class Bedrock(Engine):
         u = r.get("usage", {}); return text, u.get("inputTokens", 0), u.get("outputTokens", 0)
 
 class Gemini(Engine):
-    def __init__(self, name="gflash", location="asia-south1", client=None):
-        self.name = name; self.model = VERTEX_IDS[name]
+    def __init__(self, name="gflash", location=None, client=None):
+        self.name = name; self.model = VERTEX_IDS[name]; location = location or VERTEX_LOC[name]
         if client is None:
             from google import genai
             client = genai.Client(vertexai=True, project="clinical-infra", location=location)
@@ -81,12 +83,12 @@ def fitz_text(data, kind="png"):
 
 class Fitz(Engine):
     """FITZ alone. Takes the original page bytes (PNG), not the resized jpeg."""
-    name = "fitz"
+    name = "fitz"; raw = True
     def call(self, data, prompt): return fitz_text(data), 0, 0
 
 class DocAI(Engine):
     """Google Document AI OCR (location us, allowed by orchestrator 2026-12-11). Needs env DOCAI_PROCESSOR_ID. Cost: $1.50/1000 pages list (unverified)."""
-    name = "docai"
+    name = "docai"; raw = True
     def __init__(self, processor_id=None, location="us", client=None):
         import os
         self.pid = processor_id or os.environ.get("DOCAI_PROCESSOR_ID"); self.loc = location; self._c = client
@@ -97,13 +99,13 @@ class DocAI(Engine):
         c, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"]); c.refresh(r.Request())
         u = f"https://{self.loc}-documentai.googleapis.com/v1/projects/clinical-infra/locations/{self.loc}/processors/{self.pid}:process"
         x = requests.post(u, headers={"Authorization": "Bearer " + c.token}, timeout=120,
-                          json={"rawDocument": {"content": base64.b64encode(data).decode(), "mimeType": "image/jpeg"}})
+                          json={"rawDocument": {"content": base64.b64encode(data).decode(), "mimeType": "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"}})
         x.raise_for_status(); return x.json()["document"].get("text", ""), 0, 0
 
 class EvenProd(Engine):
     """EVEN_PROD baseline: FITZ text layer when present, else Document AI OCR."""
-    name = "even_prod"
-    def __init__(self, docai, fitz_fn=None): self.docai = docai; self.fitz = fitz_fn or (lambda d: fitz_text(d, "jpeg"))
+    name = "even_prod"; raw = True
+    def __init__(self, docai, fitz_fn=None): self.docai = docai; self.fitz = fitz_fn or (lambda d: fitz_text(d, "png" if d[:4] == b"\x89PNG" else "jpeg"))
     def call(self, data, prompt):
         t = self.fitz(data)
         return (t, 0, 0) if t.strip() else self.docai.call(data, prompt)

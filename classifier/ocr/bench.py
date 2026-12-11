@@ -24,4 +24,6 @@ def run(engine, task="text", workers=6, limit=None, outdir=None, ids=None, loade
 if __name__ == "__main__":
     task, name = sys.argv[1], sys.argv[2]
     w = int(sys.argv[3]) if len(sys.argv) > 3 else 6; lim = int(sys.argv[4]) if len(sys.argv) > 4 else None
-    print(name, task, "errors/total", run(engines.make(name), task, w, lim), flush=True)
+    eng = engines.make(name)
+    raw = lambda i: open(os.path.join(PAGES, i + ".png"), "rb").read()
+    print(name, task, "errors/total", run(eng, task, w, lim, loader=raw if eng.raw else page_jpeg), flush=True)

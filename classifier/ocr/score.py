@@ -6,6 +6,7 @@ from .bench import sample_ids
 
 # USD per 1M tokens (input, output). UNVERIFIED list-price assumptions -- edit before quoting cost externally.
 PRICES = {"gflash": (0.30, 2.50), "opus": (5.0, 25.0), "sonnet": (3.0, 15.0), "qwen3vl": (0.53, 2.66)}
+PAGE_PRICE = {"docai": 0.0015, "even_prod": 0.0015}  # USD/page, unverified list price (Document AI Enterprise OCR $1.50/1000 pages)
 OUTDIR = lambda: os.path.join(WORK, "out")
 
 def mean(xs):
@@ -19,7 +20,7 @@ def score_engine(name, ref, text, fields_ref, strata, prices=PRICES):
         s = strata[i]; hyp = r["text"]
         row = {"cer": metrics.cer(hyp, ref[i]), "wer": metrics.wer(hyp, ref[i]), "kn": metrics.kannada_cer(hyp, ref[i]),
                "layout": metrics.row_preservation(hyp, ref[i]), "lat": r.get("latency_s"),
-               "cost": (r.get("in_tok", 0) * prices.get(name, (0, 0))[0] + r.get("out_tok", 0) * prices.get(name, (0, 0))[1]) / 1e6}
+               "cost": PAGE_PRICE.get(name, 0) + (r.get("in_tok", 0) * prices.get(name, (0, 0))[0] + r.get("out_tok", 0) * prices.get(name, (0, 0))[1]) / 1e6}
         fh = metrics.field_hits(fields_ref.get(i) or {}, hyp); row["fh"], row["ft"] = fh
         for k in (s, "ALL"): by.setdefault(k, []).append(row)
     out = {}
