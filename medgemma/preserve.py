@@ -1,0 +1,61 @@
+"""Preserve a trained adapter: manifest.json + rclone --checksum copy to box:tailnet-box/models/medgemma-mrd/<round>-<variant>/ (never weights in git).
+usage: preserve.py <name> (e.g. e4b-v1)  [--dir ADAPTER_DIR] [--no-upload]
+Reads: results/MEDGEMMA-2026-12-11.md (bench), ~/rcr/medgemma/train*/ (data), Modal volume hub snapshots (exact HF revisions)."""
+import sys, os, json, hashlib, subprocess, re, glob, time, argparse
+HOME = os.path.expanduser("~"); WT = os.path.join(HOME, "wt/medgemma-mrd-build")
+RCLONE = ["rclone", "--config", HOME + "/.config/tailnet-box/rclone.conf"]
+REMOTE = "box:tailnet-box/models/medgemma-mrd"
+BASE = {"e4b": ("google/medgemma-2-E4B-it", "394ee9f08c07a240872abc64a7b63e0bb8cbc13b"),
+        "26b": ("google/medgemma-2-26B-A4B-it", "7b3cfd24a9016d61812993108993b225c840f38e"),
+        "ctl": ("google/gemma-4-E4B-it", "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c")}
+SETS = {"v1": ("train", 1), "v2": ("train2", 2), "v3": ("train3", 3)}
+BENCH = {"e4b-v1": "ft_e4b", "26b-v1": "ft_26b", "ctl-v1": "ft_ctl", "e4b-v2": "ft_e4b_v2", "e4b-v3": "ft_e4b_v3", "26b-v3": "ft_26b_v3"}
+EPOCHS = {"e4b-v1": 2, "ctl-v1": 2, "26b-v1": 1, "e4b-v2": 1, "e4b-v3": 1, "26b-v3": 1}
+LICENCES = {"kn Wikipedia": "CC BY-SA 4.0", "Nayana OCR corpus 2025 (Kannada)": "CC BY-NC-4.0; used on owner's instruction 11 Dec 2026; commercial-use permission from Cognitive Lab pending",
+            "Mozhi (darknight054/indic-mozhi-ocr)": "licence unstated; used on owner's instruction 11 Dec 2026", "KannadaLit4NLP": "CC BY 4.0",
+            "EHRC/EHBR scanned records, Opus/Sonnet teacher transcriptions": "Even-internal patient data (approved by Dr Bhardwaj), stays on t4/Modal/R2"}
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+    return h.hexdigest()
+def bench(name):
+    eng = BENCH.get(name); out = {}
+    if not eng: return out
+    sec = None
+    for l in open(f"{WT}/results/MEDGEMMA-2026-12-11.md"):
+        m = re.match(r"### (OCR: \w+|Extraction: \w+)", l)
+        if m: sec = m.group(1); continue
+        c = [x.strip() for x in l.strip().strip("|").split("|")]
+        if sec and c and c[0] in (eng, "sonnet", "opus"): out.setdefault(sec, {})[c[0] if c[0] != eng else "this_model"] = c[1:]
+    return out
+def data_card(setname):
+    d = f"{HOME}/rcr/medgemma/{SETS[setname][0]}"; tr = [json.loads(l) for l in open(d + "/train.jsonl")]; va = [json.loads(l) for l in open(d + "/val.jsonl")]
+    by = {}
+    for r in tr:
+        if r["task"] == "read": by[r.get("stratum")] = by.get(r.get("stratum"), 0) + 1
+    h = lambda rows: hashlib.sha256("\n".join(sorted(r["id"] for r in rows)).encode()).hexdigest()
+    files = lambda rows: len({r.get("file") for r in rows})
+    return {"set": setname, "train_examples": len(tr), "train_read_pages": sum(by.values()), "train_extract_examples": len(tr) - sum(by.values()), "read_pages_by_stratum": by,
+            "val_examples": len(va), "train_files": files(tr), "val_files": files(va), "train_ids_sha256": h(tr), "val_ids_sha256": h(va),
+            "split": "by source file sha; every OCR-bench and docs-api-bench file excluded (verified at build)", "sources": ["EHRC/EHBR scanned records, Opus/Sonnet teacher transcriptions"] +
+            (["Max-lane teacher pages (charts, handwriting, Kannada)"] if setname == "v3" else []), "licences": {k: LICENCES[k] for k in ["EHRC/EHBR scanned records, Opus/Sonnet teacher transcriptions"]}}
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("name"); ap.add_argument("--dir"); ap.add_argument("--no-upload", action="store_true"); a = ap.parse_args()
+    key, ver = a.name.rsplit("-", 1); rnd = int(ver[1:]); setname = ver
+    d = a.dir or f"/tmp/claude-1000/s/071566005147/scratchpad/ad2/{a.name}"
+    files = {os.path.relpath(p, d): {"sha256": sha(p), "bytes": os.path.getsize(p)} for p in sorted(glob.glob(d + "/**/*", recursive=True)) if os.path.isfile(p)}
+    cfg = json.load(open(d + "/adapter_config.json")); bid, rev = BASE[key]
+    commit = subprocess.run(["git", "-C", WT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    man = {"name": a.name, "round": rnd, "variant": key, "created": time.strftime("%Y-%m-%d"), "base_model": bid, "base_revision": rev, "adapter_files": files,
+           "lora": {"r": cfg.get("r"), "alpha": cfg.get("lora_alpha"), "dropout": cfg.get("lora_dropout"), "target_modules": cfg.get("target_modules")},
+           "hyperparameters": {"epochs": EPOCHS[a.name], "lr": 1e-4, "schedule": "cosine", "grad_accum": 16, "batch": 1, "max_len": 5000, "loss": "assistant tokens only", "gpu": "H100 (26B: gradient checkpointing)", "nan_guard": True},
+           "data_card": data_card(setname), "bench_vs_sonnet_opus": bench(a.name), "modal_app": "mrd-medgemma-train (train_lora.py)", "git_commit": commit, "branch": "medgemma-mrd-build",
+           "r2_path": f"{REMOTE}/{rnd}-{key}/"}
+    json.dump(man, open(d + "/manifest.json", "w"), indent=1, ensure_ascii=False)
+    if a.no_upload: return
+    dst = f"{REMOTE}/{rnd}-{key}/"
+    subprocess.run(RCLONE + ["copy", "--checksum", d, dst], check=True)
+    r = subprocess.run(RCLONE + ["check", "--one-way", d, dst], capture_output=True, text=True); print(a.name, "->", dst, "check rc", r.returncode, r.stderr[-150:])
+    print(subprocess.run(RCLONE + ["size", dst], capture_output=True, text=True).stdout.strip())
+main()
