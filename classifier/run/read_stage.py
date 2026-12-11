@@ -2,7 +2,7 @@
 Writes ctx.read_out (append-only readextract schema), ctx.read_pending (rewritten atomically) and ctx.read_summary."""
 import json, os
 from classifier.readextract import pipeline
-from . import readers
+from . import readers, ledger as LG
 from .config import read_jsonl, write_jsonl_atomic
 
 
@@ -67,12 +67,14 @@ def run(ctx, runner_factory=None):
         if ctx.max_usd and ctx.max_usd > 0:
             if rest:
                 from classifier.readextract.cost import CostMeter, Limiter
-                meter, lim = CostMeter(ctx.max_usd, pipeline.prior_spend(ctx.read_out)), Limiter(24)
+                led = LG.sync(ctx)      # whole-run ledger: the reader's cap is what the run has left, not the full --max-usd
+                meter, lim = CostMeter(led.cap, led.spent()), Limiter(24)
                 runner = (runner_factory or default_runner_factory)(ctx, meter, lim)
                 files = {next(p for p in pages if p["id"] == i).get("sha256") for i in rest}
                 sub = [{**p, "file": p.get("sha256")} for p in pages if p.get("sha256") in files]
                 res = runner.run(sub, {p["id"]: p.get("form_code") for p in sub})
                 summary["readers"]["bedrock"] = {"status": "ok", "pages_requested": len(rest), "result": res}
+                LG.sync(ctx, led)       # charge what the readers wrote to reads.jsonl
                 reason = "bedrock_incomplete"
             else:
                 summary["readers"]["bedrock"] = {"status": "ok", "pages_requested": 0}

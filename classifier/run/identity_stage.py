@@ -1,6 +1,7 @@
 """identity stage: build ctx.identity_jsonl (classifier.identity.extract schema) from reads, cache, then (capped) Gemini extract."""
 import json, os, subprocess, sys
 from .config import read_jsonl, write_jsonl_atomic
+from . import ledger as LG
 
 GEMINI_USD_PER_PAGE = 0.002
 FIELDS = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date")
@@ -54,16 +55,8 @@ def rows_from_reads(path):
 
 
 def spent_usd(ctx):
-    s = 0.0
-    try:
-        j = json.load(open(ctx.read_summary))
-        s += float(j.get("cost_usd", j.get("usd", j.get("total_cost_usd", 0))) or 0)
-    except (OSError, ValueError, TypeError): pass
-    try:
-        st = json.load(open(ctx.state))
-        s += float(((st.get("identity") or {}).get("info") or {}).get("cost_usd", 0) or 0)
-    except (OSError, ValueError, TypeError): pass
-    return s
+    """Spend of the run so far, from the one ledger, excluding the resolver's own cost (the resolver keeps its own resumable cost.json)."""
+    return sum(v for k, v in LG.sync(ctx).by_stage().items() if k != "resolve")
 
 
 def resolver_env(ctx):
@@ -103,7 +96,7 @@ def run(ctx):
     if todo and ctx.max_usd > 0 and not ctx.resolver_offline:
         npages = {}
         for p in read_jsonl(ctx.pages_jsonl): npages[p["sha256"]] = npages.get(p["sha256"], 0) + 1
-        budget = ctx.max_usd - spent_usd(ctx)
+        led = LG.sync(ctx); budget = led.remaining()      # whole-run ledger, not the full --max-usd
         pick, est = [], 0.0
         for s in todo:
             c = max(npages.get(s, 5), 1) * GEMINI_USD_PER_PAGE
@@ -121,7 +114,7 @@ def run(ctx):
             for r in read_jsonl(outp):
                 if r.get("sha256") in pick and "error" not in r:
                     out[r["sha256"]] = r; info["from_extract"] += 1
-            info["cost_usd"] = round(est, 4)
+            info["cost_usd"] = round(est, 4); led.charge("identity", est, estimate=True, note=f"{len(pick)} files")
             if cp.returncode != 0: ctx.log(f"identity: extract exited {cp.returncode}, see identity/extract.log")
     info["no_identity"] = [s for s in shas if s not in out]
     write_jsonl_atomic(ctx.identity_jsonl, [out[s] for s in out])

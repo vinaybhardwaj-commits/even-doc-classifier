@@ -1,20 +1,23 @@
 """Catalogue learning per hospital (Addendum-1 item 3). Unknown printed titles -> Opus proposal + independent Gemini confirmation ->
 agreed ones land in a NEW catalogue version file (never an old one, never taxonomy/form_catalogue.csv). Disagreements -> novelty/unresolved.json.
 Network only via injected callables; nothing is called unless ctx.max_usd > 0 and ctx.novelty_proposals."""
-import contextlib, csv, datetime, json, os, re, sys
+import contextlib, csv, datetime, json, os, re, shutil, sys
 from .config import read_jsonl, write_jsonl_atomic
+from . import ledger as LG
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))   # flat modules (title_map) live in classifier/
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 BASE_CSV = os.path.join(REPO, "taxonomy", "form_catalogue.csv")
 BASE_LABEL = "v1.3"
-REPO_VERSIONS = os.path.join(REPO, "taxonomy", "versions")
+REPO_VERSIONS = os.path.join(REPO, "taxonomy", "versions")      # only ever written by promote(), on request
 MIN_PAGES = 3
 NON_FORM = {"SEPARATOR_OR_NON_RECORD", "BLANK_OR_STRUCK_THROUGH", "NOT_A_FORM_TITLE"}
 _VER = re.compile(r"^form_catalogue_v1\.(\d+)\.csv$")
 
 
-def catalogue_dir(ctx): return getattr(ctx, "catalogue_dir", None) or REPO_VERSIONS
+def catalogue_dir(ctx):
+    """Learned versions live under <out>/catalogue; the repo taxonomy is only read (v1.3 base) and only written by promote()."""
+    return getattr(ctx, "catalogue_dir", None) or ctx.p("catalogue")
 
 
 def versions(d):
@@ -78,9 +81,12 @@ def collect(ctx, C, P):
 
 
 class Meter:
-    def __init__(self, cap): self.cap, self.spent = float(cap or 0), 0.0
-    def room(self): return self.spent < self.cap
-    def add(self, usd): self.spent = round(self.spent + (usd or 0), 6)
+    """Spend of this stage; with a ledger, room is what the whole run has left and every add is charged to the ledger."""
+    def __init__(self, cap, led=None, stage="novelty"): self.cap, self.spent, self.led, self.stage = float(cap or 0), 0.0, led, stage
+    def room(self): return self.led.remaining() > 0 if self.led else self.spent < self.cap
+    def add(self, usd):
+        usd = usd or 0; self.spent = round(self.spent + usd, 6)
+        if self.led and usd > 0: self.led.charge(self.stage, usd)
 
 
 def _code(s): return re.sub(r"[^A-Z0-9]+", "_", (s or "").upper()).strip("_")
@@ -182,28 +188,85 @@ def write_version(ctx, agreed, base_path=None):
     return {"version": label, "path": path, "from": prev_label, "added_variants": added_v, "added_forms": added_f}
 
 
+def stale_pages(ctx):
+    """True when some page carries a catalogue_version older than the active (newest) version, e.g. a run killed between write_version and reclassify."""
+    path, label = active(ctx)
+    if path == BASE_CSV: return False
+    n = int(label.split(".")[1])
+    for r in read_jsonl(ctx.pages_jsonl):
+        m = re.match(r"^v1\.(\d+)$", str(r.get("catalogue_version") or ""))
+        if not m or int(m.group(1)) < n: return True
+    return False
+
+
 def learn(ctx, C, P, client=None, confirm=None, images=None):
-    """Whole step: collect, (paid) propose + confirm, write new version, reclassify. -> info dict (also saved to novelty/learned.json)."""
+    """Whole step: collect, (paid) propose + confirm, write new version, reclassify (also pages left on an older version by an interrupted run). -> info dict (also saved to novelty/learned.json)."""
     groups = collect(ctx, C, P)
     info = {"hospital": ctx.hospital, "groups": len(groups), "version_used": active(ctx)[1], "new_version": None, "unresolved": 0, "usd": 0.0}
     paid = ctx.max_usd > 0 and getattr(ctx, "novelty_proposals", False)
     unresolved = []
-    if paid and groups and client is not None:
+    confirm = confirm or getattr(ctx, "novelty_confirm", None)
+    if paid and groups and confirm is None:
+        # fail before spending: an Opus proposal nobody can confirm is wasted money (every title would end no_confirmer)
+        unresolved = [{"title": "*", "groups": len(groups), "pages": sum(len(v[0]) for v in groups.values()), "reason": "no_confirmer"}]
+    elif paid and groups and client is not None:
         pages = C.page_ids(P.pages)
         images = images or (lambda ids: [(C.jpeg_for_model(pages[i]), "jpeg") for i in ids])
-        confirm = confirm or getattr(ctx, "novelty_confirm", None)
-        rows = _rows(active(ctx)[0])[0]; meter = Meter(ctx.max_usd)
+        rows = _rows(active(ctx)[0])[0]; led = LG.sync(ctx); meter = Meter(ctx.max_usd, led)
         agreed, unresolved = propose_all(ctx, groups, client, confirm, images, rows, meter, ctx.log)
         info["usd"] = meter.spent
         ver = write_version(ctx, agreed)
         if ver:
             info["new_version"] = ver; info["reclassified"] = reclassify(ctx, ver["path"])
     elif groups: unresolved = [{"title": t, "pages": len(v[0]), "reason": "not_requested"} for t, v in sorted(groups.items())]
+    if not info["new_version"] and stale_pages(ctx):
+        path, label = active(ctx); info["reclassified"] = reclassify(ctx, path); info["resumed_reclassify"] = label
     info["unresolved"] = len([u for u in unresolved if u["reason"] != "not_requested"])
     for u in unresolved: u["hospital"] = ctx.hospital
     json.dump(unresolved, open(unresolved_path(ctx), "w"), indent=1)
     json.dump(info, open(ctx.p("novelty", "learned.json"), "w"), indent=1)
     return info
+
+
+def promote(ctx, dest):
+    """Explicit, reviewed step: copy this run's learned catalogue versions (and CHANGELOG) into dest, e.g. <repo>/taxonomy/versions. Never overwrites a different existing version. -> [copied file names]."""
+    src = catalogue_dir(ctx); os.makedirs(dest, exist_ok=True); copied = []
+    for _, p in versions(src):
+        t = os.path.join(dest, os.path.basename(p))
+        if os.path.exists(t):
+            if open(t, "rb").read() != open(p, "rb").read(): raise SystemExit(f"promote: {t} exists with different content; not overwriting")
+            continue
+        shutil.copyfile(p, t); copied.append(os.path.basename(p))
+    log = os.path.join(src, "CHANGELOG.md")
+    if copied and os.path.exists(log):
+        with open(os.path.join(dest, "CHANGELOG.md"), "a", encoding="utf-8") as f: f.write(open(log, encoding="utf-8").read())
+    return copied
+
+
+def make_gemini_confirmer(ctx=None, project="clinical-infra", region="asia-south1", client_factory=None):
+    """Independent second opinion for a title group: Gemini on Vertex, same call pattern as pipeline.backends title_call. -> confirm(title, images, codes, rows) -> (proposal dict, est usd).
+    The client is built lazily on first use; returns None when google.genai is not importable (callers then must not pay for Opus proposals)."""
+    if client_factory is None:
+        import importlib.util
+        try:
+            if importlib.util.find_spec("google.genai") is None: return None
+        except (ImportError, ValueError): return None
+    box = {}
+    def confirm(title, images, codes, rows):
+        from classifier.novelty import propose as PR
+        import v3_readers
+        if "c" not in box:
+            if client_factory: box["c"] = client_factory()
+            else:
+                from google import genai; from google.genai import types
+                box["c"] = (genai.Client(vertexai=True, project=project, location=region, http_options=types.HttpOptions(timeout=90_000)), types)
+        c, types = box["c"]
+        parts = [types.Part.from_bytes(data=b, mime_type=f"image/{f}") for b, f in images[:PR.MAX_SAMPLES]]
+        prompt = PR.system_blocks(rows)[0]["text"] + f"\n{len(parts)} sample page(s) of one cluster. Panel guesses (code: votes): " + json.dumps(codes, sort_keys=True) + ". JSON only."
+        r = c.models.generate_content(model=v3_readers.MODELS["gemini"], contents=parts + [prompt],
+                                      config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0))
+        return PR.parse(r.text), LG.EST["confirm_call"]
+    return confirm
 
 
 def unresolved_path(ctx):

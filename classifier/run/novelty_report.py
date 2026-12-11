@@ -1,7 +1,7 @@
 """Stage `novelty`: unknown printed titles grouped with counts, samples, vendors. Never edits the catalogue."""
 import collections, json, os
 from .config import read_jsonl
-from . import catalogue_learn, learning
+from . import catalogue_learn, learning, ledger as LG
 
 
 def run(ctx, backends=None, confirm=None, images=None, client=None, **_):
@@ -9,8 +9,9 @@ def run(ctx, backends=None, confirm=None, images=None, client=None, **_):
     P = C.Paths(ctx.work, ctx.hospital)
     vendor = {r["sha256"]: r.get("vendor") for r in read_jsonl(ctx.ingest_manifest)}
     asked = ctx.max_usd > 0 and getattr(ctx, "novelty_proposals", False)
-    prop = None
-    if asked:
+    confirmer = confirm or getattr(ctx, "novelty_confirm", None)
+    # build the paid Opus client only when there is money left in the run ledger and a confirmer to pair it with
+    if asked and client is None and confirmer is not None and LG.sync(ctx).remaining() > 0:
         from .classify import make_backends
         be = backends or make_backends(ctx, paid=True)
         client = client or be.proposal_client()

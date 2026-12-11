@@ -114,3 +114,57 @@ def test_classify_uses_latest_version(tmp_path):
     info = classify.run_classify(c)
     assert info["catalogue_version"] == "v1.4"
     rows = read_jsonl(c.pages_jsonl); assert {r["catalogue_version"] for r in rows} == {"v1.4"} and {r["form_code"] for r in rows} == {"ZZ_NEW_FORM"}
+
+
+def test_default_catalogue_dir_is_under_out_and_promote_is_explicit(tmp_path):
+    c = mkctx(tmp_path); del c.catalogue_dir
+    assert CL.catalogue_dir(c) == c.p("catalogue")
+    novelty_report.run(c, client=FakeOpus(new_reply()), confirm=lambda *a: new_reply(), images=imgs)
+    assert os.path.exists(os.path.join(c.out, "catalogue", "form_catalogue_v1.4.csv")) and not os.path.exists(os.path.join(CL.REPO_VERSIONS, "form_catalogue_v1.4.csv"))
+    dest = str(tmp_path / "promoted")
+    assert CL.promote(c, dest) == ["form_catalogue_v1.4.csv"] and os.path.exists(os.path.join(dest, "CHANGELOG.md"))
+    assert CL.promote(c, dest) == []                                              # idempotent
+    open(os.path.join(dest, "form_catalogue_v1.4.csv"), "a").write("x")
+    with pytest.raises(SystemExit): CL.promote(c, dest)                          # never overwrites a different version
+
+
+def test_no_confirmer_means_no_opus_call_and_one_record(tmp_path):
+    c = mkctx(tmp_path); opus = FakeOpus(new_reply()); c.novelty_confirm = None
+    info = novelty_report.run(c, client=opus, images=imgs)
+    assert opus.calls == 0 and info["unresolved"] == 1 and info["usd"] == 0
+    u = json.load(open(os.path.join(c.out, "novelty", "unresolved.json"))); assert [x["reason"] for x in u] == ["no_confirmer"]
+
+
+def test_rerun_reclassifies_stale_pages_even_without_groups_and_is_idempotent(tmp_path):
+    from classifier.run.config import write_jsonl_atomic
+    c = mkctx(tmp_path)
+    write_jsonl_atomic(c.pages_jsonl, [{"id": SHA(i) + "_0000", "sha256": SHA(i), "page": 0, "decided_by": "pending_model", "form_code": None} for i in range(1, 5)])
+    novelty_report.run(c, client=FakeOpus(new_reply()), confirm=lambda *a: new_reply(), images=imgs)
+    rows = read_jsonl(c.pages_jsonl)
+    for r in rows: r.update(form_code=None, decided_by="pending_model", catalogue_version="v1.3")      # as if the process died before the reclassify wrote
+    write_jsonl_atomic(c.pages_jsonl, rows)
+    opus = FakeOpus(new_reply()); info = novelty_report.run(c, client=opus, confirm=lambda *a: new_reply(), images=imgs)
+    assert opus.calls == 0 and info["new_version"] is None
+    assert {r["form_code"] for r in read_jsonl(c.pages_jsonl)} == {"ZZ_NEW_FORM"} and {r["catalogue_version"] for r in read_jsonl(c.pages_jsonl)} == {"v1.4"}
+    before = open(c.pages_jsonl).read(); novelty_report.run(c, client=opus, confirm=lambda *a: new_reply(), images=imgs); assert open(c.pages_jsonl).read() == before
+
+
+def test_novelty_spend_goes_to_the_run_ledger(tmp_path):
+    from classifier.run import ledger as LG
+    c = mkctx(tmp_path); novelty_report.run(c, client=FakeOpus(new_reply()), confirm=lambda *a: (new_reply(), 0.5), images=imgs)
+    assert LG.for_ctx(c).by_stage()["novelty"] >= 0.5
+
+
+def test_gemini_confirmer_uses_injected_client_and_estimates_cost(tmp_path):
+    seen = {}
+    class Types:
+        class Part:
+            @staticmethod
+            def from_bytes(data, mime_type): return ("part", mime_type)
+        class GenerateContentConfig:
+            def __init__(self, **k): seen["cfg"] = k
+    class Models:
+        def generate_content(self, model, contents, config): seen["n"] = len(contents); return type("R", (), {"text": json.dumps(new_reply())})()
+    conf = CL.make_gemini_confirmer(client_factory=lambda: (type("C", (), {"models": Models()})(), Types))
+    rows = CL._rows(CL.BASE_CSV)[0]; d, usd = conf("T", [(b"x", "jpeg")] * 2, {"A": 1}, rows)
+    assert d["decision"] == "new" and usd > 0 and seen["n"] == 3 and seen["cfg"]["temperature"] == 0

@@ -139,3 +139,16 @@ def test_bedrock_only_uncovered_and_budget_cap(tmp_path):
     # a second run starts from the prior spend: only 0.05 left, so nothing more is bought
     read_stage.run(ctx, runner_factory=factory)
     assert read_stage.run(ctx, runner_factory=factory)["cost_usd"] <= 0.25 + 1e-9
+
+
+def test_bedrock_meter_starts_from_run_ledger_and_charges_it(tmp_path):
+    from classifier.run import ledger as LG
+    pages = [pg(SHA, 0), pg(SHB, 0)]
+    ctx = mk(tmp_path, pages, readers=["bedrock"], max_usd=0.25)
+    LG.for_ctx(ctx).charge("classify.titles", 0.15)                       # spent earlier in the run: only 0.10 left for the reader
+    made = []
+    def factory(c, meter, lim): made.append(meter.spent); return FakeRunner(c, meter, 0.06)
+    s = read_stage.run(ctx, runner_factory=factory)
+    assert made[0] == 0.15 and s["cost_usd"] == 0.06                  # one page fits (0.15+0.06 <= 0.25), the second would not
+    assert LG.for_ctx(ctx).by_stage() == {"classify.titles": 0.15, "read": 0.06}
+    read_stage.run(ctx, runner_factory=factory); assert LG.for_ctx(ctx).by_stage()["read"] == 0.06     # a rerun adds nothing twice

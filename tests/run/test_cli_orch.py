@@ -87,3 +87,28 @@ def test_missing_external_stage_is_clear(tmp_path):
     ok, st = orchestrator.run(c, hooks={"stage_fns": {}})
     # either the module exists (other agent merged) or the error names it
     assert ok or "classifier.run.read_stage" in st["read"]["error"]
+
+
+def test_cli_sets_confirmer_only_with_novelty_proposals_and_promote_flag(tmp_path):
+    base = ["--source", "x", "--hospital", "EHRC", "--out", str(tmp_path / "o")]
+    assert cli.build_ctx(cli.build_parser().parse_args(base)).novelty_confirm is None
+    fn = lambda *a: None
+    c = cli.build_ctx(cli.build_parser().parse_args(base + ["--novelty-proposals"]), confirmer_factory=lambda ctx: fn); assert c.novelty_confirm is fn
+    def boom(ctx): raise RuntimeError("no genai")
+    assert cli.build_ctx(cli.build_parser().parse_args(base + ["--novelty-proposals"]), confirmer_factory=boom).novelty_confirm is None
+    from classifier.run import catalogue_learn as CL
+    out = tmp_path / "o2"; os.makedirs(out / "catalogue"); (out / "catalogue" / "form_catalogue_v1.4.csv").write_text("form_code\n")
+    dest = tmp_path / "dest"
+    assert cli.main(["--source", "x", "--hospital", "EHRC", "--out", str(out), "--stages", "ingest", "--promote-catalogue", str(dest)], hooks={"stage_fns": fake_stages([])}) == 0
+    assert (dest / "form_catalogue_v1.4.csv").exists()
+    assert cli.main(["--source", "x", "--hospital", "EHRC", "--out", str(tmp_path / "o3"), "--stages", "ingest"], hooks={"stage_fns": fake_stages([])}) == 0
+    assert not os.path.exists(tmp_path / "o3" / "catalogue")                       # promotion never automatic
+
+
+def test_orchestrator_reports_ledger_by_stage(tmp_path):
+    from classifier.run import ledger as LG
+    c = ctx_for(tmp_path, "x", stages=["ingest", "route"]); c.max_usd = 1.0
+    fns = {"ingest": lambda cc: LG.for_ctx(cc).charge("classify.titles", 0.25) or {}, "route": lambda cc: {}}
+    ok, st = orchestrator.run(c, hooks={"stage_fns": fns})
+    assert ok and st["ledger"] == {"cap_usd": 1.0, "spent_usd": 0.25, "remaining_usd": 0.75, "by_stage": {"classify.titles": 0.25}}
+    assert json.load(open(c.state))["ledger"]["by_stage"] == {"classify.titles": 0.25}

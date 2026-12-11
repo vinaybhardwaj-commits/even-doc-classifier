@@ -1,6 +1,6 @@
 import argparse, sys
 from .config import Ctx, HOSPITALS, READERS, STAGES
-from . import orchestrator
+from . import orchestrator, catalogue_learn
 
 
 def parse_readers(s):
@@ -28,21 +28,28 @@ def build_parser():
     a.add_argument("--max-lanes-glob"); a.add_argument("--modal-ft-glob"); a.add_argument("--identity-cache"); a.add_argument("--registry"); a.add_argument("--visits")
     a.add_argument("--resolver-path"); a.add_argument("--resolver-online", action="store_true"); a.add_argument("--objects-dir"); a.add_argument("--seed-dir")
     a.add_argument("--novelty-proposals", action="store_true", help="paid Opus title proposals (needs --max-usd > 0)")
+    a.add_argument("--promote-catalogue", metavar="DEST", help="after the run, copy learned catalogue versions from <out>/catalogue into DEST (e.g. taxonomy/versions); never automatic")
     return a
 
 
-def build_ctx(a):
+def build_ctx(a, confirmer_factory=None):
     c = Ctx(out=a.out, hospital=a.hospital, source=a.source, max_usd=a.max_usd, readers=parse_readers(a.readers), stages=parse_stages(a.stages), student=a.student,
             student_run=a.student_run, student_thresholds=a.student_thresholds, max_lanes_glob=a.max_lanes_glob, modal_ft_glob=a.modal_ft_glob,
             identity_cache=a.identity_cache, registry=a.registry, visits=a.visits, resolver_path=a.resolver_path, resolver_offline=not a.resolver_online,
             objects_dir=a.objects_dir, seed_dir=a.seed_dir)
     c.novelty_proposals = a.novelty_proposals      # not a Ctx field (config.py untouched); read with getattr
+    c.novelty_confirm = None
+    if a.novelty_proposals:                         # Gemini second opinion for the Opus proposals; None when it cannot be built (novelty then makes no paid call)
+        try: c.novelty_confirm = (confirmer_factory or catalogue_learn.make_gemini_confirmer)(c)
+        except Exception as e: c.log(f"novelty: no confirmer ({type(e).__name__})")
     return c
 
 
 def main(argv=None, hooks=None):
-    a = build_parser().parse_args(argv); ctx = build_ctx(a)
+    a = build_parser().parse_args(argv); ctx = build_ctx(a, (hooks or {}).get("confirmer_factory"))
     ok, _ = orchestrator.run(ctx, force=parse_stages(a.force) if a.force else [], hooks=hooks)
+    if a.promote_catalogue:
+        ctx.log(f"promoted catalogue versions: {catalogue_learn.promote(ctx, a.promote_catalogue)}")
     return 0 if ok else 1
 
 

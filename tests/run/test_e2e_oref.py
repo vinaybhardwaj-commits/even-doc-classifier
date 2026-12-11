@@ -54,14 +54,12 @@ def test_no_real_identifiers_in_branch_sources():
 
 
 # ---------------------------------------------------------------- MAJOR: catalogue versions default into the repo working tree
-@pytest.mark.xfail(strict=True, reason="MAJOR: default catalogue_dir is <repo>/taxonomy/versions; learned titles land in the git tree, not under --out")
 def test_catalogue_versions_default_under_out(tmp_path):
     c = Ctx(out=str(tmp_path / "o"), hospital="EHRC")
     assert os.path.abspath(CL.catalogue_dir(c)).startswith(os.path.abspath(c.out))
 
 
 # ---------------------------------------------------------------- MAJOR: spend cap is per stage, not per run
-@pytest.mark.xfail(strict=True, reason="MAJOR: novelty Meter starts at the full --max-usd, ignoring spend already recorded by read/identity/resolve")
 def test_novelty_respects_spend_already_made(tmp_path):
     c = mkctx(tmp_path, usd=1.0)
     os.makedirs(os.path.dirname(c.read_summary), exist_ok=True)
@@ -72,7 +70,6 @@ def test_novelty_respects_spend_already_made(tmp_path):
 
 
 # ---------------------------------------------------------------- MAJOR: novelty killed after the new version, before reclassify
-@pytest.mark.xfail(strict=True, reason="MAJOR: a kill between write_version and reclassify leaves pages on the old labels for good")
 def test_novelty_kill_mid_stage_then_rerun_reclassifies(tmp_path, monkeypatch):
     c = mkctx(tmp_path)
     write_jsonl_atomic(c.pages_jsonl, [{"id": SHA(i) + "_0000", "sha256": SHA(i), "page": 0, "decided_by": "pending_model", "form_code": None} for i in range(1, 5)])

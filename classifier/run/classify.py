@@ -1,7 +1,7 @@
 """Stages `route` and `classify`: wrap classifier.pipeline in ctx.work. Model calls (titles, panel, escalate) only when ctx.max_usd > 0."""
 import collections, csv, json, os, shutil
 from .config import read_jsonl, write_jsonl_atomic
-from . import sources, student_gate, catalogue_learn
+from . import sources, student_gate, catalogue_learn, ledger as LG
 
 
 class NoSpendBackends:
@@ -33,6 +33,18 @@ class _Mixed:
         try: self.local.download(o, d)
         except FileNotFoundError: self.real.download(o, d)
     def __getattr__(self, n): return getattr(self.real, n)
+
+
+class Metered:
+    """Wraps a backend: every paid call first reserves its EST cost on a ledger Gate; past the allowance it raises Capped (no call is made)."""
+    def __init__(self, be, gate): self._be, self._gate = be, gate
+    def __getattr__(self, n): return getattr(self._be, n)
+    def title_call(self, region, png):
+        self._gate.take(LG.EST["title"]); return self._be.title_call(region, png)
+    def model_caller(self, name, role="classify"):
+        call = self._be.model_caller(name, role); usd = LG.EST["sonnet_call" if name == "sonnet" else "opus_call" if name == "opus" else "panel_cheap_call"]
+        def metered(*a, **k): self._gate.take(usd); return call(*a, **k)
+        return metered
 
 
 def make_backends(ctx, paid=False):
@@ -100,17 +112,37 @@ def apply_student(ctx, C, P, predict=None):
     return {"tier2": len(t2), "decided": len(decided), "rare_or_low": len(t2) - len(decided)}
 
 
+def _paid_stage(ctx, C, P, led, info, name, stage, unit_usd, units, be, kw):
+    """Run one paid pipeline stage under a ledger gate: `units` calls are planned, only what the ledger affords runs, the rest stays pending (info[name].capped)."""
+    from classifier.pipeline import cli as PC
+    afford = led.afford(unit_usd, units); gate = LG.Gate(led, "classify." + name); orig = kw.get("sleep") or __import__("time").sleep
+    k = dict(kw, backends=Metered(be, gate), sleep=lambda s: None if gate.capped else orig(s))
+    PC.run(ctx.work, stages=[stage], **k)
+    used = gate.charge()
+    info[name] = {"planned_calls": units, "affordable_calls": afford, "calls": gate.calls, "usd_est": round(used, 6), "capped": gate.capped}
+    return gate.capped
+
+
 def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, **_):
     from classifier.pipeline import cli as PC
     C, P = _paths(ctx); paid = ctx.max_usd > 0
     be = (backends or make_backends(ctx, paid=True)) if paid else NoSpendBackends()
     kw = {"backends": be, "log": ctx.log, "hospital": ctx.hospital}
     if sleep: kw["sleep"] = sleep
-    info = {"seeded": seed(ctx, C, P), "catalogue_version": catalogue_learn.active(ctx)[1]}
-    if paid: PC.run(ctx.work, stages=["titles"], **kw)
+    info = {"seeded": seed(ctx, C, P), "catalogue_version": catalogue_learn.active(ctx)[1], "spend": {}}
+    led = LG.sync(ctx) if paid else None; capped = False
+    if paid:
+        ok = C.ok_ids(P.titles); todo = len([i for i in C.page_ids(P.pages) if i not in ok])
+        capped |= _paid_stage(ctx, C, P, led, info["spend"], "titles", "titles", LG.EST["title"], todo, be, kw)
     with catalogue_learn.use(ctx): PC.run(ctx.work, stages=["tier"], **kw)
     info["student"] = apply_student(ctx, C, P, predict)
-    if paid: PC.run(ctx.work, stages=["panel", "escalate"], **kw)
+    if paid:
+        from classifier.pipeline import stages as S
+        t2 = S.read_ids(P.tier2); done = sum(len(C.ok_ids(P.model_out(m)) & set(t2)) for m in C.CHEAP)
+        capped |= _paid_stage(ctx, C, P, led, info["spend"], "panel", "panel", LG.EST["panel_cheap_call"], len(t2) * len(C.CHEAP) - done, be, kw)
+        V = S.votes(P, C.CHEAP); esc = [i for i in t2 if S.top(V, C.CHEAP, i)[1] < C.CHEAP_AGREE]
+        capped |= _paid_stage(ctx, C, P, led, info["spend"], "escalate", "escalate", LG.EST["sonnet_call"] + LG.EST["opus_call"], len(esc), be, kw)
+    info["capped"] = capped
     PC.run(ctx.work, stages=["assemble"], **kw)
     stu = read_jsonl(ctx.p("classify", "student.jsonl")) if ctx.student else []
     final = C.read_jsonl(P.final)
@@ -121,11 +153,11 @@ def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, **_):
             sha, idx = C.split_id(c["id"])
             final.append({"id": c["id"], "sha256": sha, "page": idx, "form_code": c["form_code"], "decided_by": "student", "agreement": round(c["conf"], 3)})
         final.sort(key=lambda r: r["id"]); write_jsonl_atomic(P.final, final)
-    info["pages"] = write_pages(ctx, C, P, final, paid)
+    info["pages"] = write_pages(ctx, C, P, final, paid, capped)
     return info
 
 
-def write_pages(ctx, C, P, final, paid):
+def write_pages(ctx, C, P, final, paid, capped=False):
     cat = catalogue_info(ctx); by = {r["id"]: r for r in final}
     vendor = {r["sha256"]: r.get("vendor") for r in read_jsonl(ctx.ingest_manifest)}
     blank = {r["id"]: r.get("blank") for r in C.read_jsonl(os.path.join(ctx.work, "blank.jsonl"))}
@@ -133,8 +165,8 @@ def write_pages(ctx, C, P, final, paid):
     for i, path in sorted(C.page_ids(P.pages).items()):
         sha, idx = C.split_id(i); f = by.get(i); code = f.get("form_code") if f else None
         if code: dec = f["decided_by"]
-        elif paid and f: dec = "unresolved"
-        else: dec = "pending_model" if not paid else "unresolved"      # no model ran: the page is waiting for one
+        elif capped or not paid: dec = "pending_model"                  # no model ran (or the run cap stopped it): the page is waiting for one
+        else: dec = "unresolved"
         c = cat.get(code) or {}
         rows.append({"id": i, "sha256": sha, "page": idx, "path": path, "form_code": code, "form_name": c.get("form_name"), "family": c.get("family"),
                      "pulse_class": c.get("pulse_class"), "decided_by": dec, "blank": blank.get(i), "vendor": vendor.get(sha), "catalogue_version": label}); cnt[dec] += 1

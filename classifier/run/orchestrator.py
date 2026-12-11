@@ -1,6 +1,7 @@
 """Runs the stages in STAGES order, recording each in ctx.state. Re-running the same command resumes (done stages skipped); force=[stage] reruns."""
 import importlib, json, os, time
 from .config import STAGES
+from . import ledger as LG
 
 EXTERNAL = {"read": "read_stage", "identity": "identity_stage", "resolve": "resolve_stage", "sheet": "sheet_stage", "report": "report_stage"}
 
@@ -13,6 +14,12 @@ def load_state(ctx):
 def save_state(ctx, st):
     os.makedirs(os.path.dirname(os.path.abspath(ctx.state)), exist_ok=True)
     tmp = ctx.state + ".tmp"; json.dump(st, open(tmp, "w"), indent=1); os.replace(tmp, ctx.state)
+
+
+def _ledger_info(ctx, st, name=None):
+    """Whole-run spend by stage in state["ledger"] (cap, spent, remaining, by_stage); refreshed after every stage, also a failed one."""
+    led = LG.sync(ctx) if ctx.max_usd > 0 else LG.for_ctx(ctx)
+    st["ledger"] = {"cap_usd": ctx.max_usd, "spent_usd": round(led.spent(), 6), "remaining_usd": round(led.remaining(), 6), "by_stage": led.by_stage()}
 
 
 def stage_fn(name, hooks):
@@ -40,7 +47,8 @@ def run(ctx, force=(), hooks=None):
             info = stage_fn(name, hooks)(ctx) or {}
         except (Exception, SystemExit) as e:
             st[name] = {"done": False, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "error": f"{type(e).__name__}: {e}"[:500]}
-            save_state(ctx, st); ctx.log(f"== {name} FAILED: {st[name]['error']}"); return False, st
+            _ledger_info(ctx, st, name); save_state(ctx, st); ctx.log(f"== {name} FAILED: {st[name]['error']}"); return False, st
         st[name] = {"done": True, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "info": info, "seconds": round(time.time() - t0, 1)}
+        _ledger_info(ctx, st, name)
         save_state(ctx, st); ctx.log(f"== {name} done")
     return True, st

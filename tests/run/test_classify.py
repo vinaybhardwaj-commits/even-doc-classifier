@@ -129,3 +129,24 @@ def test_novelty_report_no_spend(tmp_path):
     info = novelty_report.run(c, backends=Boom())
     rep = json.load(open(c.novelty_report))
     assert info["unknown_titles"] == 1 and rep["items"][0]["pages"] == 2 and rep["items"][0]["vendors"] == {"V1": 1, "V2": 1} and not rep["proposals_requested"]
+
+
+def test_paid_classify_is_capped_by_ledger_rest_pending(tmp_path):
+    from classifier.run import ledger as LG
+    c = setup(tmp_path, n=3, max_usd=0.0041); classify.run_route(c, router=fake_router); be = FakeBe()
+    info = classify.run_classify(c, backends=be, sleep=lambda s: None)
+    assert be.titles == 2 and be.models == 0 and info["capped"] and info["spend"]["titles"]["capped"] and info["spend"]["titles"]["planned_calls"] == 3
+    assert info["spend"]["titles"]["affordable_calls"] == 2
+    led = LG.for_ctx(c); assert led.by_stage()["classify.titles"] == pytest.approx(0.004) and led.remaining() < LG.EST["title"]
+    dec = sorted(r["decided_by"] for r in read_jsonl(c.pages_jsonl)); assert dec == ["pending_model", "title_rule", "title_rule"]
+    classify.run_classify(c, backends=be, sleep=lambda s: None); assert be.titles == 2        # nothing affordable on rerun: no more calls
+
+
+def test_paid_classify_charges_panel_estimates(tmp_path):
+    from classifier.run import ledger as LG
+    c = setup(tmp_path, n=1, max_usd=5.0); classify.run_route(c, router=fake_router)
+    class NoTitle(FakeBe):
+        def title_call(self, region, b): self.titles += 1; return json.dumps({"form_code": "BLANK", "printed_title": ""})
+    be = NoTitle(); classify.run_classify(c, backends=be, sleep=lambda s: None)
+    by = LG.for_ctx(c).by_stage()
+    assert be.models >= 7 and by["classify.titles"] > 0 and by["classify.panel"] == pytest.approx(7 * LG.EST["panel_cheap_call"])
