@@ -47,3 +47,16 @@ def check(f, folder_ind, reg, folder_dates, cfg):
         in_fold = bool(folder_dates) and min(folder_dates) - W <= d <= max(folder_dates) + W
         if not in_adm and not in_fold: bad = bad or "date_outside_admissions"
     return bad
+
+
+def named_uhids(ev, reg):
+    """Registered Even UHIDs printed on a file's pages WITH a page name that belongs to that registered person: evidence that
+    the folder holds another real patient. A bare registered UHID is not enough (an OCR misread lands on a registered UHID
+    often in a dense registry); the per-file check handles misreads."""
+    out = set()
+    for i, p in enumerate(ev["pages"]):
+        if ev["page_issuer"].get(i) != "even": continue
+        u, n = N.normalize_uhid(p.get("uhid")), p.get("patient_name") or ""
+        if not u or u not in reg.known_uhids or not n or N.has_relationship(n) or not N.name_tokens(n): continue
+        if any(name_ok(n, nm) for iid in reg.by_uhid[u] for nm in reg.inds[iid]["names"]): out.add(u)
+    return out

@@ -104,8 +104,8 @@ class Resolver:
             linked = [m for m in members if m["link"] and m["link"][1]["anchor"]]
             cnt = Counter(m["link"][1]["individual_id"] for m in linked)
             seen_u = {self.reg.inds[i]["kx_uhid"] for i in cnt}
-            for m in members:        # any registered Even UHID printed in the folder, linked or not, is a patient the folder may hold
-                if not m["conflict"]: seen_u |= {u for u in m["ev"]["uhids"] if u in self.reg.known_uhids}
+            for m in members:        # a registered Even UHID printed with that person's name, linked or not, is a patient the folder holds
+                if not m["conflict"]: seen_u |= FM.named_uhids(m["ev"], self.reg)
             folder[b] = {"patients": cnt, "mixed": bool(b) and len(cnt) > 1, "dates": [d for m in linked for d in m["ev"]["dates"]], "uhids_seen": seen_u}
         # ---- pass 2: siblings, R3, R4, R5 ----
         for f in fs:

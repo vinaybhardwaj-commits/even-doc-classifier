@@ -212,7 +212,13 @@ def test_family_skips_outside_documents_and_folders_with_another_registered_uhid
     r = fam(outside)["b"]
     assert r["rung"] != "FAMILY"
     # a third file prints another registered patient's UHID but fails its own page link (name does not agree): folder is not single-patient
-    other = idrow(uhid="UHID-700007", name="Someone Else Entirely", age_sex="", sha="c")
+    other = idrow(uhid="UHID-700007", name="Anil Shetty", age_sex="75/F", sha="c")           # name agrees with the registered person; age/sex do not
     recs = run([("a", "F1", idrow(sha="a")), ("c", "F1", other), ("b", "F1", {"sha256": "b", "pages": [pg(1)]})])
     assert recs["c"]["status"] == "unresolved" and recs["b"]["status"] == "unresolved"
     assert recs["b"]["rung_verdicts"]["FAMILY"]["reason"] == "folder_holds_other_uhid"
+
+
+def test_bare_registered_uhid_misread_does_not_block_family():
+    # a page UHID that lands on another registered patient but with no name on the page is a possible misread, not a second patient
+    recs = run([("a", "F1", idrow(sha="a")), ("c", "F1", idrow(uhid="UHID-700007", name="", age_sex="", sha="c")), ("b", "F1", {"sha256": "b", "pages": [pg(1)]})])
+    assert recs["b"]["rung_verdicts"]["FAMILY"].get("reason") != "folder_holds_other_uhid"
