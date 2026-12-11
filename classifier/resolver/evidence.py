@@ -1,8 +1,10 @@
 """Turn one identity row (identity.extract output: file fields + pages[]) into resolver evidence."""
+import re
 from collections import Counter
 from ..identity import normalize as N
 from . import uhid as U, names as NM
 
+_AH_WELL_FORMED = re.compile(r"AH\d{4}/\d{6}")
 FIELDS = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date")
 
 
@@ -86,28 +88,47 @@ def page_conflicts(pages, max_ops=2, reg=None, issuers=None, relaxed=False):
     return bad
 
 
+def _lead_name(raw):
+    """'Mrs. X Y W/O Mr. Z' -> 'Mrs. X Y' (the patient part before a relationship marker), '' when nothing precedes it."""
+    m = N._REL.search(str(raw or ""))
+    return str(raw)[:m.start()].strip() if m else str(raw or "")
+
+
 def _relaxed_conflicts(pages, reg, issuers):
     """EHBR (Altius) profile. A differing IP/admission number is not a different patient (several admissions, misreads); a UHID that
-    is unregistered, or registered but without its owner's name beside it, is a misread, not a conflict. STILL a conflict:
+    is unregistered, or registered without its owner's name beside it, is a misread. STILL a conflict:
       * two different registered people, each page printing that person's number WITH a name that matches them;
-      * two page names that share nothing (as before). Relationship names never count (as before).
-    -> 0-based page indexes in conflict (pages after the first anchored person that name another anchored person, and name clashes)."""
-    anchors, bad, ref_n = {}, [], None
-    for i, p in enumerate(pages or []):
-        if issuers is not None and issuers.get(i) != "even": continue
+      * two page names that share nothing. A relationship name ('X W/O Y') takes part through its patient part (X): it never
+        switches the clash check off for the rest of the file;
+      * a well-formed AH number that is not the first AH number (nor an OCR misread of it) on a page whose name does not agree with
+        the first page's name AND whose sex differs from the first page's (another person's number, not a misread).
+    -> sorted 0-based page indexes in conflict."""
+    ev = [(i, p) for i, p in enumerate(pages or []) if issuers is None or issuers.get(i) == "even"]
+    def usable_name(p):
         n = p.get("patient_name")
-        u = N.normalize_uhid(p.get("uhid"))
-        own = set()
+        n = _lead_name(n) if N.has_relationship(n) else n
+        return n if N.name_tokens(n) else None
+    anchors, bad = {}, set()
+    for i, p in ev:
+        n, u = p.get("patient_name"), N.normalize_uhid(p.get("uhid"))
         if u and u in reg.by_uhid and N.name_tokens(n) and not N.has_relationship(n):
             own = {iid for iid in reg.by_uhid[u] if any(N.name_agrees(n, rn) for rn in reg.inds[iid]["names"])}
-        if own: anchors[i] = own
+            if own: anchors[i] = own
     first = min(anchors, default=None)
     for i in sorted(anchors):
-        if i != first and not (anchors[i] & anchors[first]): bad.append(i)
-    for i, p in enumerate(pages or []):
-        if issuers is not None and issuers.get(i) != "even": continue
-        n = p.get("patient_name")
-        if i and N.name_tokens(n) and N.name_tokens(ref_n) and not N.has_relationship(n) and not N.has_relationship(ref_n) \
-                and (NM.similarity(n, ref_n) or 0) < 0.5 and i not in bad: bad.append(i)
-        ref_n = ref_n if N.name_tokens(ref_n) else n
+        if i != first and not (anchors[i] & anchors[first]): bad.add(i)
+    ref_n = None
+    for i, p in ev:
+        n = usable_name(p)
+        if n is None: continue
+        if ref_n is None: ref_n = n; continue
+        if (NM.similarity(n, ref_n) or 0) < 0.5: bad.add(i)
+    ref = next(((i, p) for i, p in ev if _AH_WELL_FORMED.fullmatch(N.normalize_uhid(p.get("uhid")) or "")), None)
+    if ref:
+        ru, rn, rsex = N.normalize_uhid(ref[1].get("uhid")), usable_name(ref[1]), N.parse_age_sex(ref[1].get("age_sex"))[1]
+        for i, p in ev:
+            u = N.normalize_uhid(p.get("uhid"))
+            if i == ref[0] or not u or not _AH_WELL_FORMED.fullmatch(u) or u == ru or U.equivalent(u, ru, 2): continue
+            n, sex = usable_name(p), N.parse_age_sex(p.get("age_sex"))[1]
+            if rn and n and sex and rsex and sex != rsex and not N.name_agrees(n, rn): bad.add(i)
     return sorted(bad)

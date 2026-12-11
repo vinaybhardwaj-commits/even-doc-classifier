@@ -16,7 +16,7 @@ unlinked `duplicate_ambiguous`. A folder whose AH number is not in the registry 
 page name + sex + age and links only a unique candidate with >=2 name tokens and age known and within tolerance (no phone is read).
 Folders that are not AH-named are not PATH B's business: `folder_not_ah_named`.
 Outputs: results_b.jsonl, results_ab.jsonl (A+B combined; A/B naming different patients -> unlinked `ab_disagree`), summary_ab.json."""
-import argparse, json, os, sys
+import argparse, json, os, re, sys
 from collections import Counter, defaultdict
 from ..identity import normalize as N
 from ..identity import match as M
@@ -49,25 +49,38 @@ def _names(ev):
     return out
 
 
+_DOCTOR = re.compile(r"(?<![a-z])(?:dr|doctor)(?![a-z])", re.I)
+
+
 def verify(ev, ind, reg, cfg):
-    """-> {name: agree|disagree|rel_only|none, contra: reason|None}. Pure page-vs-individual checks (a)-(c)."""
-    names = _names(ev)
-    usable = [n for n in names if N.name_tokens(n) and not N.has_relationship(n)]
-    if any(N.name_agrees(n, rn) for n in usable for rn in ind["names"]): nm = "agree"
-    elif usable: nm = "disagree"
-    elif any(N.name_tokens(n) for n in names): nm = "rel_only"
-    else: nm = "none"
+    """-> {name: agree|disagree|rel_only|none, why, contra: reason|None}. Page-vs-individual checks, EVERY page (not page 1 only):
+      names  every patient name (not a relationship-marker name, not a doctor) must agree with the registry name; one that does
+             not BLOCKS (`page_name_disagrees`; `name_disagrees` when none agrees); at least one must agree (a);
+      (b)    no page prints a different registered UHID;
+      (c)    sex of every page that has one, and age of every page that has one at that page's document date (+-3 y)."""
+    agree = disagree = False
+    names_seen = False
     contra = None
     for i, p in enumerate(ev["pages"]):
         if ev["page_issuer"].get(i) != "even": continue
+        n = p.get("patient_name")
+        if N.name_tokens(n):
+            names_seen = True
+            if not N.has_relationship(n) and not _DOCTOR.search(str(n)):
+                if any(N.name_agrees(n, rn) for rn in ind["names"]): agree = True
+                else: disagree = True
         u = FM.read_uhid(p.get("uhid"), reg)
-        if u and u in reg.known_uhids and u not in ind["uhids"]: contra = "other_registered_uhid"; break
-    if not contra and ev["sex"] and ind["gender"] in ("M", "F") and ev["sex"] != ind["gender"]: contra = "sex_contradiction"
-    if not contra:
-        ok, _ = S.age_check(ev, ind, cfg)
-        if ok is False: contra = "age_contradiction"
-    other = nm == "agree" and any(not any(N.name_agrees(n, rn) for rn in ind["names"]) for n in usable)
-    return {"name": nm, "contra": contra, "other_name": other}
+        if u and u in reg.known_uhids and u not in ind["uhids"]: contra = contra or "other_registered_uhid"
+        age, sex = N.parse_age_sex(p.get("age_sex"))
+        if sex and ind["gender"] in ("M", "F") and sex != ind["gender"]: contra = contra or "sex_contradiction"
+        if age is not None:
+            d = N.parse_date(p.get("document_date"))
+            ok, _ = S.age_check({"age": age, "dates": [d] if d else list(ev["dates"])}, ind, cfg)
+            if ok is False: contra = contra or "age_contradiction"
+    if disagree: nm, why = "disagree", ("page_name_disagrees" if agree else "name_disagrees")
+    elif agree: nm, why = "agree", ""
+    else: nm, why = ("rel_only" if names_seen else "none"), ""
+    return {"name": nm, "why": why, "contra": contra}
 
 
 def _rec(f, status, reason="", ind=None, rung="", flags=()):
@@ -136,7 +149,7 @@ def link_b(files, ids, reg, cfg=None):
         v = verify(ev, a, reg, cfg)
         if v["contra"]: st[f["file"]] = ("unlinked", v["contra"], None)
         elif v["name"] == "agree": st[f["file"]] = ("linked", "", a)
-        elif v["name"] == "disagree": st[f["file"]] = ("unlinked", "name_disagrees", None)
+        elif v["name"] == "disagree": st[f["file"]] = ("unlinked", v["why"], None)
         else: st[f["file"]] = ("pending", v["name"], a)
     # duplicates: link only to the one anchored folder whose name matches the page
     for s, bs in dup.items():
@@ -167,7 +180,6 @@ def link_b(files, ids, reg, cfg=None):
         if s == "linked" and isinstance(anchor[f["batch"]], dict):
             ev = ev_of(f); v = verify(ev, ind, reg, cfg)
             rung = "B-name" if v["name"] == "agree" else "B-folder"
-            if v["other_name"]: flags.append("other_page_name_disagrees")      # audit: linked on one agreeing name, another page names someone else
         elif s == "linked": rung, flags = "B-search", ["not_in_kx_search"]
         else: rung = ""
         recs.append(_rec(f, s, reason, ind, rung, flags))
@@ -190,6 +202,9 @@ def combine(recs_a, recs_b):
                 rec.update(status="unresolved", patient_uhid=None, individual_id=None, paths="A!=B", reasons=["ab_disagree"], rung="AB6")
                 rec["a_individual"], rec["b_individual"] = a["individual_id"], b["individual_id"]; cnt["disagree"] += 1
         elif al: rec["paths"] = "A"; cnt["a_only"] += 1
+        elif bl and a and ("mixed_pages" in a.get("flags", []) or any("mixed_identity" in str(x) for x in a.get("reasons") or [])):
+            rec.update(status="unresolved", patient_uhid=None, individual_id=None, paths="B!A-mixed", rung="AB6",
+                       reasons=["b_link_refused_a_mixed_identity"]); cnt["b_refused_a_mixed"] += 1
         elif bl:
             rec.update(status="linked", patient_uhid=b["patient_uhid"], individual_id=b["individual_id"], rung=b["rung"], paths="B",
                        admission_ip=None, admission_match_by="pre_kx_altius", reasons=[])
@@ -226,10 +241,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m classifier.resolver.folder_anchor")
     for k in ("files", "identity", "registry", "out-dir"): ap.add_argument("--" + k, required=True)
     ap.add_argument("--results-a")
+    ap.add_argument("--top-folder", action="store_true", help="batch = first path component of each file's rel/file path (EHBR: <AH folder>/<sub>/<file>)")
     a = ap.parse_args(argv)
     reg = Registry.from_files(a.registry)
     ids = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
     files = M._read_rows(a.files)
+    if a.top_folder: files = [{**f, "batch": (f.get("rel") or f["file"]).replace("\\", "/").split("/")[0]} for f in files]
     recs_b = link_b(files, ids, reg)
     os.makedirs(a.out_dir, exist_ok=True)
     w = lambda name, rows: open(os.path.join(a.out_dir, name), "w").write("".join(json.dumps(r, default=str) + "\n" for r in rows))

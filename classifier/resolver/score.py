@@ -78,6 +78,15 @@ def age_check(ev, ind, cfg):
     return ok, f"page {ev['age']:.0f} reg {ind['age']:.0f}"
 
 
+def effective_age(ev, ind):
+    """Registry age for the baby/adult gates. With a dob: age at the earliest document date (today when the file has no date); a
+    dob never leaves the age blank."""
+    if ind.get("dob"):
+        from datetime import date
+        return age_at(ind["dob"], min(ev["dates"]) if ev["dates"] else date.today())
+    return ind["age"]
+
+
 def admission_for(ev, ind, cfg):
     """Pick the visit this document belongs to. -> {admission_ip, admission_match_by, flags}.
     match_by: ip_number | date_window (IP admission) | visit_date (OPD / older visit) | none."""
@@ -136,7 +145,8 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
     name_ok = lab in ("agree", "baby_agree")
     # --- baby / mother hard blocks ---
     cand_baby = any(NM.is_baby(n) for n in ind["names"])
-    if ev["baby"] and not cand_baby and (ind["age"] is None or ind["age"] >= 2): blocks.append("baby_page_vs_adult_record")
+    ind_age = effective_age(ev, ind)
+    if ev["baby"] and not cand_baby and (ind_age is None or ind_age >= 2): blocks.append("baby_page_vs_adult_record")
     if not ev["baby"] and cand_baby and ev["age"] is not None and ev["age"] >= 14: blocks.append("adult_page_vs_baby_record")
     # --- age / sex ---
     ok, note = age_check(ev, ind, cfg)

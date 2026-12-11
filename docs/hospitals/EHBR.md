@@ -25,15 +25,14 @@ exactly (`uhid.near_misses`, `uhid.equivalent`). Same table and budget as `UHID-
 Default and batch profiles keep the strict page-mix rule. For EHBR the mixed-identity block is relaxed (`evidence._relaxed_conflicts`; the R1
 floor rule's own flag_pages check is replaced by it): a differing IP/admission number is not a conflict; a UHID that is unregistered, or
 registered without its owner's name beside it, is a misread. Still blocking: two different registered people each shown with their own
-matching name, clashing page names, relationship-name pages. Files linked despite a strict conflict carry `relaxed_conflict_ignored`.
+matching name, clashing page names, relationship-name pages. Files linked despite a strict conflict carry `relaxed_conflict_ignored`. A relationship name ('X W/O Y') takes part in the name-clash check through its patient part (X) and never switches it off for the file; a well-formed AH number that is not the file's first AH number (nor an OCR misread of it) on a page whose name AND sex differ from the first page's is a conflict. Registered as profile `ehbr` in `config.PROFILES`; the pipeline uses it by default for EHBR and runs Path B after the ladder (`resolve/pathB/`).
 
 ## Path B: folder-number anchor, page-verified
 
 Folder level: every EHBR path is `<AH-folder>/<numeric subfolder>/<file>` (a few `<AH>/<AH>/<file>`). The TOP-level folder is the AH number (406 folders, 353 in the registry); key on `rel.split('/')[0]`, never the first two components. (`classifier/resolver/folder_anchor.py`)
 
 Independent of the resolver ladder (Path A); run both and compare (`python -m classifier.resolver.folder_anchor ... --results-a results.jsonl`).
-The AH folder number picks the candidate individual; a file links only when a non-relationship page name agrees with the registry name,
-no page shows another registered UHID, sex does not contradict and age at the document date is within 3 years. Nameless files join only
+The AH folder number picks the candidate individual; a file links only when at least one non-relationship page name agrees with the registry name AND no other patient name (not a relationship name, not a doctor) on any page disagrees (`page_name_disagrees` blocks), no page shows another registered UHID, and on EVERY page that has them sex does not contradict and age at that page's document date is within 3 years. B never overrides an A `mixed_identity` (`b_link_refused_a_mixed_identity`). Nameless files join only
 behind a name-verified sibling and the family contradiction check. A file in two anchored folders links only to the folder whose patient
 matches (both/neither -> `duplicate_ambiguous`). A folder number not in the registry (`not_in_kx`) falls back to a unique AH-series
 name+sex+age search. Where A and B name different patients the file is unlinked (`ab_disagree`). Phone is not read by identity extraction, so it is not used.
@@ -98,3 +97,8 @@ be used to pick a patient.
   260 are confirmed by Path B (same patient), 0 name another patient, 71 are A-only (58 where B refuses on `other_registered_uhid`: a page
   shows another registered number without its owner's name; audit these). A/B: both agree 477, A only 119, B only 489, neither 584,
   disagreements 0, final A+B linked 1,085.
+* 2026-12-11 (after the refuter's blockers; ehbr profile + Path B tightened): A linked 595 (R1 301, R2 238, FAMILY 56; 539 by page UHID);
+  B linked 251 (B-name 236, B-folder 7, B-search 8). Both agree 152, A only 443, B only 99, neither 975, A/B disagreements 0, final 694/1,669.
+  B unlinked: page_name_disagrees 427, age_contradiction 288 (143 files have a single contradicting page; spread both ways, not a systematic
+  offset), not_in_kx 205, duplicate_ambiguous 150, name_disagrees 118, sex_contradiction 103, other_registered_uhid 91. 53 A page-links name a patient
+  other than the folder's number (misfiled pages or wrong links: audit). 328 A links carry relaxed_conflict_ignored; 51 are confirmed by B, 277 are not.

@@ -128,3 +128,28 @@ def test_twin_propagation_only_inside_one_top_folder():
     assert n == 1 and d["x2"]["status"] == "linked" and d["x2"]["individual_id"] == "p1" and "propagated_twin" in d["x2"]["flags"]
     assert d["y2"]["status"] == "unresolved"                                  # copies under two different top folders: never
     assert d["z1"]["individual_id"] == "p1" and d["z2"]["individual_id"] == "p2"
+
+
+def _two(p1, p2):
+    base = lambda n, name, a, d: {"page": n, "uhid": "", "ip_number": "", "patient_name": name, "age_sex": a, "hospital": HOSP, "document_date": d}
+    r = row(p1[0], p1[1], sha="x"); r["pages"] = [base(1, *p1, "2022-02-10"), base(2, *p2, "2022-02-11")]
+    return run([("x", F1, r)])["x"]
+
+
+def test_every_page_is_checked_not_page_one_only():
+    assert _two(("Meena Sample", "41/F"), ("Meena Sample", "41/F"))["status"] == "linked"
+    assert _two(("Meena Sample", "41/F"), ("Syed Hussain", "41/F"))["reasons"] == ["page_name_disagrees"]    # a disagreeing name BLOCKS
+    assert _two(("Meena Sample", "41/F"), ("Meena Sample", "7m/Male"))["reasons"] == ["sex_contradiction"]    # sex on page 2
+    assert _two(("Meena Sample", "41/F"), ("Meena Sample", "63/F"))["reasons"] == ["age_contradiction"]       # age on page 2
+    assert _two(("Meena Sample", "41/F"), ("Dr. Rao Kumar", ""))["status"] == "linked"                          # doctor names are not the patient
+    assert _two(("Meena Sample", "41/F"), ("W/o Someone Else", ""))["status"] == "linked"                     # relationship names never count either way
+
+
+def test_dob_never_blanks_the_registry_age():
+    from datetime import date
+    from classifier.resolver import score as S
+    reg = Registry([{"individual_id": "q", "kx_uhid": "AH2122/000417", "old_kx_uhids": "", "name": "Meena Sample", "gender": "F", "age": "44", "dob": "1980-06-15", "hospital_uid": BR},
+                    {"individual_id": "r", "kx_uhid": "AH2122/000418", "old_kx_uhids": "", "name": "Asha Test", "gender": "F", "age": "", "dob": "1980-06-15", "hospital_uid": BR}], [])
+    assert reg.inds["q"]["age"] == 44.0                                                          # given age is kept next to the dob
+    assert 41 < S.effective_age({"dates": [date(2022, 2, 10)]}, reg.inds["r"]) < 42               # no age column: age at the document date
+    assert S.effective_age({"dates": []}, reg.inds["r"]) > 44                                       # no date: today, never None
