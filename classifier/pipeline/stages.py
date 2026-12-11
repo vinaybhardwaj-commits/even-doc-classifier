@@ -95,7 +95,7 @@ def title_rows(P):
 
 # ---------------------------------------------------------------- 4 tier
 def tier(P, log=print, **_):
-    tm = title_map.load_title_map(); tr = title_rows(P); pages = C.page_ids(P.pages)
+    tm = title_map.load_title_map(hospital=P.hospital); tr = title_rows(P); pages = C.page_ids(P.pages)
     n1 = n2 = 0
     with open(P.tier1, "w") as t1, open(P.tier2, "w") as t2:
         for i in sorted(pages):
@@ -206,7 +206,7 @@ def looks_like_letterhead(t):
 
 
 def unknown_titles(P, min_pages=2, min_len=10):
-    tm = title_map.load_title_map(); groups = collections.defaultdict(list); codes = collections.defaultdict(collections.Counter)
+    tm = title_map.load_title_map(hospital=P.hospital); groups = collections.defaultdict(list); codes = collections.defaultdict(collections.Counter)
     for i, r in sorted(title_rows(P).items()):
         t = title_map.norm(r.get("printed_title"))
         if not t or t in tm or looks_like_letterhead(t): continue   # known form, mapped letterhead, or letterhead-shaped
