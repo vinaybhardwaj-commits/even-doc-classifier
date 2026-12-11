@@ -8,8 +8,8 @@ Altius-era patients ARE in Even's records. The Altius number is the KX UHID, sto
 
     AHYYYY/NNNNNN      YYYY = Indian financial year as two consecutive years (2122 = FY21-22), then "/", then a 6-digit zero-padded sequence
 
-Scans, folder names and vendors write it many ways: `AH2122-000381`, `AH2122_381`, `ah2122 381`, `AH2122000381`,
-`AH21-22/381`. The resolver now canonicalises every such read (`classifier/identity/normalize.py: normalize_uhid` /
+Scans, folder names and vendors write it many ways: `AH2122-000417`, `AH2122_417`, `ah2122 417`, `AH2122000417`,
+`AH21-22/417`. The resolver now canonicalises every such read (`classifier/identity/normalize.py: normalize_uhid` /
 `canonical_ah`) before it looks anything up:
 
 * separators `- _ / .`, spaces or none between `AH`, FY and sequence; lowercase; letter `O` -> `0` inside the digits only;
@@ -50,7 +50,7 @@ be used to pick a patient.
 ## Pitfalls
 
 * Hyphen vs slash: folders and scans use `-`, db13 uses `/`. Compare canonical forms (or `folders.hint_matches`, which ignores punctuation).
-* Padding: `AH2122-381` and `AH2122-000381` are the same patient; compare padded.
+* Padding: `AH2122-417` and `AH2122-000417` are the same patient; compare padded.
 * Never edit the FY on an OCR doubt: a different FY is a different number series.
 * A dense registry means a confusion near-miss is usually someone else; only name + sex + age make it a link.
 * kx_patient_registrations / KX visits cover 2025-26 only, so absence there says nothing about an Altius-era patient.
