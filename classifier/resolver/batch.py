@@ -17,9 +17,13 @@ from .stagecache import StageCache
 def _gcs_fetch(objects_path, bucket, project):
     objs = {}
     for r in M._read_rows(objects_path): objs[r["sha256"]] = r["object"]
-    from google.cloud import storage
-    b = storage.Client(project=project).bucket(bucket)
-    return lambda sha: b.blob(objs[sha]).download_as_bytes()
+    box = {}
+    def fetch(sha):                                   # client built on first use: a run that never needs the bucket never imports it
+        if "b" not in box:
+            from google.cloud import storage
+            box["b"] = storage.Client(project=project).bucket(bucket)
+        return box["b"].blob(objs[sha]).download_as_bytes()
+    return fetch
 
 
 def build_hooks(a, state, meter):
@@ -59,8 +63,12 @@ def run_batch(a):
         for r in recs: f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
     with open(rp + ".scorecard.json", "w") as f: json.dump(card, f, indent=1)
     capped = any("cap_reached" in json.dumps(r.get("rung_verdicts", {})) for r in recs)
+    herr = {}
+    for r in recs:
+        for k, v in (r.get("rung_verdicts") or {}).items():
+            if str(v.get("reason", "")).startswith("hook_error"): herr[v["reason"]] = herr.get(v["reason"], 0) + 1
     linked = sum(r["status"] == "linked" for r in recs)
-    prog = {"files": len(recs), "linked": linked, "unresolved": len(recs) - linked, "no_identity_row": missing, "complete": not capped,
+    prog = {"files": len(recs), "linked": linked, "unresolved": len(recs) - linked, "no_identity_row": missing, "complete": not capped and not herr, "hook_errors": herr,
             "usd": round(meter.cost["usd"], 4), "cap_usd": a.cap_usd, "offline": bool(a.offline)}
     json.dump(prog, open(os.path.join(out, "progress.json"), "w"), indent=1)
     if a.pages:

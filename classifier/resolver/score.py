@@ -24,7 +24,7 @@ def gen_candidates(ev, reg, cfg, sibling_ids=()):
         for t in toks:
             for iid in reg.name_idx.get(NM.phon(t), ()): hits[iid] = hits.get(iid, 0) + 1
         need = 2 if len(toks) > 1 else 1
-        ranked = sorted((i for i, n in hits.items() if n >= need), key=lambda i: -hits[i])
+        ranked = sorted((i for i, n in hits.items() if n >= need), key=lambda i: (-hits[i], i))
         for iid in ranked[:cfg["max_name_candidates"]]: add(iid, "name")
     return c
 

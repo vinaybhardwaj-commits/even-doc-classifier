@@ -137,7 +137,7 @@ class Resolver:
             f["verdicts"]["R3"] = {"linked": False, "reason": "no_pages_to_reread"}; return
         try: got = self.reread({"file": f["file"], "row": f["row"], "sha256": f["row"].get("sha256")}, pages + extra) or {}
         except CapReached: f["verdicts"]["R3"] = {"linked": False, "reason": "cap_reached"}; f["cap"] = True; return
-        except Exception as e: f["verdicts"]["R3"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
+        except Exception as e: self._hook_failed(e); f["verdicts"]["R3"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
         keep = E.FIELDS + ("issuer",)
         new = [dict(p, **{k: v for k, v in (got.get(p["page"]) or {}).items() if k in keep and v}) for p in f["ev"]["pages"]]
         for n in extra:
@@ -174,7 +174,7 @@ class Resolver:
         ctx = {"file": f["file"], "sha256": f["row"].get("sha256")}
         try: a = self._call(self.adjudicate, pack, ctx) or {}
         except CapReached: f["verdicts"]["R4"] = {"linked": False, "reason": "cap_reached"}; f["cap"] = True; return
-        except Exception as e: f["verdicts"]["R4"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
+        except Exception as e: self._hook_failed(e); f["verdicts"]["R4"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
         chosen = self._pick(a.get("candidate"), live)
         ok = a.get("verdict") == "same" and chosen is not None
         f["verdicts"]["R4"] = {"linked": ok, "verdict": a.get("verdict"), "candidate": a.get("candidate"), "chosen_individual": chosen["individual_id"] if chosen else None, "reason": a.get("reason", "")[:200]}
@@ -183,10 +183,20 @@ class Resolver:
             f["verdicts"]["R5"] = {"linked": False, "reason": "skipped_no_hook"}; return
         try: b = self._call(self.confirm, pack, ctx) or {}
         except CapReached: f["verdicts"]["R5"] = {"linked": False, "reason": "cap_reached"}; f["cap"] = True; return
-        except Exception as e: f["verdicts"]["R5"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
+        except Exception as e: self._hook_failed(e); f["verdicts"]["R5"] = {"linked": False, "reason": "hook_error:" + type(e).__name__}; return
         ok5 = b.get("verdict") == "same" and self._pick(b.get("candidate"), live) is chosen
         f["verdicts"]["R5"] = {"linked": ok5, "verdict": b.get("verdict"), "candidate": b.get("candidate"), "reason": b.get("reason", "")[:200]}
         if ok5: f["link"] = ("R4+R5", chosen)
+
+    @staticmethod
+    def _hook_failed(e):
+        """A failing model hook leaves the file unresolved (never links) but must be loud: stderr once per error type."""
+        import sys
+        seen = Resolver._hook_errors
+        if type(e).__name__ not in seen:
+            seen.add(type(e).__name__); print(f"resolver: model hook failed ({type(e).__name__}: {str(e)[:200]}); affected files stay unresolved", file=sys.stderr)
+
+    _hook_errors = set()
 
     @staticmethod
     def _call(hook, pack, ctx):
