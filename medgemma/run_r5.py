@@ -13,18 +13,41 @@ from classifier.readextract.extract import parse_obj
 R5_SYSTEM = ("You are the page model for scanned hospital records. Return ONE JSON object with keys form_code (catalogue code or UNSURE), blank (bool), title_text, "
              "identity {patient_name, uhid, ip_no, age_years, sex, dates, issuer, relationship_marker}, fields (per-form extraction), transcription (all text in reading order, tables one row per line with ' | ').")
 RUNS = B.RUNS
+MAXTOK = int(os.environ.get("MG_MAXTOK", "5000"))
+
+def recover_transcription(text):
+    """Tolerant read of a (possibly truncated) page_v1 answer: the transcription string up to wherever the output was cut. None if no transcription key."""
+    import re
+    m = re.search(r'"transcription"\s*:\s*"', text or "")
+    if not m: return None
+    body = text[m.end():]; out = []; i = 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            n = body[i + 1]; out.append({"n": "\n", "t": "\t", '"': '"', "\\": "\\", "/": "/", "r": "\r"}.get(n, n)); i += 2
+            if n == "u" and i + 4 <= len(body):
+                try: out[-1] = chr(int(body[i:i + 4], 16)); i += 4
+                except ValueError: pass
+            continue
+        if c == '"': break
+        out.append(c); i += 1
+    return "".join(out)
 
 def ocr(name, rd, gpu, key):
     ids = [i for i, _ in obench.sample_ids(f"{oc.WORK}/sample.json")]
     path = f"{oc.WORK}/out/{name}.text.jsonl"
     if os.path.exists(path): os.remove(path)
     items = [dict(id=i, system=R5_SYSTEM, user="Process this page.", jpegs=[oc.page_jpeg(i)]) for i in ids]
-    out, gpu_s = B.drive(rd, items, 5000, "ocr")
+    out, gpu_s = B.drive(rd, items, MAXTOK, "ocr")
+    with open(os.path.expanduser(f"~/rcr/medgemma/r5_raw_{name}.jsonl"), "w") as rf:
+        for r in out: rf.write(json.dumps(dict(id=r["id"], text=r["text"], finish=r["finish"], out_tok=r["out_tok"]), ensure_ascii=False) + "\n")
     bad = 0
     with open(path, "w") as f:
         for r in out:
             j = parse_obj(r["text"]); t = j.get("transcription") if isinstance(j, dict) else None
-            if not isinstance(t, str): bad += 1; t = r["text"] if not isinstance(j, dict) else ""
+            if not isinstance(t, str):
+                bad += 1; t = recover_transcription(r["text"]) if os.environ.get("MG_RECOVER") == "1" else (r["text"] if not isinstance(j, dict) else "")
+                if t is None: t = ""
             f.write(json.dumps(dict(id=r["id"], text=t, in_tok=r["in_tok"], out_tok=r["out_tok"], latency_s=r["latency_s"], finish=r["finish"]), ensure_ascii=False) + "\n")
     print("ocr pages", len(out), "json without transcription", bad)
     open(f"{RUNS}/runs.jsonl", "a").write(json.dumps(dict(name=name, key=key, gpu=gpu, task="ocr", pages=len(out), gpu_s=gpu_s, ts=time.time())) + "\n")
