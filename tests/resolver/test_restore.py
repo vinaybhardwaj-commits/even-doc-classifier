@@ -67,3 +67,9 @@ def test_folder_only_restores_on_two_agreeing_name_tokens():
 
 def test_restore_profile_is_on_for_batch_only():
     assert C.load_profile("batch")["restore_rules"] is True and not C.load_profile("ehbr").get("restore_rules")
+
+
+def test_folder_only_is_not_restored_on_a_sex_or_age_mismatch():
+    assert dec("folder_only_name_disagrees", name="Ramesh Kumar Gowda", age_sex="45/M") == "folder_only"
+    assert dec("folder_only_name_disagrees", name="Ramesh Kumar Gowda", age_sex="45/F") is None
+    assert dec("folder_only_name_disagrees", name="Ramesh Kumar Gowda", age_sex="70/M") is None

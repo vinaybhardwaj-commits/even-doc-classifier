@@ -123,5 +123,7 @@ def decide(reason, ev, ind, reg):
         ov = best_overlap(_names(ev), ind)[1]
         return rule if near and _sex_ok(ev, ind) and ov >= 0.7 and (ev["age"] is None or ind["age"] is None or abs(ev["age"] - ind["age"]) <= AGE_TOL) else None
     if rule == "folder_only":
-        return rule if best_overlap(_names(ev), ind)[0] >= 2 else None
+        sex_bad = bool(ev["sex"]) and bool(ind["gender"]) and ev["sex"] != ind["gender"]
+        age_bad = ev["age"] is not None and ind["age"] is not None and abs(ev["age"] - ind["age"]) > AGE_TOL
+        return rule if best_overlap(_names(ev), ind)[0] >= 2 and not sex_bad and not age_bad else None      # a sex / age mismatch -> review
     return None

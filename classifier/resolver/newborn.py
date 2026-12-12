@@ -9,11 +9,12 @@ A baby page outside that window (e.g. a 7-month-old) is untouched: it still bloc
 `view(ev, ind, cfg)` returns the evidence as seen for that candidate: the passing newborn pages no longer make the file a 'baby' file,
 their age/sex are not the patient's, and their 'Baby of X' name counts as the mother's name (X)."""
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from ..identity import normalize as N
 from . import names as NM
 
 MAX_DAYS = 28.5
+FAR_DAYS = 366      # a page dated more than a year from the delivery admission goes to review, never to the baby
 
 
 _AGE_UNIT = re.compile(r"(\d+(?:\.\d+)?)\s*(d|days?|w|wks?|weeks?|m|mos?|mths?|months?|y|yrs?|years?)(?![a-z])", re.I)
@@ -122,6 +123,8 @@ def ruling(dates, baby, reg, cfg):
     mom, v = m
     if not dates: return "review", mom
     slack = timedelta(days=cfg.get("ip_date_slack_days", 1)); end = v["end"] or v["start"]
+    if any(d > date.today() or d < v["start"] - timedelta(days=FAR_DAYS) or d > end + timedelta(days=FAR_DAYS) for d in dates):
+        return "review", mom                      # a future / impossible or far-off date is a misread, not care after the admission
     if all(v["start"] - slack <= d <= end + slack for d in dates): return "mother", mom
     if all(d > end + slack for d in dates): return "baby", mom
     return "review", mom

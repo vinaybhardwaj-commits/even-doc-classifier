@@ -117,7 +117,7 @@ def main(argv=None):
             ds = sorted(E.build(row, cfg["unknown_issuer_is_even"])["dates"])
             verdict, mom = NB.ruling(ds, reg.inds[r["individual_id"]], reg, cfg)
             if verdict == "mother":
-                r.update(individual_id=mom["individual_id"], patient_uhid=mom.get("uhid") or mom["individual_id"], flags=sorted(set(r.get("flags", [])) | {"newborn_in_mother_chart"}))
+                r.update(individual_id=mom["individual_id"], patient_uhid=mom.get("kx_uhid") or mom["individual_id"], flags=sorted(set(r.get("flags", [])) | {"newborn_in_mother_chart"}))
                 audits["newborn_to_mother"] += 1
             elif verdict == "review":
                 r.update(status="unresolved", patient_uhid=None, individual_id=None, reasons=["newborn_review_no_date_or_outside_window"])
