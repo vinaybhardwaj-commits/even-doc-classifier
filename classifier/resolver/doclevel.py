@@ -70,11 +70,62 @@ def audit(rec, row, reg, cfg, strict=False, soft_out=None):
     return bad
 
 
+def online_for(offline_hooks, a):
+    """R4 / R5 may call the models (shared USD cap, fresh cost file) for the units listed in --online-docs only; everything else is cache-only.
+    Images: the unit's own pages (a split document's page range), fetched from the local object dir or the bucket."""
+    from .adjudicate_bedrock import make_page_adjudicator
+    from .crosscheck_vertex import make_page_confirmer
+    from .stagecache import StageCache
+    from .meter import Meter
+    from .pageimages import _jpeg
+    only = {l.strip() for l in open(a.online_docs) if l.strip()}
+    objs = json.load(open(a.objects)); box = {}
+    meter = Meter(a.cap_usd, os.path.join(a.state_dir, "cost_r4.json"))
+    def fetch(sha):
+        loc = os.path.expanduser(f"~/rcr/objects/{sha}")
+        if os.path.exists(loc): return open(loc, "rb").read()
+        if "b" not in box:
+            from google.cloud import storage
+            box["b"] = storage.Client(project=a.project).bucket(a.bucket)
+        return box["b"].blob(objs[sha]).download_as_bytes()
+    def images(unit, n=6):
+        import fitz
+        sha, _, rng = unit.partition("#")
+        lo, hi = (int(x) for x in rng.split("-")) if rng else (1, n)
+        cdir = os.path.join(a.state_dir, "img_units"); os.makedirs(cdir, exist_ok=True)
+        c = os.path.join(cdir, unit.replace("#", "_") + "_{}.jpg"); out = []
+        for i in range(min(n, hi - lo + 1)):
+            if os.path.exists(c.format(i)): out.append(open(c.format(i), "rb").read()); continue
+            break
+        else: return out
+        out = []
+        try:
+            d = fitz.open(stream=fetch(sha), filetype="pdf")
+            for i in range(lo - 1, min(hi, d.page_count, lo - 1 + n)): out.append(_jpeg(d[i].get_pixmap(dpi=110), fitz))
+        except Exception:
+            try: out = [_jpeg(fitz.Pixmap(fetch(sha)), fitz)]
+            except Exception: return []
+        for i, b in enumerate(out): open(c.format(i), "wb").write(b)
+        return out
+    st = a.state_dir
+    adj = make_page_adjudicator(images, meter, StageCache(os.path.join(st, "opus.jsonl")))
+    conf = make_page_confirmer(images, meter, StageCache(os.path.join(st, "gemini.jsonl")), project=a.project)
+    def pick(on, off):
+        def hook(evidence, candidates, ctx=None):
+            return (on if ((ctx or {}).get("sha256") or (ctx or {}).get("file")) in only else off)(evidence, candidates, ctx=ctx)
+        hook.wants_ctx = True
+        return hook
+    return (offline_hooks[0], pick(adj, offline_hooks[1]), pick(conf, offline_hooks[2]))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m classifier.resolver.doclevel")
     for k in ("files", "identity", "registry", "out-dir"): ap.add_argument("--" + k, required=True)
     ap.add_argument("--pages", action="append", required=True); ap.add_argument("--visits"); ap.add_argument("--profile", default="batch", choices=sorted(C.PROFILES))
     ap.add_argument("--top-folder", action="store_true"); ap.add_argument("--shards", type=int, default=1); ap.add_argument("--state-dir"); ap.add_argument("--hospital", default="")
+    ap.add_argument("--online-docs", help="file of unit sha256s (one per line) whose R4 / R5 may call the models; every other unit stays cache-only")
+    ap.add_argument("--objects", help="json {file sha256: bucket object}"); ap.add_argument("--bucket"); ap.add_argument("--project", default="clinical-infra")
+    ap.add_argument("--cap-usd", type=float, default=0.0, help="hard cap over Bedrock + Vertex for the --online-docs calls")
     a = ap.parse_args(argv)
     ehbr = a.profile == "ehbr"
     os.makedirs(a.out_dir, exist_ok=True)
@@ -88,6 +139,7 @@ def main(argv=None):
         from .meter import Meter
         ns = argparse.Namespace(offline=True)
         hooks = build_hooks(ns, a.state_dir, Meter(0, None))
+        if a.online_docs: hooks = online_for(hooks, a)
     pages = DOC.load_pages(*a.pages)
     # shards of whole folders (a folder is the unit of folder context), run one after the other to bound memory; same result as one run
     key = (lambda f: _top(f)) if a.top_folder else (lambda f: f.get("batch") or f.get("folder") or "")
