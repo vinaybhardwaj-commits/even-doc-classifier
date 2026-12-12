@@ -10,7 +10,7 @@ def run(out, hospital, cohort_dir, to):
     cat = next((p.get("catalogue_version") for p in inp.pages if p.get("catalogue_version")), None)
     docs = [d for d in FS.build_docs(inp) if not all(d["cls_of"][p["id"]] == "BLANK" for p in d["pages"])]
     metas = [FS.build_meta(d, inp, ctx, cat)[0] for d in docs]
-    src = CO.Sources(cohort_dir); FS.attach_cohort(metas, inp, src)
+    src = CO.Sources(cohort_dir); FS.attach_cohort(metas, inp, src, ctx.uid)
     rows = [{"doc_id": m["doc_id"], "kx_uhid": m["kx_uhid"], "admission": {"encounter_id": m["admission"]["encounter_id"]}, "cohort": m["cohort"], "link_status": m["link"]["status"]} for m in metas]
     cov = CO.coverage(rows, src); cov["documents_total"] = len(rows); cov["by_link_status"] = dict(collections.Counter(r["link_status"] for r in rows))
     kx = [r for r in rows if r["cohort"] and (r["cohort"]["department"]["source"] or r["cohort"]["specialty"]["source"])]

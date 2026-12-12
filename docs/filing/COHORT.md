@@ -14,5 +14,8 @@ Every key is `{value, source}`, nullable. Source order: KX export first, page fi
 - `even_programmes` (dpipe_managed_care_pipeline): `programme_enrolled` = joined, start<=admission<=end; `programme_eligible` = not joined, eligible_date<=admission.
 - `care_manager_calls`: TEST* rows skipped. The export holds only undated `post_hospital_followup` rows (no cdmss_care_call rows yet), so a follow-up is tied to an admission only when it is the patient's sole known admission (`matched_by: sole_admission`); otherwise `recorded: null` (`ambiguous_undated`). cdmss calls would count within 30 days after discharge.
 A group whose export is absent is `{value: null, source: "not_available"}`. `python -m classifier.run.cohort_report` computes coverage over a whole run dir without staging PDFs.
+## Scope of keys
+A document with no resolved encounter (none, or pre-KX) gets patient-level keys only (membership, programme eligible/enrolled, as of its document date) and its own page-field diagnoses/procedures; every admission-scoped key (dates, LOS, readmission, KX fields, surgery cases/recommendations, care-manager follow-up) is null, and it forms no admission in the index/coverage. A follow-up is `sole_admission` only when the document has an encounter and the UHID's known admissions (visits, KX admissions, KX discharge records) number one. KX matching ignores rows of another hospital; surgery recommendations must be after the previous stay's discharge.
+
 ## Not done
 Page-extracted diagnoses/procedures are empty everywhere so far (no read-stage output in these runs). EHBR: no classify/resolve run dir exists yet, so no EHBR coverage.

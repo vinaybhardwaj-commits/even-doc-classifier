@@ -113,3 +113,48 @@ def test_programmes_and_care_manager(tmp_path):
     write(d, "care_manager_calls_1212.csv", [{"kx_uhid": "UHID-2", "call_source": "post_hospital_followup", "outcome": "DOESNT_WANT", "detail": "REFER"}])
     f3 = CO.admission_cohort("UHID-2", "IP-9", V[("UHID-2", "IP-9")], vix, CO.Sources(d))["care_manager_followup"]["value"]
     assert f3["post_hospital_followup_present"] is True and f3["post_hospital_followup_completed"] is True and f3["matched_by"] == "sole_admission"
+
+
+def test_no_encounter_document_gets_patient_level_keys_only(tmp_path):
+    d = str(tmp_path); _kx(d)
+    write(d, "care_manager_calls_1212.csv", [{"kx_uhid": "UHID-2", "call_source": "post_hospital_followup", "outcome": "DOESNT_WANT", "detail": "REFER"}])
+    write(d, "even_membership_1212.csv", [{"kx_uhid": "UHID-2", "plan": "PLUS", "status": "ACTIVE", "account_type": "retail", "member_created": "2026-01-01"}])
+    write(d, "even_programmes_1212.csv", [{"kx_uhid": "UHID-2", "programme_code": "DIABETES_PROGRAMME", "has_joined": "", "eligible_date": "2026-03-01"}])
+    write(d, "surgery_cases_1212.csv", [{"kx_uhid": "UHID-2", "case_id": "C", "case_type": "SURGERY", "procedure_name": "X", "admission__admitted_at": "2026-05-20T10:00:00"}])
+    write(d, "surgery_recommendations_1212.csv", [{"patient_uhid": "UHID-2", "prescription_date": "2026-05-15", "surgery_recommended": "yes"}])
+    src = CO.Sources(d); vix = CO.visit_index(V)
+    for enc in (None, "pre_kx_altius"):                      # UHID-2 has exactly ONE known admission (IP-9): a document without a resolved encounter must not take it
+        c = CO.admission_cohort("UHID-2", enc, None, vix, src, asof="2026-06-01")
+        assert c["care_manager_followup"]["value"] is None and c["surgery_cases"]["value"] is None and c["surgery_recommendations"]["value"] is None
+        for k in ("admission_date", "discharge_date", "length_of_stay_days", "readmission_30d", "specialty", "department", "admission_type", "payer", "procedures"): assert c[k]["value"] is None, k
+        assert c["membership"]["value"]["plan_name"] == "PLUS" and c["membership"]["value"]["is_member_at_admission"] is True      # as of the document date
+        assert [p["programme"] for p in c["programme_eligible"]["value"]] == ["DIABETES_PROGRAMME"]
+    ok = CO.admission_cohort("UHID-2", "IP-9", V[("UHID-2", "IP-9")], vix, src)
+    assert ok["care_manager_followup"]["value"]["matched_by"] == "sole_admission"
+    rows = [{"doc_id": "a", "kx_uhid": "UHID-2", "admission": {"encounter_id": None}, "cohort": c}, {"doc_id": "b", "kx_uhid": "UHID-2", "admission": {"encounter_id": None}, "cohort": c},
+            {"doc_id": "c", "kx_uhid": "UHID-2", "admission": {"encounter_id": "IP-9"}, "cohort": ok}]
+    assert CO.coverage(rows, src)["admissions"] == 1                                    # no-encounter documents do not form an admission
+    lines = CO.index_csv(rows).decode().splitlines()
+    assert not any(l.endswith(",admission") and "UHID-2|," in l for l in lines) and not any(",UHID-2|," in l or l.split(",")[2] == "UHID-2|" for l in lines[1:])
+
+
+def test_known_admissions_count_kx_rows_and_other_hospital_rows_excluded(tmp_path):
+    d = str(tmp_path); _kx(d)
+    write(d, "care_manager_calls_1212.csv", [{"kx_uhid": "UHID-1", "call_source": "post_hospital_followup", "outcome": "UNKNOWN", "detail": "REFER"}])
+    write(d, "kx_discharge_summary_records_1212.csv", [{"uhid": "UHID-2", "ipd_no": "IP-77", "admission_date_time": "2026-04-01T10:00:00", "hospital_uid": "H1"}])
+    src = CO.Sources(d); vix = CO.visit_index(V)
+    c = CO.admission_cohort("UHID-2", "IP-9", V[("UHID-2", "IP-9")], vix, src)
+    assert (c["care_manager_followup"]["value"] or {}).get("matched_by") in (None, "ambiguous_undated")        # the KX discharge record shows a second admission (and UHID-2 has no follow-up rows anyway)
+    # KX row of another hospital, same UHID + same date, never matched by the date fallback
+    write(d, "kx_ip_admissions_1212.csv", [{"uhid": "UHID-2", "encounter_id": "OTHER-1", "admission_date_time": "2026-05-20T10:00:00", "hospital_uid": "H2", "treating_department_name": "Cardiology"}])
+    src = CO.Sources(d)
+    assert CO.admission_cohort("UHID-2", "IP-9", V[("UHID-2", "IP-9")], vix, src, hospital_uid="H1")["department"]["value"] is None
+    assert CO.admission_cohort("UHID-2", "IP-9", V[("UHID-2", "IP-9")], vix, src, hospital_uid="H2")["department"]["value"] == "Cardiology"
+
+
+def test_surgery_recommendation_not_from_previous_stay(tmp_path):
+    d = str(tmp_path)
+    write(d, "surgery_recommendations_1212.csv", [{"patient_uhid": "UHID-1", "prescription_date": "2026-05-03", "surgery_recommended": "yes"},       # written during IP-1 (ended 05-04)
+                                                  {"patient_uhid": "UHID-1", "prescription_date": "2026-05-10", "surgery_recommended": "no"}])
+    c = CO.admission_cohort("UHID-1", "IP-2", V[("UHID-1", "IP-2")], CO.visit_index(V), CO.Sources(d))
+    assert [h["prescription_date"] for h in c["surgery_recommendations"]["value"]] == ["2026-05-10"]

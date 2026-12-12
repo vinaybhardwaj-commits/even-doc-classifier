@@ -334,7 +334,7 @@ def iso_now(): return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-
 def go_ts(iso): return FE.go_time(datetime.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc))
 
 
-def attach_cohort(metas, inp, src):
+def attach_cohort(metas, inp, src, hospital_uid=None):
     """meta['cohort'] for every LINKED document, None otherwise (no known patient -> no KX / Even keys). Admission-level diagnoses / procedures are pooled over the documents of ONE
     known encounter only; a document without an encounter (or pre-KX) carries its own page fields and never borrows another document's."""
     merged = {k: CO.merge_visit(rs) for k, rs in inp.visits_all.items()}      # cohort only: linking and the admission block keep inp.visits
@@ -352,7 +352,7 @@ def attach_cohort(metas, inp, src):
         enc = m["admission"]["encounter_id"]; kx = m["kx_uhid"]
         key = (kx.upper(), enc) if enc and enc != "pre_kx_altius" else (kx.upper(), m["doc_id"])
         if key not in cache:
-            cache[key] = CO.admission_cohort(kx, enc, merged.get((kx.upper(), str(enc or ""))), vix, src, group.get(key) or [terms[m["doc_id"]]])
+            cache[key] = CO.admission_cohort(kx, enc, merged.get((kx.upper(), str(enc or ""))), vix, src, group.get(key) or [terms[m["doc_id"]]], hospital_uid, m["doc_date"])
         t = terms[m["doc_id"]]
         m["cohort"] = CO.doc_cohort(cache[key], t[0], CO._flat(m.get("extracted_fields")), t[3])
 
@@ -398,7 +398,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
 
     built = [(d, *build_meta(d, inp, ctx, cat_label)) for d in docs]
     add_names([b[1] for b in built]); mark_duplicates([b[1] for b in built])
-    attach_cohort([b[1] for b in built], inp, CO.Sources(getattr(ctx, "cohort_dir", None)))
+    attach_cohort([b[1] for b in built], inp, CO.Sources(getattr(ctx, "cohort_dir", None)), ctx.uid)
     by_sha = collections.defaultdict(list)
     for b in built:
         if all(b[0]["cls_of"][p["id"]] == "BLANK" for p in b[0]["pages"]): skipped["blank_only"] += 1; continue      # a standalone blank/struck-through document is not a patient record

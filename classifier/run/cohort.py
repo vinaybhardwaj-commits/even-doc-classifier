@@ -140,8 +140,9 @@ def _flat(ext):
 
 
 # ---------------------------------------------------------------- admission-level keys
-def kx_match(rows, enc_keys, adm_date, date_cols=("admission_date_time",)):
+def kx_match(rows, enc_keys, adm_date, date_cols=("admission_date_time",), hospital_uid=None):
     """Rows of one KX table for this admission: by encounter id first, else by admission DATE (a UHID with several same-date admissions stays ambiguous -> None)."""
+    if hospital_uid: rows = [r for r in rows if not _s(r.get("hospital_uid")) or _s(r.get("hospital_uid")) == hospital_uid]      # never a row of another hospital
     by_enc = [r for r in rows if enc_keys and any(_s(r.get(c)) and _s(r.get(c)).upper().replace(" ", "") in enc_keys for c in ("encounter_id", "identifier", "ipd_no", "ip", "ip_number"))]
     if by_enc: return by_enc, "encounter_id"
     if adm_date:
@@ -189,9 +190,10 @@ def _member_row(rows, adm):
     return best
 
 
-def even_groups(src, uhid, adm, dis, enc_keys, n_adm=None):
+def even_groups(src, uhid, adm, dis, enc_keys, n_adm=None, prev_dis=None, only=None):
     """Membership / programmes / care-manager / surgery cases / surgery recommendations from db13 exports only. A group whose export is not loaded is null with source not_available."""
     out = {}
+    if only is None: only = set(EVEN_GROUPS)
     if "member" in src.have:
         rows = src.get("member", uhid); best = _member_row(rows, adm) if rows else None
         if not best: out["membership"] = {"value": None, "source": None}
@@ -224,7 +226,7 @@ def even_groups(src, uhid, adm, dis, enc_keys, n_adm=None):
         in30 = [r for r in cdm if _d(r.get("call_time")) and dis and dis < _d(r.get("call_time")) <= dis + datetime.timedelta(days=30)] if dis else []
         done = [r for r in fu if (_s(r.get("outcome")) or "UNKNOWN").upper() != "UNKNOWN"]
         undated = bool(fu) and not any(_d(r.get("call_time")) for r in fu)
-        sole = n_adm is not None and n_adm <= 1
+        sole = bool(enc_keys) and n_adm is not None and n_adm <= 1      # needs a resolved encounter of our own
         # post-hospital follow-up rows carry no date: they are tied to an admission only when it is the patient's sole known admission, else the answer is undetermined (None)
         pf = None if (fu and undated and not sole) else bool(fu)
         out["care_manager_followup"] = {"value": {"recorded": True if in30 else pf, "cdmss_calls_within_30d_after_discharge": len(in30) if dis and cdm else None,
@@ -247,13 +249,13 @@ def even_groups(src, uhid, adm, dis, enc_keys, n_adm=None):
         hits = []
         for r in src.get("rec", uhid):
             pd = _d(r.get("prescription_date"))
-            if not (adm and pd and 0 <= (adm - pd).days <= 30): continue            # a surgery / admission recommendation written in the 30 days up to the admission
+            if not (adm and pd and 0 <= (adm - pd).days <= 30 and (prev_dis is None or pd > prev_dis)): continue      # written in the 30 days up to THIS admission and after the previous stay ended (not a previous stay's prescription)
             ans = {k: _s(r.get(k)) for k in ("surgery_recommended", "surgery_type", "surgery_likely", "surgery_likely_type", "admission_recommended", "admission_type")}
             if not any(ans.values()): continue                                         # many rows are all-null: not a recommendation
             hits.append({"prescription_date": str(pd), "days_before_admission": (adm - pd).days, **ans})
         out["surgery_recommendations"] = _kv(sorted(hits, key=lambda h: h["prescription_date"]), "db13:prescription_surgery_recommendation")
     else: out["surgery_recommendations"] = dict(NA)
-    return out
+    return {k: v for k, v in out.items() if k in only}
 
 
 def merge_visit(rows):
@@ -273,15 +275,23 @@ def visit_index(visits):
     return ix
 
 
-def admission_cohort(kx_uhid, enc, visit, vix, src, docs_terms=None):
+def admission_cohort(kx_uhid, enc, visit, vix, src, docs_terms=None, hospital_uid=None, asof=None):
     """Cohort of one admission. `visit` = the visits.csv row (KX encounter) or None; `docs_terms` = [(cls, dx terms, proc terms)] of the linked documents of this admission."""
     uhid = (kx_uhid or "").upper()
     enc_keys = {str(enc).upper().replace(" ", "")} if enc and enc != "pre_kx_altius" else set()
+    if not enc_keys:
+        # no resolved encounter (none, or pre-KX): patient-level keys only (membership / programmes, as of the document date); every admission-scoped key stays null
+        c = {k: {"value": None, "source": None} for k in KEYS}
+        c.update(even_groups(src, uhid, _d(asof), None, set(), None, None, only={"membership", "programme_eligible", "programme_enrolled"}))
+        for k in ("care_manager_followup", "surgery_cases", "surgery_recommendations"):
+            if not (src.have >= {"calls"} if k == "care_manager_followup" else src.have >= {"sx"} if k == "surgery_cases" else src.have >= {"rec"}): c[k] = dict(NA)
+        c["_match"] = {"kx_admission_matched_by": None, "scope": "patient_level"}
+        return c
     adm = _d((visit or {}).get("visit_date") or (visit or {}).get("admission_date_time")); dis = _d((visit or {}).get("discharge_date"))
-    kadm, by = kx_match(src.get("adm", uhid), enc_keys, adm) if "adm" in src.have else ([], None)
+    kadm, by = kx_match(src.get("adm", uhid), enc_keys, adm, hospital_uid=hospital_uid) if "adm" in src.have else ([], None)
     ka = kadm[0] if kadm else {}
-    kdsr, _ = kx_match(src.get("dsr", uhid), enc_keys, adm, ("admission_date_time",)) if "dsr" in src.have else ([], None)
-    kot, _ = kx_match(src.get("ot", uhid), enc_keys, adm, ("created_at", "g_creation_time")) if "ot" in src.have else ([], None)
+    kdsr, _ = kx_match(src.get("dsr", uhid), enc_keys, adm, ("admission_date_time",), hospital_uid) if "dsr" in src.have else ([], None)
+    kot, _ = kx_match(src.get("ot", uhid), enc_keys, adm, ("created_at", "g_creation_time"), hospital_uid) if "ot" in src.have else ([], None)
     kd = kdsr[0] if kdsr else {}
     adm = adm or _d(ka.get("admission_date_time")) or _d(kd.get("admission_date_time")); dis = dis or _d(kd.get("discharge_date_time"))
     a_src = "visits" if visit and (visit.get("visit_date") or visit.get("admission_date_time")) else "kx_ip_admissions" if ka.get("admission_date_time") else "kx_discharge_summary_records" if kd.get("admission_date_time") else None
@@ -313,8 +323,11 @@ def admission_cohort(kx_uhid, enc, visit, vix, src, docs_terms=None):
     c["diagnoses"] = {"value": dxs or None, "source": "page_fields" if dxs else None}
     rd = readmission(uhid, adm, vix, enc)
     c["readmission_30d"] = {"value": rd, "source": "visits" if rd else None}
-    n_adm = len({e for _, _, e in vix.get(uhid, ())} | ({enc} if enc else set()))      # known admissions of this UHID (IP visits + this one)
-    ev = even_groups(src, uhid, adm, dis, enc_keys, n_adm); c.update(ev)
+    norm = lambda e: str(e).upper().replace(" ", "")
+    known = {norm(e) for _, _, e in vix.get(uhid, ())} | {norm(e) for r in src.get("adm", uhid) if (_s(r.get("patient_type")) or "IP").upper() != "ER" for e in [_s(r.get("encounter_id")) or _s(r.get("identifier"))] if e} \
+        | {norm(r["ipd_no"]) for r in src.get("dsr", uhid) if _s(r.get("ipd_no"))} | enc_keys      # known admissions of this UHID: visits, KX admissions, KX discharge records (any hospital), this one
+    prev_dis = max((b for a, b, e in vix.get(uhid, ()) if e != enc and b and adm and b <= adm), default=None)
+    ev = even_groups(src, uhid, adm, dis, enc_keys, len(known), prev_dis); c.update(ev)
     sxs = (ev["surgery_cases"]["value"] or []) if ev["surgery_cases"]["source"] != "not_available" else []
     for h in sxs:                                                       # a surgery case that was admitted for THIS admission supplies procedure / diagnosis names (db13), after KX and before page text
         if h["procedure"] and ("p", norm_name(h["procedure"])) not in seen: seen.add(("p", norm_name(h["procedure"]))); procs.insert(len([p for p in procs if p["source"] != "db13:surgery_cases" and not p["source"].startswith("page_fields")]), {"name": norm_name(h["procedure"]), "code": None, "code_system": None, "source": "db13:surgery_cases"})
@@ -363,7 +376,7 @@ def index_rows(rows):
     for r in rows:
         c = r.get("cohort")
         if not c: continue
-        ak = f"{r.get('kx_uhid') or ''}|{(r.get('admission') or {}).get('encounter_id') or r.get('ip_uid') or ''}"
+        enc = (r.get("admission") or {}).get("encounter_id"); ak = f"{r.get('kx_uhid') or ''}|{enc}" if enc and enc != "pre_kx_altius" else ""      # no resolved encounter: no admission key, never a shared one
         for k, v in _flatten(c): out.append((k, v, ak, r["doc_id"]))
     return sorted(out)
 
@@ -373,7 +386,7 @@ def index_csv(rows):
     seen_adm = set()
     for k, v, ak, did in index_rows(rows):
         w.writerow([k, v, ak, did, "document"])
-        if (k, v, ak) not in seen_adm: seen_adm.add((k, v, ak)); w.writerow([k, v, ak, "", "admission"])
+        if ak and (k, v, ak) not in seen_adm: seen_adm.add((k, v, ak)); w.writerow([k, v, ak, "", "admission"])
     return buf.getvalue().encode("utf-8")
 
 
@@ -381,7 +394,9 @@ def coverage(rows, src):
     """Per-key coverage over linked documents and over distinct admissions (counts of non-null values)."""
     docs = [r for r in rows if r.get("cohort")]
     adm = {}
-    for r in docs: adm[(r.get("kx_uhid"), (r.get("admission") or {}).get("encounter_id") or r.get("ip_uid"))] = r["cohort"]
+    for r in docs:
+        enc = (r.get("admission") or {}).get("encounter_id")
+        if enc and enc != "pre_kx_altius": adm[(r.get("kx_uhid"), enc)] = r["cohort"]      # admissions = documents with a resolved encounter only
     def cov(cs): return {k: sum(1 for c in cs if (c.get(k) or {}).get("value") not in (None, [], {})) for k in KEYS}
     docs_c = [r["cohort"] for r in docs]
     srcs = collections.defaultdict(collections.Counter)
