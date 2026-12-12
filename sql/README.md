@@ -1,0 +1,8 @@
+# Cohort exports: SQL for db13 (read only)
+Run each file in db13, export the result as CSV (header row) to `~/rcr/cohort/<name>.csv`; keep each under ~500k rows (every query ends with LIMIT 500000 and says how to page if it hits it).
+
+**Scope.** 476k UHIDs in `mrd_uid_map_1211.csv` are too many to inline, so each query is scoped by `kx_uhid IS NOT NULL` + the hospital filter below; the cohort code then joins to the map locally (extra rows are ignored). Set the two hospital uids once per file (`hosp` CTE): `vZmEPseTKP3vS3DrZzrv` (EHRC, seen in visits export) and, for EHBR/Altius, the uid of the hospital that owns the `AH....` UHIDs in `individuals` (I do not know it; get it with `SELECT hospital_uid, count(*) FROM individuals WHERE kx_uhid LIKE 'AH%' GROUP BY 1`). `F8jrPHlVTWsvNtB1Iz0k` and `qVRaCiMTi0yfVVbFvxnd` also appear in the registry export; include whichever are MRD hospitals.
+
+**Trust level.** 01-03 (KX) use column names seen in the Nov-26 KX snapshot, so they should work if db13 names the tables the same (`kx_ip_admissions`, `kx_discharge_summaries`/`kx_discharge_summary_records`, `kx_ot_notes`). **04-07 (Even groups) are guesses**: I could not see db13's schema. Run `00_discover.sql` first and tell me the real table/column names (or edit the queries); do not trust 04-07 as written.
+
+The loader (`classifier/run/cohort.py`) wants these filenames/prefixes in the dir: `kx_ip_admissions*.csv`, `kx_discharge_summar*.csv`, `kx_ot_notes*.csv`, `even_membership*.csv`, `even_programmes*.csv`, `care_manager_calls*.csv`, `surgery_cases*.csv`, with a `uhid` or `kx_uhid` column.
