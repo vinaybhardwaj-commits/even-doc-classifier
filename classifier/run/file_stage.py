@@ -483,6 +483,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
     shard = parse_shard(getattr(ctx, "filing_shard", None))
     if shard == "merge": return merge_shards(ctx, sink, validate)
     skip_staged = bool(getattr(ctx, "filing_skip_staged", False))
+    restage = bool(getattr(ctx, "filing_restage_meta", False))      # PDFs already staged are kept (not fetched / split / uploaded); A, B preview, sidecars and text are rebuilt from the CURRENT inputs, with md5 / sha read from the staged A / B
     inp = Inputs(ctx)
     local_dir = getattr(ctx, "filing_dir", None)
     synth = bool(getattr(ctx, "filing_synthetic_uids", False))
@@ -542,23 +543,46 @@ def run(ctx, sink=None, fetch=None, validate=None):
             except (TypeError, ValueError, KeyError): pass
         staged_sha = {x for x in cand if all(prov["doc_id"] in stored_at for _, prov, _ in by_sha[x])}
         ctx.log(f"file: {len(staged_sha)} of {len(my_shas)} files already fully staged, skipped")
+    meta_sha, digests = set(), {}
+    if restage and hasattr(sink, "has"):
+        probe, cand = {}, set()
+        for x in my_shas:
+            grp = by_sha[x]; ok = bool(grp); ks = {}
+            for d, prov, got in grp:
+                status, keys = plan_keys(prov, got, uids, inp, H, app_bucket, ctx.hospital)
+                need = keys[:3] if status == "filed" else keys[:2]
+                if not all(sink.has(k) for k in need): ok = False; break
+                ks[prov["doc_id"]] = (status, keys[1], keys[2] if status == "filed" else None)
+            if ok: cand.add(x); probe.update(ks)
+        blobs = sink.get_many(sorted({k for _, a, b in probe.values() for k in (a, b) if k}))
+        for did, (status, ka, kb) in probe.items():
+            try:
+                j = json.loads(blobs[ka])
+                if status == "filed":
+                    pv = json.loads(j["data"]["additional_metadata"][FE.PROV_KEY]); digests[did] = (j["data"]["document"]["md5"], json.loads(blobs[kb])["data"]["sha"])
+                else: pv = j
+                stored_at[did] = pv["created_at"]
+            except (TypeError, ValueError, KeyError): digests.pop(did, None); stored_at.pop(did, None)
+        meta_sha = {x for x in cand if all(prov["doc_id"] in stored_at and (probe[prov["doc_id"]][0] != "filed" or prov["doc_id"] in digests) for _, prov, _ in by_sha[x])}
+        ctx.log(f"file: restage-meta: {len(meta_sha)} of {len(my_shas)} files keep their staged PDFs")
     for sha in my_shas:
-        group = by_sha[sha]; staged = sha in staged_sha
+        group = by_sha[sha]; staged = sha in staged_sha; meta_only = sha in meta_sha
         cur = {m["doc_id"] for _, m, _ in group}
         for did, p in list(prev_rows.items()):       # the file was re-segmented / a document became blank: what it no longer has is removed, never left beside the new ones
             if p.get("sha256") == sha and did not in cur: drop(p); prev_rows.pop(did); info["removed_stale"] += 1
         if not group: continue
-        if staged: pdfs = [b""] * len(group)
+        if staged or meta_only: pdfs = [b""] * len(group)
         else:
             data = fetch(sha, inp.ingest.get(sha))
             if data is None: skipped["object_missing"] += len(group); continue
             try: pdfs, npages = split_pdf(data, [(d["first"], d["last"]) for d, *_ in group])
             except Exception as e: skipped["unreadable_object"] += len(group); ctx.log(f"file: {sha[:12]} unreadable ({type(e).__name__})"); continue
         put = (lambda k, v: False) if staged else sink.put
+        put_pdf = (lambda k, v: False) if (staged or meta_only) else sink.put
         for (d, prov, got), pdf in zip(group, pdfs):
             if pdf is None: skipped["range_beyond_file"] += 1; continue
             old = prev_rows.get(prov["doc_id"])
-            iso = stored_at[prov["doc_id"]] if staged else (old or {}).get("created_at") or iso_now(); ts = go_ts(iso)      # the first-run timestamp is kept, so a rerun is byte-identical
+            iso = stored_at[prov["doc_id"]] if (staged or meta_only) else (old or {}).get("created_at") or iso_now(); ts = go_ts(iso)      # the first-run timestamp is kept, so a rerun is byte-identical
             prov["created_at"] = iso
             kx = prov["kx_uhid"]; ids, why = uids.resolve(kx, prov["individual_id"]) if prov["link"]["status"] == "linked" else (None, None)
             if why and why not in ("ok", "synthetic"): info["unmapped_" + why] += 1
@@ -568,7 +592,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
             if status == "filed":
                 vrow = inp.visits.get((kx.upper(), str(prov["admission"]["encounter_id"] or "")))
                 ip_uid, has_ev, ad, dd = FE.ip_of(prov["admission"], vrow)
-                A, B, ev, obj = FE.build(prov, ids, ip_uid, has_ev, ad, dd, pdf, ts, app_bucket, ctx.hospital)
+                A, B, ev, obj = FE.build(prov, ids, ip_uid, has_ev, ad, dd, pdf, ts, app_bucket, ctx.hospital, digests.get(prov["doc_id"]) if meta_only else None)
             pdf_key, other = keys_for(H, status, prov, kx, obj, A, B)
             prov["staging_path"] = pdf_key
             tkey = f"{H}/text/{(A or {}).get('uid') or prov['doc_id']}.text.json" if got else None
@@ -577,7 +601,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
                 A["additional_metadata"][FE.PROV_KEY] = FE.provenance_string(prov)       # rebuilt now that staging_path / text_ref are known
             errs = (V["prov"](prov) if V.get("prov") else []) + (V["A"](A) + V["B"](B) if status == "filed" and V.get("A") else [])
             if errs: skipped["schema_invalid"] += 1; ctx.log(f"file: schema errors for {sha[:12]}: {errs[:2]}"); continue
-            changed = put(pdf_key, pdf)
+            changed = put_pdf(pdf_key, pdf)
             if status == "filed":
                 changed |= put(other[0], jbytes(FE.wrap_A(ids["account_uid"], ids["member_uid"], A)))
                 changed |= put(other[1], jbytes(FE.wrap_B_preview(B)))

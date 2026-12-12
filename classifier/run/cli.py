@@ -42,6 +42,7 @@ def build_parser():
     a.add_argument("--filing-prefix", help="stage `file`: staging folder (default filing-staging/<HOSP>); must start with filing-staging/, e.g. filing-staging/ehrc/run-20261212a")
     a.add_argument("--shard", help="stage `file`: i/n works only the files with int(sha256[:8],16) %% n == i and writes manifest.shard-<i>of<n>.jsonl; `merge` then builds manifest.jsonl, events, summary, indexes from all shards")
     a.add_argument("--skip-staged", action="store_true", help="stage `file`: do not fetch / split / upload files whose documents are all already in the staging prefix (resume of the same inputs and code; reads only the small json)")
+    a.add_argument("--restage-meta", action="store_true", help="stage `file`: keep PDFs already in the staging prefix; rebuild A / B preview / sidecars / text from the current inputs (e.g. after the read stage); md5 and sha come from the staged A / B")
     a.add_argument("--filing-target", choices=["even-prod"], help="stage `file`: default --filing-app-bucket for a target (even-prod -> even-prod-app-data)")
     a.add_argument("--promote-catalogue", metavar="DEST", help="after the run, copy learned catalogue versions from <out>/catalogue into DEST (e.g. taxonomy/versions); never automatic")
     return a
@@ -55,6 +56,7 @@ def build_ctx(a, confirmer_factory=None):
     c.novelty_proposals = a.novelty_proposals      # not a Ctx field (config.py untouched); read with getattr
     c.filing_dir, c.filing_limit, c.filing_uid_map, c.filing_synthetic_uids, c.filing_app_bucket, c.filing_target = a.filing_dir, a.filing_limit, a.filing_uid_map, a.filing_synthetic_uids, a.filing_app_bucket, a.filing_target      # not Ctx fields; read with getattr
     c.filing_prefix = getattr(a, "filing_prefix", None)
+    c.filing_restage_meta = getattr(a, "restage_meta", False)
     c.filing_shard, c.filing_skip_staged = getattr(a, "shard", None), getattr(a, "skip_staged", False)
     c.cohort_dir = getattr(a, "cohort_dir", None)      # not a Ctx field; read with getattr
     c.novelty_confirm = None

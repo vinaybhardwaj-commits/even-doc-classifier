@@ -106,7 +106,7 @@ def provenance_string(prov):
     return s
 
 
-def build(prov, ids, ip_uid, has_event, adm_date, dis_date, pdf, ts, app_bucket, hospital):
+def build(prov, ids, ip_uid, has_event, adm_date, dis_date, pdf, ts, app_bucket, hospital, digests=None):
     """prov: our provenance dict; ids: UidMap entry. -> (A, B_preview, event|None, object_key). A and the event are what gets applied. B is Even's all_documents shape for AUDIT ONLY:
     Even's Firestore trigger on miscellaneous_documents writes the real B itself (uid GetUidFromString(sourceUid+doc.uid), which we do not reproduce), so a staged B would be a duplicate."""
     uid = uid_of("mrd-scan", prov["doc_id"])
@@ -114,13 +114,13 @@ def build(prov, ids, ip_uid, has_event, adm_date, dis_date, pdf, ts, app_bucket,
     ptype = filing_types.type_of(prov["form"].get("lexicon_class")) if prov["form"].get("code") else "OTHER"
     typ = {"type": ptype} if prov["form"].get("code") else {"type": "OTHER", "other_text": "UNLABELLED"}
     doc = {"uid": uid, "name": prov["canonical_name"], "upload_uri": f"https://storage.googleapis.com/{app_bucket}/{obj}", "upload_timestamp": ts,
-           "last_status": {"status": "ACTIVE", "timestamp": ts}, "classification": {"types": [typ], "timestamp": ts}, "md5": hashlib.md5(pdf).hexdigest(), "ip_uid": ip_uid}
+           "last_status": {"status": "ACTIVE", "timestamp": ts}, "classification": {"types": [typ], "timestamp": ts}, "md5": digests[0] if digests else hashlib.md5(pdf).hexdigest(), "ip_uid": ip_uid}
     meta = {"ip_uid": ip_uid, "drive_file_id": prov["doc_id"], "group_name": prov["form"].get("code") or "UNLABELLED", "modified_by": MODIFIED_BY, PROV_KEY: provenance_string(prov)}
     ch = ids.get("choice")
     if ch: meta["uid_choice"] = f"{ch['chosen_by']};candidates={ch['candidates']};accounts={ch['accounts']};ipd_owner_determinable={str(ch['ipd_owner_determinable']).lower()}"
     if prov.get("doc_date"): meta["document_received_date"] = prov["doc_date"]
     A = {"uid": uid, "upload_timestamp": ts, "document": doc, "custodian": "EVEN", "additional_metadata": meta}
-    B = {"uid": "preview-only-" + uid, "sha": hashlib.sha256(pdf).hexdigest(), "source": "MISCELLANEOUS_DOCUMENT", "source_uid": uid, "member_uid": ids["member_uid"], "account_uid": ids["account_uid"],
+    B = {"uid": "preview-only-" + uid, "sha": digests[1] if digests else hashlib.sha256(pdf).hexdigest(), "source": "MISCELLANEOUS_DOCUMENT", "source_uid": uid, "member_uid": ids["member_uid"], "account_uid": ids["account_uid"],
          "individual_uid": ids["individual_uid"], "uploaded_document": doc, "document_types": [ptype if prov["form"].get("code") else "OTHER"], "digital_values_extracted": False, "source_path": obj}
     ev = None
     if has_event:

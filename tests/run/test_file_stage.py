@@ -455,3 +455,19 @@ def test_shards_merge_equals_unsharded_and_skip_staged_does_not_fetch(run_dir):
     for i in range(2):
         c.filing_shard = f"{i}/2"; calls.clear(); FS.run(c, fetch=lambda s, r, calls=calls: calls.append(s) or None); n += len(calls)
     assert n == 1                                                                       # only the file with the missing PDF is fetched again
+
+
+def test_restage_meta_keeps_pdfs_and_rebuilds_metadata_from_new_reads(run_dir):
+    c, sha, rel, tp = run_dir
+    FS.run(c); root = os.path.join(c.filing_dir, "filing-staging", H)
+    a_path = glob.glob(os.path.join(root, "firestore", "A", "*.json"))[0]; a0 = json.load(open(a_path)); b_path = a_path.replace("/A/", "/preview_only/B/")
+    pdf0 = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(root, "gcs", "**", "*.pdf"), recursive=True)}
+    assert json.loads(a0["data"]["additional_metadata"]["mrd_scan"])["quality"]["read_pending"] is False
+    os.remove(c.read_out)                                          # the reads vanish: every page is read_pending again
+    calls = []; c.filing_restage_meta = True
+    out = FS.run(c, fetch=lambda s, r: calls.append(s))
+    assert calls == [] and out["skipped"] == {}                    # no object fetched, no schema errors
+    a1 = json.load(open(a_path)); prov = json.loads(a1["data"]["additional_metadata"]["mrd_scan"])
+    assert prov["quality"]["read_pending"] is True and prov["created_at"] == json.loads(a0["data"]["additional_metadata"]["mrd_scan"])["created_at"]
+    assert a1["data"]["document"]["md5"] == a0["data"]["document"]["md5"] and json.load(open(b_path))["data"]["sha"]               # digests read back from the staged A / B, not recomputed from nothing
+    assert all(os.path.getmtime(p) == t for p, t in pdf0.items())
