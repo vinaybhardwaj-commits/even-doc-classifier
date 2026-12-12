@@ -176,27 +176,32 @@ def name_agrees(a, b):
 
 
 # ---------- age / sex ----------
+_AGE_PAIR = re.compile(r"(\d+(?:\.\d+)?)\s*(years?|yrs?|y|months?|mos?|mths?|m|days?|d|weeks?|wks?|w)(?![a-z])")
+
+
 def parse_age_sex(raw):
-    """'45/M', '45 Y / Male', '3 months F', '45yrs, Female' -> (age_years|None, 'M'|'F'|None)."""
+    """'45/M', '45 Y / Male', '3 months F', '45yrs, Female', '40 Y, 4 M, 16 D/Female', '9 D/Male' -> (age_years|None, 'M'|'F'|None).
+    A bare 'M' after a number is months only next to another unit ('4 M' beside '40 Y'); a lone '45 M' is a 45-year-old male.
+    Several units add up; unit letters never count as the sex."""
     if not raw:
         return None, None
     s = str(raw).lower()
+    pairs = [(float(n), u) for n, u in _AGE_PAIR.findall(s)]
+    multi = any(u != "m" for _, u in pairs)
+    use = [(v, u) for v, u in pairs if u != "m" or multi]
+    consumed = s
+    if use:
+        consumed = _AGE_PAIR.sub(lambda mm: " " if (mm.group(2) != "m" or multi) else mm.group(0), s)
     sex = None
-    m = re.search(r"(?<![a-z])(female|male|f|m)(?![a-z])", s)
+    m = re.search(r"(?<![a-z])(female|male|f|m)(?![a-z])", consumed)
     if m:
         sex = "F" if m.group(1).startswith("f") else "M"
     age = None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(years?|yrs?|y|months?|mos?|mths?|days?|weeks?|wks?)?(?![a-z])", s)
-    if m:
-        v, unit = float(m.group(1)), (m.group(2) or "y")
-        if unit.startswith(("mo", "mt")):
-            age = v / 12
-        elif unit.startswith("d"):
-            age = v / 365
-        elif unit.startswith("w"):
-            age = v / 52
-        else:
-            age = v
+    for v, u in use:
+        age = (age or 0) + (v / 12 if u.startswith("m") else v / 365 if u.startswith("d") else v / 52 if u.startswith("w") else v)
+    if age is None:
+        m = re.search(r"(\d+(?:\.\d+)?)", s)
+        if m: age = float(m.group(1))
     return age, sex
 
 

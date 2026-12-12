@@ -42,10 +42,11 @@ def first_reason(r):
 # counted (SOFT_SEEN) and reported, not removed. In the EHBR profile (hard ah_* blocks) and before a document takes its file's link they veto.
 SOFT = {"sex_contradiction", "age_contradiction"}
 SOFT_NAME = {"name_disagrees"}      # PATH B's stricter name matcher (no page name agrees) is a veto only where PATH B runs (EHBR)
+FOLDER_ONLY_RUNGS = {"FAMILY", "B-folder"}   # links whose only evidence is the folder: a page name that disagrees must unlink them (soft nowhere)
 SOFT_SEEN = Counter()
 
 
-def audit(rec, row, reg, cfg, strict=False):
+def audit(rec, row, reg, cfg, strict=False, soft_out=None):
     """Independent re-check of one linked document. -> list of contradictions (empty = clean). A contradiction is what PATH B refuses
     for (folder_anchor.B_CONTRADICTIONS), a contact veto, or a page-mix inside the document. strict (used before a document takes a link
     from its file): ANY page name that does not agree with the patient also counts."""
@@ -54,10 +55,15 @@ def audit(rec, row, reg, cfg, strict=False):
     v = FA.verify(ev, ind, reg, FA._cfg(cfg))
     bad = []
     soft = v["contra"] in SOFT and not (cfg.get("relaxed_conflicts") or strict)
-    if soft: SOFT_SEEN[v["contra"]] += 1
+    if soft:
+        SOFT_SEEN[v["contra"]] += 1
+        if soft_out is not None: soft_out.append(v["contra"])
     elif v["contra"]: bad.append(v["contra"])
     if v["name"] == "disagree" and (strict or v["why"] in FA.B_CONTRADICTIONS):
-        if v["why"] in SOFT_NAME and not (cfg.get("relaxed_conflicts") or strict): SOFT_SEEN[v["why"]] += 1
+        if v["why"] in SOFT_NAME and rec.get("rung") in FOLDER_ONLY_RUNGS: bad.append("folder_only_name_disagrees")
+        elif v["why"] in SOFT_NAME and not (cfg.get("relaxed_conflicts") or strict):
+            SOFT_SEEN[v["why"]] += 1
+            if soft_out is not None: soft_out.append(v["why"])
         else: bad.append(v["why"])
     if E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg, ev["page_issuer"], relaxed=True): bad.append("page_mix")
     return bad
@@ -106,10 +112,12 @@ def main(argv=None):
                 r.update(status="linked", patient_uhid=b["patient_uhid"], individual_id=b["individual_id"], rung=b.get("rung"), reasons=[], paths=b.get("paths", "A") + "+file")
                 r["flags"] = sorted(set(r.get("flags", [])) | {"inherited_file_link"})
         if r["status"] == "linked":
-            bad = audit(r, row, reg, cfg)
+            soft = []; bad = audit(r, row, reg, cfg, soft_out=soft)
             if bad:
                 audits["contradicted_then_unlinked"] += 1
-                r.update(status="unresolved", patient_uhid=None, individual_id=None, reasons=["audit:" + bad[0]])
+                if bad[0] == "folder_only_name_disagrees": audits["folder_only_name_disagrees"] += 1
+                r.update(status="unresolved", patient_uhid=None, individual_id=None, reasons=[bad[0] if bad[0] == "folder_only_name_disagrees" else "audit:" + bad[0]])
+            else: r["soft_flags"] = sorted(set(soft))
             audits["linked_docs_audited"] += 1
         out_docs.append(r)
     by_file = defaultdict(list)
@@ -146,7 +154,7 @@ def main(argv=None):
          "files_linked_all_documents": sum(x["status"] == "linked" for x in files_out), "files_partially_linked": sum(x["status"] == "partial" for x in files_out),
          "files_with_any_document_linked": sum(x["status"] != "unresolved" for x in files_out),
          "documents_linked": sum(r["status"] == "linked" for r in out_docs), "documents_inherited_file_link": sum("inherited_file_link" in r.get("flags", []) for r in out_docs), "documents_file_context_link": sum("file_context_link" in r.get("flags", []) for r in out_docs),
-         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
+         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "unlinked_folder_only_name_disagrees": audits["folder_only_name_disagrees"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
          "top20_unlinked_reasons_documents": reasons.most_common(20), "baseline_unlinked_reasons_files": breasons.most_common(10)}
     json.dump(S, open(os.path.join(a.out_dir, "summary.json"), "w"), indent=1)
     print(json.dumps(S, indent=1))

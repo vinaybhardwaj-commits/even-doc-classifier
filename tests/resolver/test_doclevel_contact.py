@@ -128,3 +128,12 @@ def test_sheet_page_takes_its_documents_link_and_counts_both():
     rows, stat = SH.rows_for([], [{"file": "x", "sha256": "s"}], pages, {}, reg(), docs)
     assert [r[2] for r in rows] == ["linked", "linked", "unlinked"] and stat["linked"] == 2
     assert SH.doc_counts(docs) == {"files": 1, "files_linked": 0, "files_partial": 1, "documents": 2, "documents_linked": 1}
+
+
+def test_folder_only_link_with_a_different_page_name_is_vetoed_but_other_rungs_stay_soft():
+    rg, cfg = reg(), C.load()
+    row_ = row([page(1, patient_name="Anil Shetty", age_sex="40/M")], "d" * 8)
+    soft = []
+    assert DL.audit({"individual_id": "i1", "rung": "FAMILY"}, row_, rg, cfg, soft_out=soft) == ["folder_only_name_disagrees"]
+    soft = []
+    assert DL.audit({"individual_id": "i1", "rung": "R2"}, row_, rg, cfg, soft_out=soft) == [] and "name_disagrees" in soft
