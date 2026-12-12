@@ -507,6 +507,13 @@
           "type": "boolean"
         }
       }
+    },
+    "cohort": {
+      "description": "cohort keys (classifier/run/cohort.py): each key {value, source}, nullable; null for a document that is not linked",
+      "type": [
+        "object",
+        "null"
+      ]
     }
   },
   "allOf": [

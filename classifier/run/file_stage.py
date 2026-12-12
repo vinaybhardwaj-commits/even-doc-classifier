@@ -11,7 +11,7 @@ Per hospital: manifest.jsonl, summary.json, index.csv (MRD). Our provenance live
 Reads only pipeline outputs; no model calls. A linked file carrying `mixed_pages` is held (unlinked). Idempotent: ids, paths and timestamps are a function of the inputs and the first run,
 identical content is not rewritten, a document that moves has its old staged files deleted. Never writes or deletes outside `filing-staging/`."""
 import collections, csv, datetime, hashlib, io, json, os, re, subprocess
-from . import readers, filing_even as FE
+from . import readers, filing_even as FE, cohort as CO
 from .config import read_jsonl
 
 BUCKET = "clinical-infra-mrd-drive-mirror"
@@ -153,11 +153,14 @@ class Inputs:
         for sha, f in self.files.items():
             r = res.get(f.get("file")) or res.get(sha)
             if r: self.link[sha] = r
+        self.visits_all = collections.defaultdict(list)    # every visits.csv row per key (the export repeats an encounter, sometimes with an empty discharge); `visits` keeps the last, as before
         self.visits = collections.defaultdict(dict)       # (uhid, encounter_id) -> row
         vp = ctx.p("resolve", "visits.csv")
         if os.path.exists(vp):
             with open(vp, newline="", encoding="utf-8") as f:
-                for r in csv.DictReader(f): self.visits[(r.get("uhid", "").strip().upper(), (r.get("encounter_id") or "").strip())] = r
+                for r in csv.DictReader(f):
+                    k = (r.get("uhid", "").strip().upper(), (r.get("encounter_id") or "").strip()); self.visits[k] = r
+                    self.visits_all[k].append(r)
         w = ctx.p("work")
         self.labels = {r["id"]: r for r in read_jsonl(os.path.join(w, "final_labels.jsonl")) if r.get("id")}
         self.titles = {r["id"]: r for r in read_jsonl(os.path.join(w, "titles.jsonl")) if r.get("id") and "error" not in r}
@@ -331,6 +334,29 @@ def iso_now(): return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-
 def go_ts(iso): return FE.go_time(datetime.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc))
 
 
+def attach_cohort(metas, inp, src):
+    """meta['cohort'] for every LINKED document, None otherwise (no known patient -> no KX / Even keys). Admission-level diagnoses / procedures are pooled over the documents of ONE
+    known encounter only; a document without an encounter (or pre-KX) carries its own page fields and never borrows another document's."""
+    merged = {k: CO.merge_visit(rs) for k, rs in inp.visits_all.items()}      # cohort only: linking and the admission block keep inp.visits
+    vix = CO.visit_index(merged)
+    terms, group = {}, collections.defaultdict(list)
+    for m in metas:
+        ext = m.get("extracted_fields") or {}; cls = ext.get("cls")
+        t = (cls, CO.page_terms(CO._flat(ext), cls, "dx"), CO.page_terms(CO._flat(ext), cls, "proc"), m["form"]["code"] or "UNLABELLED")
+        terms[m["doc_id"]] = t
+        enc = m["admission"]["encounter_id"]
+        if m["link"]["status"] == "linked" and m["kx_uhid"] and enc and enc != "pre_kx_altius": group[(m["kx_uhid"].upper(), enc)].append(t)
+    cache = {}
+    for m in metas:
+        if m["link"]["status"] != "linked" or not m["kx_uhid"]: m["cohort"] = None; continue
+        enc = m["admission"]["encounter_id"]; kx = m["kx_uhid"]
+        key = (kx.upper(), enc) if enc and enc != "pre_kx_altius" else (kx.upper(), m["doc_id"])
+        if key not in cache:
+            cache[key] = CO.admission_cohort(kx, enc, merged.get((kx.upper(), str(enc or ""))), vix, src, group.get(key) or [terms[m["doc_id"]]])
+        t = terms[m["doc_id"]]
+        m["cohort"] = CO.doc_cohort(cache[key], t[0], CO._flat(m.get("extracted_fields")), t[3])
+
+
 def keys_for(H, status, prov, kx, obj=None, A=None, B=None):
     """-> (pdf key, [other keys]) for one document."""
     if status == "filed":
@@ -372,6 +398,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
 
     built = [(d, *build_meta(d, inp, ctx, cat_label)) for d in docs]
     add_names([b[1] for b in built]); mark_duplicates([b[1] for b in built])
+    attach_cohort([b[1] for b in built], inp, CO.Sources(getattr(ctx, "cohort_dir", None)))
     by_sha = collections.defaultdict(list)
     for b in built:
         if all(b[0]["cls_of"][p["id"]] == "BLANK" for p in b[0]["pages"]): skipped["blank_only"] += 1; continue      # a standalone blank/struck-through document is not a patient record
@@ -435,6 +462,8 @@ def run(ctx, sink=None, fetch=None, validate=None):
     summ = summarize(ordered, ctx, skipped, info)
     sink.put(f"{H}/summary.json", jbytes(summ))
     sink.put(f"{H}/index.csv", index_csv(ordered))
+    sink.put(f"{H}/cohort_index.csv", CO.index_csv(ordered))
+    sink.put(f"{H}/cohort_coverage.json", jbytes(CO.coverage(ordered, CO.Sources(getattr(ctx, "cohort_dir", None)))))
     out = {"documents": len(rows), "manifest_rows": len(ordered), "files": len(shas), **dict(info), "events": nev, "by_status": dict(collections.Counter(r["status"] for r in rows.values())),
            "skipped": dict(skipped), "linked_pct": summ["linked_pct"], "sink": "local:" + local_dir if local_dir else "gcs:" + BUCKET, "synthetic_uids": synth, "app_bucket": app_bucket, "upload_uri_placeholder": placeholder}
     ctx.log(f"file: {out}")
@@ -479,7 +508,7 @@ def manifest_row(m, status, A, B, ids, files, event, obj):
             "page_count": len(m["pages"]), "files": files, "staging_path": m["staging_path"], "text_ref": m["text_ref"], "canonical_name": m["canonical_name"], "created_at": m["created_at"],
             "uid": (A or {}).get("uid"), "upload_uri": ((A or {}).get("document") or {}).get("upload_uri"), "individual_uid": (ids or {}).get("individual_uid") if A else None, "object": obj, "ip_uid": (A or {}).get("document", {}).get("ip_uid"),
             "event": event, "individual_id": m["individual_id"], "kx_uhid": m["kx_uhid"], "link_status": m["link"]["status"], "link_rung": m["link"]["rung"], "link_path": m["link"]["path"],
-            "admission_match_by": m["admission"]["match_by"], "form_code": m["form"]["code"], "form_name": m["form"]["name"],
+            "admission_match_by": m["admission"]["match_by"], "admission": {"encounter_id": m["admission"]["encounter_id"]}, "cohort": m.get("cohort"), "form_code": m["form"]["code"], "form_name": m["form"]["name"],
             "medical_document_type": ((B or {}).get("document_types") or [None])[0], "doc_date": m["doc_date"], "read_pending": m["quality"]["read_pending"],
             "pages_readable": m["quality"]["pages_readable"], "pages_read": m["quality"]["pages_read"], "low_agreement": m["quality"]["low_agreement"], "source_paths": m["source"]["paths"]}
 
