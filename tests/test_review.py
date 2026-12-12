@@ -123,3 +123,30 @@ def test_decision_file_is_readable_by_the_resolver_side(client, store):
         assert d["sha256"] and d["user"] and d["action"] in ("link", "form") and d["decision_id"] and d["ts"].endswith("Z")
         assert d["action"] != "link" or d["individual_id"]
         assert d["action"] != "form" or (isinstance(d["page"], int) and d["form_code"])
+
+
+# ---- main's sign-in (cookie session, CSRF header, CSP) ----
+def test_review_uses_the_session_cookie_and_csrf_header(client, store):
+    index(store, [seed(store)])
+    assert client.get("/api/review/queue").status_code == 401                                       # no session
+    assert client.get("/api/me", headers=hdr(RV)).json()["role"] == "reviewer"                      # same session as the upload page
+    r = client.post("/api/review/decide", json={"hospital": "EHRC", "key": SHA, "action": "outside"}, headers={**hdr(RV), "X-Requested-With": ""})
+    assert r.status_code == 403 and decisions(store) == []                                          # CSRF lock applies to /review too
+    assert decide(client, action="outside").status_code == 200
+
+
+def test_review_page_is_csp_clean_and_images_allowed(client):
+    r = client.get("/review")
+    csp = r.headers["content-security-policy"]
+    assert "https://storage.googleapis.com" in csp.split("img-src")[1].split(";")[0] and "blob:" in csp.split("img-src")[1].split(";")[0]
+    assert "script-src 'self' https://accounts.google.com/gsi/client" in csp and "unsafe-inline" not in csp.split("script-src")[1].split(";")[0]
+    html = r.text
+    import re
+    assert not re.search(r"<script(?![^>]*\bsrc=)", html) and not re.search(r"\son[a-z]+=", html)      # no inline script, no inline handlers
+    js = client.get("/static/review.js").text
+    assert "X-Requested-With" in js and "X-Id-Token" not in js and "innerHTML" in js and "esc(" in js
+
+
+def test_scanner_cannot_decide_with_main_auth(client, store):
+    index(store, [seed(store)])
+    assert decide(client, SC, action="outside").status_code == 403

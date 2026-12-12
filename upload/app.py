@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # GIS needs exactly its script, style, frame and connect paths under accounts.google.com/gsi/; the page PUTs files straight to GCS.
 CSP = ("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; "
        "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; "
-       "connect-src 'self' https://accounts.google.com/gsi/ https://storage.googleapis.com; img-src 'self' data:; "
+       "connect-src 'self' https://accounts.google.com/gsi/ https://storage.googleapis.com; img-src 'self' data: blob: https://storage.googleapis.com; "
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 
