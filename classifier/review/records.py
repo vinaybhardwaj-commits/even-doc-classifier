@@ -94,6 +94,7 @@ def build_records(results, files, pages, idrows, reg, hospital, batch_id, cfg=No
             if unsure: reasons.append("form:UNSURE")
             ev = E.build({**idr, "pages": [q for q in idr.get("pages") or [] if inr(q.get("page", 1))]} if part else idr, cfg["unknown_issuer_is_even"])
             reads = {p.get("page", 1): p for p in (idr.get("pages") or []) if inr(p.get("page", 1))}
+            if not idr.get("pages") and not part and any(idr.get(k) for k in E.FIELDS): reads = {1: {"page": 1, **{k: idr.get(k, "") for k in E.FIELDS}}}   # file-level read = page 1
             pages_out = []
             for p in plist:
                 rd = reads.get(p["page"]) or {}
