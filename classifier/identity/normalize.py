@@ -3,7 +3,7 @@ import re
 from datetime import date, datetime
 
 # ---------- UHID ----------
-_UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D)(?:NUMBER|NO)?)?[\-:#./]*", re.I)
+_UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D|UHD)(?:NUMBER|NO)?)?[\-:#./]*", re.I)
 
 
 # Altius / EHBR convention: db13 kx_uhid is AHYYYY/NNNNNN (YYYY = two consecutive Indian-FY years, e.g. 2122;
@@ -45,6 +45,7 @@ def normalize_uhid(raw):
         if len(body) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", body):
             return body
         return None
+    if re.fullmatch(r"\d{1,3}-\d{3}", body): body = body.replace("-", "")      # thousands written with a hyphen: '24-933' -> 24933
     if not body or not re.fullmatch(r"[0-9O]+", body) or not re.search(r"[0-9]", body):
         return None
     return "UHID-" + body.replace("O", "0")

@@ -9,7 +9,7 @@ Outputs: results_docs.jsonl, results_files.jsonl, baseline_files.jsonl, summary.
 import argparse, hashlib, json, os, sys
 from collections import Counter, defaultdict
 from ..identity import match as M
-from . import config as C, ladder as L, evidence as E, folder_anchor as FA, documents as DOC, newborn as NB
+from . import config as C, ladder as L, evidence as E, folder_anchor as FA, documents as DOC, newborn as NB, restore as RS
 from .registry import Registry
 
 NO_EVIDENCE = {"no_uhid", "no_evidence", "nameless_no_verified_sibling"}      # NOT uhid_not_found: a printed number the registry lacks stays unlinked
@@ -127,10 +127,23 @@ def main(argv=None):
             if bad:
                 audits["contradicted_then_unlinked"] += 1
                 if bad[0] == "folder_only_name_disagrees": audits["folder_only_name_disagrees"] += 1
+                r["unlinked_from"] = r["individual_id"]
                 r.update(status="unresolved", patient_uhid=None, individual_id=None, reasons=[bad[0] if bad[0] == "folder_only_name_disagrees" else "audit:" + bad[0]])
             else: r["soft_flags"] = sorted(set(soft))
             audits["linked_docs_audited"] += 1
         out_docs.append(r)
+    restored = Counter()
+    if cfg.get("restore_rules"):
+        # documents the resolver left unlinked that the Opus drop-audit showed to be the folder's patient: see restore.py (each rule's conditions)
+        for r in out_docs:
+            if r["status"] == "linked": continue
+            reason = first_reason(r).replace("audit:", "")
+            ind = RS.folder_individual(r["file"], reg)
+            if not ind or reason not in RS.RULES or (r.get("unlinked_from") and r["unlinked_from"] != ind["individual_id"]): continue
+            rule = RS.decide(reason, E.build(uids.get(r["unit_sha256"]) or {"pages": []}, cfg["unknown_issuer_is_even"]), ind, reg)
+            if not rule: continue
+            r.update(status="linked", individual_id=ind["individual_id"], patient_uhid=ind["kx_uhid"], rung="RESTORE", reasons=[], restored_from=reason)
+            r["flags"] = sorted(set(r.get("flags", [])) | {"restored_" + rule}); restored[rule] += 1
     by_file = defaultdict(list)
     for r in out_docs: by_file[r["file"]].append(r)
     # file as context: a document that is unlinked for want of evidence of its own (no readable UHID / name) joins the file's other
@@ -154,9 +167,10 @@ def main(argv=None):
     w = lambda name, rows: open(os.path.join(a.out_dir, name), "w").write("".join(json.dumps(r, default=str) + "\n" for r in rows))
     w("results_docs.jsonl", out_docs); w("results_files.jsonl", files_out); w("baseline_files.jsonl", base)
     # final contradiction audit over everything still linked (must be 0)
-    final_bad = 0; SOFT_SEEN.clear()      # counted once per linked document below
+    final_bad = restored_audited = 0; SOFT_SEEN.clear()      # counted once per linked document below
     for r in out_docs:
-        if r["status"] == "linked" and audit(r, uids.get(r["unit_sha256"]) or {"pages": []}, reg, cfg): final_bad += 1
+        if r["status"] == "linked" and r.get("rung") == "RESTORE": restored_audited += bool(audit(r, uids.get(r["unit_sha256"]) or {"pages": []}, reg, cfg))
+        elif r["status"] == "linked" and audit(r, uids.get(r["unit_sha256"]) or {"pages": []}, reg, cfg): final_bad += 1
     reasons = Counter(first_reason(r) for r in out_docs if r["status"] != "linked")
     breasons = Counter(first_reason(r) for r in base if r["status"] != "linked")
     split_files = len({v["file"] for v in umap.values() if v["n_docs"] > 1})
@@ -165,7 +179,7 @@ def main(argv=None):
          "files_linked_all_documents": sum(x["status"] == "linked" for x in files_out), "files_partially_linked": sum(x["status"] == "partial" for x in files_out),
          "files_with_any_document_linked": sum(x["status"] != "unresolved" for x in files_out),
          "documents_linked": sum(r["status"] == "linked" for r in out_docs), "documents_inherited_file_link": sum("inherited_file_link" in r.get("flags", []) for r in out_docs), "documents_file_context_link": sum("file_context_link" in r.get("flags", []) for r in out_docs),
-         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "unlinked_folder_only_name_disagrees": audits["folder_only_name_disagrees"], "newborn_relinked_to_mother": audits["newborn_to_mother"], "newborn_unlinked_for_review": audits["newborn_review"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
+         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "unlinked_folder_only_name_disagrees": audits["folder_only_name_disagrees"], "restored_by_rule": dict(restored), "restored_still_flagged_by_audit": restored_audited, "newborn_relinked_to_mother": audits["newborn_to_mother"], "newborn_unlinked_for_review": audits["newborn_review"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
          "top20_unlinked_reasons_documents": reasons.most_common(20), "baseline_unlinked_reasons_files": breasons.most_common(10)}
     json.dump(S, open(os.path.join(a.out_dir, "summary.json"), "w"), indent=1)
     print(json.dumps(S, indent=1))

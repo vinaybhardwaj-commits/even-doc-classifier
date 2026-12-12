@@ -6,7 +6,7 @@ import collections
 from ..identity import normalize as N
 
 BASIS = {"R1": "page identity (UHID + name + admission)", "R2": "page identity (scored)", "R3": "page re-read (issuer-aware)",
-         "R4+R5": "adjudicated (Opus + Gemini)", "FAMILY": "folder family"}
+         "R4+R5": "adjudicated (Opus + Gemini)", "FAMILY": "folder family", "RESTORE": "restored (v5 drop-audit rule)"}
 OTHER_EVEN = ("indiranagar", "hsr", "whitefield", "ehin", "ehbr", "brookefield")
 PAGES_HDR = ["Hospital", "UHID", "Link status", "Linked by", "Why unlinked", "Patient name (registry if linked)", "Name as read on page 1", "Age/sex",
              "IP number", "Document date", "Source", "Drive path", "File id", "Page", "Form code", "Form name", "Family", "Pulse class", "Decided by",

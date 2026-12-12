@@ -16,7 +16,7 @@ def load(path=None, **overrides):
 
 # What the 11 Dec linking run did beyond the reviewed defaults. Used by run-batch / sheet / replay; every key is looser than
 # the reviewed default but no looser than that run (v4 sheet).
-BATCH_PROFILE = {"newborn_in_mother_chart": True, "family": True, "r4_name_date": True, "reread_pages": 6, "admission_single_no_date": True, "r4_max_candidates": 4, "name_fuzzy_v5": True, "family_v5": True}
+BATCH_PROFILE = {"newborn_in_mother_chart": True, "family": True, "r4_name_date": True, "reread_pages": 6, "admission_single_no_date": True, "r4_max_candidates": 4, "name_fuzzy_v5": True, "family_v5": True, "restore_rules": True}
 
 
 def load_batch(path=None, **overrides):
@@ -24,7 +24,7 @@ def load_batch(path=None, **overrides):
 
 
 # EHBR (Altius) profile: the batch profile plus relaxed page-mix rules (see evidence._relaxed_conflicts).
-EHBR_PROFILE = {**BATCH_PROFILE, "relaxed_conflicts": True}
+EHBR_PROFILE = {**BATCH_PROFILE, "relaxed_conflicts": True, "restore_rules": False}      # restore rules are the EHRC drop audit: folder UHIDs are not EHBR case folders
 
 
 def load_ehbr(path=None, **overrides):
