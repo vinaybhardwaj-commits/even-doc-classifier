@@ -292,11 +292,52 @@ def admission_block(res, kx_uhid, visits):
     return {"encounter_id": enc or None, "admission_date": ad or None, "discharge_date": dd or None, "match_by": by if enc else "none", "key": safe(enc) if enc else "_no_admission"}
 
 
-def plan_keys(prov, got, uids, inp, H, app_bucket, hospital):
+class Special:
+    """Linked documents that cannot be filed to a member: `nomember` {kx_uhid: individual_uid} (an Even individual with no account / member: the PDF is staged under members/<ind>/, no A / B, flag
+    no_membership) and `no_record` {kx_uhid} (no Even individual at all: kept out of the even-prod package under _no_even_record/)."""
+    def __init__(self, nomember=None, no_record=None): self.nomember, self.no_record = nomember or {}, no_record or set()
+
+    @classmethod
+    def load(cls, ctx):
+        nm, nr = {}, set()
+        p = getattr(ctx, "filing_nomember_map", None)
+        if p:
+            with open(p, newline="", encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    k, i = (r.get("kx_uhid") or "").strip().upper(), (r.get("individual_uid") or "").strip()
+                    if k and i: nm[k] = i
+        p = getattr(ctx, "filing_no_even_record", None)
+        if p:
+            with open(p, encoding="utf-8") as f: nr = {l.strip().upper() for l in f if l.strip()}
+        return cls(nm, nr)
+
+
+def decide(prov, uids, special):
+    """-> (status, ids, why). status: unlinked | filed | no_membership | no_even_record | unmapped."""
+    kx = (prov["kx_uhid"] or "").upper()
+    if prov["link"]["status"] != "linked": return "unlinked", None, None
+    ids, why = uids.resolve(prov["kx_uhid"], prov["individual_id"])
+    if ids: return "filed", ids, why
+    if why == "no_row" and special:
+        if kx in special.nomember: return "no_membership", {"individual_uid": special.nomember[kx], "member_uid": None, "account_uid": None, "membership_id": None}, why
+        if kx in special.no_record: return "no_even_record", None, why
+    return "unmapped", None, why
+
+
+def nm_parts(prov, ids, inp):
+    """no_membership: -> (uid, object key, ip_uid, event dict | None). The same uid / path rule as FE.build, without A / B."""
+    kx = prov["kx_uhid"]; ip_uid, has_ev, ad, dd = FE.ip_of(prov["admission"], inp.visits.get((kx.upper(), str(prov["admission"]["encounter_id"] or ""))))
+    uid = FE.uid_of("mrd-scan", prov["doc_id"]); obj = f"members/{ids['individual_uid']}/mrd_scans/{ip_uid or 'noip'}/{uid}.pdf"
+    ev = {"c_id": f"ip-{ids['individual_uid']}-{ip_uid}", "individual_uid": ids["individual_uid"], "ip_uid": ip_uid, "uhid": kx, "admission_date": ad, "discharge_date": dd, "misc_uid": uid} if has_ev else None
+    return uid, obj, ip_uid, ev
+
+
+def plan_keys(prov, got, uids, inp, H, app_bucket, hospital, special=None):
     """-> (status, [pdf key, json key(s)..., text key]) of one document, without its PDF (same decisions as the stage loop)."""
-    kx = prov["kx_uhid"]; ids = uids.resolve(kx, prov["individual_id"])[0] if prov["link"]["status"] == "linked" else None
-    status = "unlinked" if prov["link"]["status"] != "linked" else ("filed" if ids else "unmapped")
+    kx = prov["kx_uhid"]; status, ids, _ = decide(prov, uids, special)
     A = B = obj = None
+    if status == "no_membership":
+        uid, obj, _, _ = nm_parts(prov, ids, inp); A = {"uid": uid}
     if status == "filed":
         ip_uid, has_ev, ad, dd = FE.ip_of(prov["admission"], inp.visits.get((kx.upper(), str(prov["admission"]["encounter_id"] or ""))))
         A, B, _, obj = FE.build(prov, ids, ip_uid, has_ev, ad, dd, b"", go_ts("2000-01-01T00:00:00Z"), app_bucket, hospital)
@@ -433,7 +474,8 @@ def keys_for(H, status, prov, kx, obj=None, A=None, B=None):
     """-> (pdf key, [other keys]) for one document."""
     if status == "filed":
         return f"{H}/gcs/{obj}", [f"{H}/firestore/A/{A['uid']}.json", f"{H}/firestore/preview_only/B/{A['uid']}.json"]
-    base = f"{H}/_unmapped/{safe(kx)}/{prov['doc_id']}" if status == "unmapped" else f"{H}/_unlinked/{prov['doc_id']}"
+    if status == "no_membership": return f"{H}/gcs/{obj}", [f"{H}/firestore/no_membership/prov/{A['uid']}.json"]      # A = {"uid"} stub: no A / B record exists for a non-member
+    base = f"{H}/_unmapped/{safe(kx)}/{prov['doc_id']}" if status == "unmapped" else f"{H}/_no_even_record/{safe(kx)}/{prov['doc_id']}" if status == "no_even_record" else f"{H}/_unlinked/{prov['doc_id']}"
     return base + ".pdf", [base + ".json"]
 
 
@@ -469,7 +511,7 @@ def merge_shards(ctx, sink=None, validate=None):
         info.update(sm.get("info") or {}); sk = dict(sm.get("skipped") or {}); bo = max(bo, sk.pop("blank_only", 0)); skipped.update(sk)      # blank_only is counted over ALL documents by every shard: not summed
     if bo: skipped["blank_only"] = bo
     ordered = [rows[k] for k in sorted(rows)]
-    nev = write_events(sink, H, ordered, set(), V, info, skipped)
+    nev = write_events(sink, H, ordered, set(), V, info, skipped); write_special(sink, H, ordered)
     if hasattr(sink, "flush"): sink.flush()
     sink.put(f"{H}/manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in ordered).encode("utf-8"))
     summ = summarize(ordered, ctx, skipped, info); sink.put(f"{H}/summary.json", jbytes(summ)); sink.put(f"{H}/index.csv", index_csv(ordered))
@@ -482,6 +524,7 @@ def merge_shards(ctx, sink=None, validate=None):
 def run(ctx, sink=None, fetch=None, validate=None):
     shard = parse_shard(getattr(ctx, "filing_shard", None))
     if shard == "merge": return merge_shards(ctx, sink, validate)
+    special = Special.load(ctx)
     skip_staged = bool(getattr(ctx, "filing_skip_staged", False))
     restage = bool(getattr(ctx, "filing_restage_meta", False))      # PDFs already staged are kept (not fetched / split / uploaded); A, B preview, sidecars and text are rebuilt from the CURRENT inputs, with md5 / sha read from the staged A / B
     inp = Inputs(ctx)
@@ -531,7 +574,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
         for x in my_shas:
             grp = by_sha[x]; ok = bool(grp); ks = {}
             for d, prov, got in grp:
-                status, keys = plan_keys(prov, got, uids, inp, H, app_bucket, ctx.hospital)
+                status, keys = plan_keys(prov, got, uids, inp, H, app_bucket, ctx.hospital, special)
                 if not all(sink.has(k) for k in keys): ok = False; break
                 ks[prov["doc_id"]] = (status, keys[1])
             if ok: cand.add(x); probe.update(ks)
@@ -549,7 +592,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
         for x in my_shas:
             grp = by_sha[x]; ok = bool(grp); ks = {}
             for d, prov, got in grp:
-                status, keys = plan_keys(prov, got, uids, inp, H, app_bucket, ctx.hospital)
+                status, keys = plan_keys(prov, got, uids, inp, H, app_bucket, ctx.hospital, special)
                 need = keys[:3] if status == "filed" else keys[:2]
                 if not all(sink.has(k) for k in need): ok = False; break
                 ks[prov["doc_id"]] = (status, keys[1], keys[2] if status == "filed" else None)
@@ -584,11 +627,12 @@ def run(ctx, sink=None, fetch=None, validate=None):
             old = prev_rows.get(prov["doc_id"])
             iso = stored_at[prov["doc_id"]] if (staged or meta_only) else (old or {}).get("created_at") or iso_now(); ts = go_ts(iso)      # the first-run timestamp is kept, so a rerun is byte-identical
             prov["created_at"] = iso
-            kx = prov["kx_uhid"]; ids, why = uids.resolve(kx, prov["individual_id"]) if prov["link"]["status"] == "linked" else (None, None)
+            kx = prov["kx_uhid"]; status, ids, why = decide(prov, uids, special)
             if why and why not in ("ok", "synthetic"): info["unmapped_" + why] += 1
-            if ids: prov["even_ids"] = ids["choice"]; info["uid_choice_" + ids["choice"]["chosen_by"]] += 1; info["accounts_differ"] += ids["choice"]["accounts"] > 1
-            status = "unlinked" if prov["link"]["status"] != "linked" else ("filed" if ids else "unmapped")
-            A = B = ev = obj = None
+            if ids and ids.get("choice"): prov["even_ids"] = ids["choice"]; info["uid_choice_" + ids["choice"]["chosen_by"]] += 1; info["accounts_differ"] += ids["choice"]["accounts"] > 1
+            if status in ("no_membership", "no_even_record"): prov["filing_flag"] = status
+            A = B = ev = obj = nm_ev = nm_uid = None
+            if status == "no_membership": nm_uid, obj, _, nm_ev = nm_parts(prov, ids, inp); A = {"uid": nm_uid}
             if status == "filed":
                 vrow = inp.visits.get((kx.upper(), str(prov["admission"]["encounter_id"] or "")))
                 ip_uid, has_ev, ad, dd = FE.ip_of(prov["admission"], vrow)
@@ -621,6 +665,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
                 event = {**ev, "c_key": f"{H}/firestore/C/{ev['c_id']}.json"}; touched_c.add(event["c_key"])
             info["written" if changed else "unchanged"] += 1; info["skipped_staged"] += staged
             rows[prov["doc_id"]] = manifest_row(prov, status, A, B, ids, files, event, obj)
+            if nm_ev: rows[prov["doc_id"]]["nm_event"] = {**nm_ev, "c_key": f"{H}/firestore/no_membership/C/{nm_ev['c_id']}.json"}
     merged = {**prev_rows, **rows}
     ordered = [merged[k] for k in sorted(merged)]
     if hasattr(sink, "flush"): sink.flush()
@@ -631,7 +676,7 @@ def run(ctx, sink=None, fetch=None, validate=None):
         if hasattr(sink, "flush"): sink.flush()
         out = {"shard": tag, "documents": len(rows), "manifest_rows": len(ordered), "files": len(my_shas), **dict(info), "skipped": dict(skipped)}
         ctx.log(f"file shard: {out}"); return out
-    nev = write_events(sink, H, ordered, touched_c, V, info, skipped)
+    nev = write_events(sink, H, ordered, touched_c, V, info, skipped); write_special(sink, H, ordered)
     sink.put(f"{H}/manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in ordered).encode("utf-8"))
     summ = summarize(ordered, ctx, skipped, info)
     sink.put(f"{H}/summary.json", jbytes(summ))
@@ -643,6 +688,24 @@ def run(ctx, sink=None, fetch=None, validate=None):
            "skipped": dict(skipped), "linked_pct": summ["linked_pct"], "sink": "local:" + local_dir if local_dir else "gcs:" + BUCKET, "synthetic_uids": synth, "app_bucket": app_bucket, "upload_uri_placeholder": placeholder}
     ctx.log(f"file: {out}")
     return out
+
+
+def write_special(sink, H, rows):
+    """no_membership: one audit file per ip event (the ArrayUnion we would apply if Even wants it; NEVER applied: no A record exists for these uids and the event has no membership_id).
+    no_even_record: no_even_record.csv (kx_uhid, documents) for the people who own the Even individuals. Stale files of either are removed."""
+    ev = collections.defaultdict(list)
+    for r in rows:
+        if r.get("nm_event"): ev[r["nm_event"]["c_key"]].append(r["nm_event"])
+    for k, es in sorted(ev.items()):
+        e = es[0]
+        sink.put(k, jbytes({"write": "NOT_APPLIED_NO_MEMBERSHIP", "path": f"individuals/{e['individual_uid']}/ip_events/{e['c_id']}", "array_union": {"misc_document_uids": sorted({x["misc_uid"] for x in es})},
+                            "note": "individual has no account / member: no miscellaneous_documents record can be written, so these uids would not resolve on the IPD card; an event also needs a membership_id. Audit only.",
+                            "ip_uid": e["ip_uid"], "uhid": e["uhid"], "admission_date": e["admission_date"], "discharge_date": e["discharge_date"]}))
+    cnt = collections.Counter(r["kx_uhid"] for r in rows if r.get("status") == "no_even_record")
+    buf = io.StringIO(newline=""); w = csv.writer(buf, lineterminator="\n"); w.writerow(["kx_uhid", "documents"])
+    for k in sorted(cnt): w.writerow([k, cnt[k]])
+    sink.put(f"{H}/no_even_record.csv", buf.getvalue().encode("utf-8"))
+    return len(ev)
 
 
 def write_events(sink, H, rows, touched, V, info, skipped):
