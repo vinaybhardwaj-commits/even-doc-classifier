@@ -35,7 +35,10 @@ def doc_ranges(page_rows):
 
 
 def _doc_row(row, sha, start, end):
-    pages = [p for p in row.get("pages") or [] if isinstance(p.get("page"), int) and start <= p["page"] <= end]
+    fields0 = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date", "dob", "mobile")
+    src = row.get("pages")
+    if not src: src = [{"page": 1, **{k: row.get(k, "") for k in fields0}}]      # a file-level identity row (no per-page reads) is page 1's read
+    pages = [p for p in src if isinstance(p.get("page"), int) and start <= p["page"] <= end]
     out = {"sha256": sha, "src": row.get("src", ""), "pages": pages, "pages_read": len(pages)}
     fields = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date", "dob", "mobile")
     for k in fields: out[k] = pages[0].get(k, "") if pages else ""
