@@ -288,7 +288,8 @@ def test_blank_documents_are_not_filed_and_blank_pages_do_not_name_a_document(ru
     info = FS.run(c); st, ev = staged(c.filing_dir)
     assert info["skipped"] == {"blank_only": 1} and info["documents"] == 2
     d = st[f"{sha['A']}:1-4"]; assert d["prov"]["form"]["code"] == "DISCHARGE_SUMMARY" and d["A"]["document"]["classification"]["types"] == [{"type": "DISCHARGE_SUMMARY"}]
-    assert not [p for p in tree(c.filing_dir) if sha["C"] in p and not p.endswith(("manifest.jsonl", "index.csv"))]
+    assert not [p for p in tree(c.filing_dir) if sha["C"] in p and not p.endswith(("manifest.jsonl", "index.csv", "blank_form.jsonl"))]
+    bf = [json.loads(l) for k, v in tree(c.filing_dir).items() if k.endswith("blank_form.jsonl") for l in v.decode().splitlines()]; assert [(b["sha256"], b["start"]) for b in bf] == [(sha["C"], 1)]      # the review stage turns this list into blank_form records
     for p in pages:                                                                                     # a document that was filed and later turns out blank loses its staged copy
         if p["sha256"] == sha["B"]: p["form_code"], p["pulse_class"] = "BLANK_OR_STRUCK_THROUGH", "OTHER"
     write_jsonl_atomic(c.pages_jsonl, pages); info = FS.run(c)

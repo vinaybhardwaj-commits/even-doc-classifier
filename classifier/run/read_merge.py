@@ -35,7 +35,7 @@ def page_key(pid, shas):
     return None
 
 
-def merge(pages, rx_path, globs, log=print):
+def merge(pages, rx_path, globs, log=print, require_text=True):
     ids = {(p["sha256"], p["page"]): p["id"] for p in pages if p.get("sha256")}
     shas = {s[:16]: s for s, _ in ids}
     cand, c = {}, collections.Counter()
@@ -76,6 +76,8 @@ def merge(pages, rx_path, globs, log=print):
                 if not k: c["unmapped_id"] += 1; continue          # strip variants (_s0) land here
                 offer(k, r, order); order += 1
     rows = [r for _, r in (cand[p] for p in sorted(cand))]
+    if require_text:                    # a read with no stored page text (identity-only pass) is not a read: the page stays read_pending until a text read exists
+        n0 = len(rows); rows = [r for r in rows if (r.get('transcription') or '').strip()]; c['empty_text_dropped'] = n0 - len(rows)
     by = collections.Counter(r.get("engine") for r in rows)
     log(f"read_merge: {len(rows)} pages from {c['seen']} rows; engines {dict(by)}; dropped {dict((k, v) for k, v in c.items() if k != 'seen')}")
     return rows, {"pages": len(rows), "engines": dict(by), **{k: v for k, v in c.items()}}

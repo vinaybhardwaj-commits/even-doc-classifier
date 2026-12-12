@@ -561,10 +561,13 @@ def run(ctx, sink=None, fetch=None, validate=None):
     built = [(d, *build_meta(d, inp, ctx, cat_label)) for d in docs]
     add_names([b[1] for b in built]); mark_duplicates([b[1] for b in built])
     attach_cohort([b[1] for b in built], inp, CO.Sources(getattr(ctx, "cohort_dir", None)), ctx.uid)
-    by_sha = collections.defaultdict(list)
+    by_sha = collections.defaultdict(list); blank_docs = []
     for b in built:
-        if all(b[0]["cls_of"][p["id"]] == "BLANK" for p in b[0]["pages"]): skipped["blank_only"] += 1; continue      # a standalone blank/struck-through document is not a patient record
+        if all(p.get("blank") is True or b[0]["cls_of"][p["id"]] == "BLANK" for p in b[0]["pages"]):      # a standalone blank/struck-through document is not a patient record: it goes to review (reason blank_form), never into a chart
+            skipped["blank_only"] += 1
+            blank_docs.append({"sha256": b[0]["sha256"], "start": b[0]["first"] + 1, "end": b[0]["last"] + 1, "pages": len(b[0]["pages"]), "file": ((b[1].get("source") or {}).get("paths") or [None])[0]}); continue
         by_sha[b[0]["sha256"]].append(b)
+    sink.put(f"{H}/blank_form.jsonl", "".join(json.dumps(x) + "\n" for x in blank_docs).encode())      # every shard writes the same list (computed over ALL documents); the review stage turns it into blank_form records
     my_shas = [x for x in shas if in_shard(x, shard)]                 # a shard works only its own files; names / duplicates / cohort above were computed over ALL documents
     staged_sha, stored_at = set(), {}
     if skip_staged and hasattr(sink, "has"):

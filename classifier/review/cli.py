@@ -20,7 +20,7 @@ def build(a):
     res_path = a.results or os.path.join(d, "pathB", "results_ab.jsonl")
     if not os.path.exists(res_path): res_path = os.path.join(d, "results.jsonl")
     results = [json.loads(l) for l in open(res_path) if l.strip()]
-    if a.doc_results: results = R.results_from_docs([json.loads(l) for l in open(a.doc_results) if l.strip()])      # the resolver's own per-document reason codes
+    if a.doc_results: results = R.results_from_docs([json.loads(l) for l in open(a.doc_results) if l.strip()], [json.loads(l) for l in open(a.blank_forms) if l.strip()] if a.blank_forms else None)      # the resolver's own per-document reason codes
     reg = Registry.from_files(a.registry, a.visits)
     idrows = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
     files = M._read_rows(a.files)
@@ -70,7 +70,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     for k in ("resolve-dir", "files", "identity", "registry", "hospital", "batch-id", "sink"): b.add_argument("--" + k, required=True)
-    for k in ("visits", "results", "doc-results", "pages", "uid-map", "dobmob", "decisions", "only", "objects"): b.add_argument("--" + k)
+    for k in ("visits", "results", "doc-results", "blank-forms", "pages", "uid-map", "dobmob", "decisions", "only", "objects"): b.add_argument("--" + k)
     b.add_argument("--resolver-profile", default=C.DEFAULT_PROFILE); b.add_argument("--limit", type=int)
     b.add_argument("--render", action="store_true"); b.add_argument("--objects-bucket", default="clinical-infra-mrd-drive-mirror")
     e = sub.add_parser("export-training")

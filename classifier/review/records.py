@@ -7,7 +7,7 @@ from ..resolver import evidence as E, score as S, config as C
 N_CANDIDATES = 5
 UNSURE = ("UNSURE", "UNKNOWN", "UNRESOLVED")
 # first match wins: the most telling reason leads the list view
-PRIORITY = ("a_b_conflict", "ab_disagree", "no_uhid_name_and_age_disagree", "outside_page_other_person", "other_registered_uhid", "folder_only_name_disagrees", "b_link_refused_a_mixed_identity", "mixed_identity", "outside_record", "outside_document",
+PRIORITY = ("blank_form", "a_b_conflict", "ab_disagree", "no_uhid_name_and_age_disagree", "outside_page_other_person", "other_registered_uhid", "folder_only_name_disagrees", "b_link_refused_a_mixed_identity", "mixed_identity", "outside_record", "outside_document",
             "name_mismatch", "uhid_not_found", "uhid_not_in_registry", "uhid_unparseable", "different_uhid_on_page", "other_patient_ip", "age_mismatch",
             "date_outside_admissions", "external_issuer", "relationship_name", "admission_not_found", "admission_date_mismatch", "no_uhid", "no_anchor", "no_candidates", "low_score", "name_not_agreed")
 INDEX_COLS = ["sha256", "key", "hospital", "batch_id", "primary_reason", "reasons", "n_pages", "source_folder", "file", "top_uhid", "top_score", "unsure_pages", "record"]
@@ -23,7 +23,7 @@ def primary_reason(reasons):
     return reasons[0] if reasons else "no_reason"
 
 
-def results_from_docs(doc_rows):
+def results_from_docs(doc_rows, blank_forms=None):
     """Document-level resolver results (resolver.doclevel results_docs.jsonl) -> the file/part-level results build_records reads. A file is `linked` only when ALL its documents are;
     its reasons are the resolver's own reason codes of its unlinked documents (first document first, no duplicates). A split file also gets one entry per document under `<file>#p<start>-<end>`
     so a part's record carries that part's own reasons."""
@@ -40,6 +40,13 @@ def results_from_docs(doc_rows):
             for r in rs:
                 d = r.get("doc") or {}
                 if d.get("start") and d.get("end"): out.append({**{k: r.get(k) for k in keep}, "file": f"{f}#p{d['start']}-{d['end']}", "sha256": r.get("sha256"), "status": r.get("status"), "reasons": list(r.get("reasons") or []), "flags": list(r.get("flags") or [])})
+    for b in blank_forms or []:           # documents of blank / struck-through pages only: never filed into a chart, always a review record with reason blank_form
+        f = b.get("file")
+        if not f: continue
+        part = f"{f}#p{b['start']}-{b['end']}"
+        hit = next((o for o in out if o["file"] == part), None) or (next((o for o in out if o["file"] == f), None) if len(by.get(f) or []) <= 1 else None)
+        if hit is None: hit = {"file": part, "sha256": b.get("sha256"), "flags": []}; out.append(hit)
+        hit.update(status="unresolved", reasons=["blank_form"])
     return out
 
 
