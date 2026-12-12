@@ -61,6 +61,7 @@ def audit(rec, row, reg, cfg, strict=False, soft_out=None):
     elif v["contra"]: bad.append(v["contra"])
     if v["name"] == "disagree" and (strict or v["why"] in FA.B_CONTRADICTIONS):
         if v["why"] in SOFT_NAME and rec.get("rung") in FOLDER_ONLY_RUNGS: bad.append("folder_only_name_disagrees")
+        elif v["why"] in SOFT_NAME and v["contra"] == "age_contradiction" and "no_readable_uhid" in (rec.get("flags") or []): bad.append("no_uhid_name_and_age_disagree")
         elif v["why"] in SOFT_NAME and not (cfg.get("relaxed_conflicts") or strict):
             SOFT_SEEN[v["why"]] += 1
             if soft_out is not None: soft_out.append(v["why"])

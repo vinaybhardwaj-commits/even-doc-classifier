@@ -137,3 +137,10 @@ def test_folder_only_link_with_a_different_page_name_is_vetoed_but_other_rungs_s
     assert DL.audit({"individual_id": "i1", "rung": "FAMILY"}, row_, rg, cfg, soft_out=soft) == ["folder_only_name_disagrees"]
     soft = []
     assert DL.audit({"individual_id": "i1", "rung": "R2"}, row_, rg, cfg, soft_out=soft) == [] and "name_disagrees" in soft
+
+
+def test_no_number_link_whose_name_and_age_both_disagree_is_vetoed():
+    rg, cfg = reg(), C.load()
+    row_ = row([page(1, patient_name="Anil Shetty", age_sex="12/M")], "c" * 8)     # i1 is Ramesh Kumar, 45
+    assert DL.audit({"individual_id": "i1", "rung": "R4+R5", "flags": ["no_readable_uhid"]}, row_, rg, cfg) == ["no_uhid_name_and_age_disagree"]
+    assert DL.audit({"individual_id": "i1", "rung": "R4+R5", "flags": []}, row_, rg, cfg) == []
