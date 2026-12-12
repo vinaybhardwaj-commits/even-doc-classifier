@@ -125,7 +125,7 @@ def _admission(src, uhids, ident, hospital_uid):
     return {"encounter_id": "", "admission": "unknown"}
 
 
-def decide(ident, src, pages=None):
+def decide(ident, src, pages=None, fuzzy_names=False):
     """ident: dict with uhid, ip_number, patient_name, age_sex, hospital, document_date (raw page strings)."""
     hospital_uid, hlabel = N.normalize_hospital(ident.get("hospital"))
     uhid = N.normalize_uhid(ident.get("uhid"))
@@ -146,7 +146,8 @@ def decide(ident, src, pages=None):
     page_name = ident.get("patient_name")
     if N.has_relationship(page_name) or any(N.has_relationship(n) for n in [ind["name"], *[r.get("patient_name") for r in regs]]):
         return _unlinked("relationship_name", uhid, "relationship marker in page or record name")
-    if not any(N.name_agrees(page_name, n) for n in [ind["name"], *[r.get("patient_name") for r in regs]] if n):
+    agrees = N.name_agrees_v5 if fuzzy_names else N.name_agrees
+    if not any(agrees(page_name, n) for n in [ind["name"], *[r.get("patient_name") for r in regs]] if n):
         return _unlinked("name_mismatch", uhid, "name differs" if N.name_tokens(page_name) else "name missing")
     age, sex = N.parse_age_sex(ident.get("age_sex"))
     for r in regs:

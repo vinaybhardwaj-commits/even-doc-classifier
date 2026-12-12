@@ -47,6 +47,10 @@ def _name_feature(ev, ind, cfg):
             else:
                 s, lab = NM.similarity(pn, rn), "match"
             if s is not None and (best is None or s > best[1]): best = (lab, s)
+    if cfg.get("name_fuzzy_v5") and not (best and best[1] >= cfg["name_agree_sim"] and best[0] == "match"):
+        for pn in page_names:      # v5 rule: plain (non-baby, non-relationship) names only
+            if any(N.name_agrees_v5(pn, rn) and not NM.is_baby(pn) and not NM.is_baby(rn) for rn in ind["names"]):
+                return "agree", max(best[1] if best and best[1] is not None else 0.0, cfg["name_agree_sim"]), "name_agree"
     if best is None:
         return ("rel_mismatch", None, "name_rel_mismatch") if rel_seen else ("missing", None, None)
     lab, s = best
