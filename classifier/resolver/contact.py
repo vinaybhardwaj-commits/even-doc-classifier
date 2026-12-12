@@ -48,12 +48,12 @@ def veto(ev, ind, reg):
     iid = ind["individual_id"]
     for m in ev.get("mobiles", ()):
         if m in ind.get("mobiles", ()) or m in ind.get("rel_mobiles", ()): continue
-        for o in reg.by_mobile.get(m, ()) - {iid}:
+        for o in set(reg.by_mobile.get(m, ())) - {iid}:
             oi = reg.inds[o]
             if m in oi["mobiles"] and _other(ev, oi, ind): return "contact_other_person_mobile"
     for d in ev.get("dobs", ()):
         if ind.get("cdob") == d: continue
-        for o in reg.by_dob.get(d, ()) - {iid}:
+        for o in set(reg.by_dob.get(d, ())) - {iid}:
             if _other(ev, reg.inds[o], ind): return "contact_other_person_dob"
     return None
 
