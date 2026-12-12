@@ -41,6 +41,7 @@ def first_reason(r):
 # Outside the EHBR profile sex / age are SCORE features, not vetoes (the ladder never blocks on them there): a link they argue against is
 # counted (SOFT_SEEN) and reported, not removed. In the EHBR profile (hard ah_* blocks) and before a document takes its file's link they veto.
 SOFT = {"sex_contradiction", "age_contradiction"}
+SOFT_NAME = {"name_disagrees"}      # PATH B's stricter name matcher (no page name agrees) is a veto only where PATH B runs (EHBR)
 SOFT_SEEN = Counter()
 
 
@@ -55,7 +56,9 @@ def audit(rec, row, reg, cfg, strict=False):
     soft = v["contra"] in SOFT and not (cfg.get("relaxed_conflicts") or strict)
     if soft: SOFT_SEEN[v["contra"]] += 1
     elif v["contra"]: bad.append(v["contra"])
-    if v["name"] == "disagree" and (strict or v["why"] in FA.B_CONTRADICTIONS): bad.append(v["why"])
+    if v["name"] == "disagree" and (strict or v["why"] in FA.B_CONTRADICTIONS):
+        if v["why"] in SOFT_NAME and not (cfg.get("relaxed_conflicts") or strict): SOFT_SEEN[v["why"]] += 1
+        else: bad.append(v["why"])
     if E.page_conflicts(ev["pages"], cfg["near_miss_max_ops"], reg, ev["page_issuer"], relaxed=True): bad.append("page_mix")
     return bad
 
