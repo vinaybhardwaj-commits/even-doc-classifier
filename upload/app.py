@@ -9,6 +9,7 @@ from . import batches as B
 from . import auth as A
 from .auth import Auth, Allowlist, GoogleOAuth
 from .jobtrigger import trigger_intake
+from . import review as RV
 
 log = logging.getLogger("mrd.upload")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,7 +20,7 @@ CSP = ("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/cl
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 
-def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_origins=None):
+def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_origins=None, mirror=None):
     store = store or GcsStore(os.environ.get("INBOX_BUCKET", "clinical-infra-mrd-inbox"))
     oauth = oauth or GoogleOAuth.from_env()
     dev = dev_trust if dev_trust is not None else os.environ.get("DEV_TRUST_IAP_EMAIL") == "1"
@@ -208,6 +209,8 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
                          "flags": r["flags"], "decided_by": r["decided_by"]})
         return {"batch_id": bid, "summary": store.get_json(f"filed/summaries/{bid}.json"), "documents": docs}
 
+    mirror = mirror or store.other(os.environ.get("MIRROR_BUCKET", "clinical-infra-mrd-drive-mirror"))
+    RV.register(app, me, mirror)
     return app
 
 

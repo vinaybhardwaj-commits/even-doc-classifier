@@ -79,6 +79,10 @@ class MemoryStore:
         self.sessions[uri] = {"key": key, "size": size, "origin": origin}
         return uri
 
+    def signed_url(self, key, minutes=15):
+        if not self.exists(key): raise KeyError(key)
+        return f"https://signed.example.test/{self.bucket}/{key}?exp={minutes}"
+
     def fake_put(self, uri, b):
         """Test helper standing in for the browser PUTting to the session URI."""
         s = self.sessions[uri]
@@ -151,6 +155,16 @@ class GcsStore:
             return True
         except PF:
             return False
+
+    def signed_url(self, key, minutes=15):
+        """V4 GET URL. On Cloud Run there is no private key: sign through IAM with the service account's own token (needs Token Creator on itself)."""
+        import datetime, google.auth
+        from google.auth.transport.requests import Request
+        creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        kw = {}
+        if not getattr(creds, "signer", None) or not hasattr(creds, "sign_bytes") or getattr(creds, "service_account_email", "") == "default":
+            creds.refresh(Request()); kw = {"service_account_email": creds.service_account_email, "access_token": creds.token}
+        return self.b.blob(key).generate_signed_url(version="v4", expiration=datetime.timedelta(minutes=minutes), method="GET", **kw)
 
     def resumable_session(self, key, content_type, size, origin):
         return self.b.blob(key).create_resumable_upload_session(content_type=content_type, size=size, origin=origin, if_generation_match=0)
