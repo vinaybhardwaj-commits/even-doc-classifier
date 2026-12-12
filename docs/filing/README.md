@@ -6,6 +6,8 @@ Contract: `EVEN-CONTRACT.md` + `even_scan_doc.schema.json` (researcher lane even
 
 Apply = the files under `gcs/`, `firestore/A` and `firestore/C` only.
 
+Cohort keys: `docs/filing/COHORT.md` (`--cohort-dir`).
+
 Runs only when named. Reads pipeline outputs only; no model calls. Without `--filing-dir` it writes to `gs://clinical-infra-mrd-drive-mirror/filing-staging/` (source bytes read from `objects/<sha256>`); with `--filing-dir` it touches no GCS at all (dry run). Writes and deletes only under `filing-staging/`.
 
 ## Per document (a page range of one scanned file; same split as the read stage)
