@@ -45,3 +45,10 @@ Browsers PUT to a staging key `inbox/incoming/<batch>/<sha>-<attempt>.<ext>`; on
 
 ## Vendored classifier
 `intake/vendor/COMMIT` records the even-doc-classifier commit the title rule, catalogue and prompt were copied from. Refresh by copying `taxonomy/form_catalogue.csv`, `taxonomy/even_document_lexicon_l1.csv` and re-checking `classifier_v3.py` against `v3_tier.py`, `v3_readers.py`, `v3_final.py`.
+
+## Review screen (/review)
+Same service, same sign-in. Roles `reviewer` and `admin` in `config/allowlist.json` can open `/review`; `scanner` cannot.
+- Reads `review/<hospital>/` records, `review/<hospital>/index/*.csv` and page images `review/pages/<sha>/<n>.jpg` from `gs://clinical-infra-mrd-drive-mirror` (env `MIRROR_BUCKET` to change).
+- Writes only new objects under `review/decisions/` (create-only). The resolver reads them with `--decisions gs://clinical-infra-mrd-drive-mirror/review/decisions/`.
+- The Cloud Run service account needs `storage.objectUser` on the mirror bucket and, for signed image URLs, `roles/iam.serviceAccountTokenCreator` on itself. Without that, pages load through `/api/review/image` instead.
+- Records are built by `python -m classifier.review build` in even-doc-classifier.
