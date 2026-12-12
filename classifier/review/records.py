@@ -7,9 +7,9 @@ from ..resolver import evidence as E, score as S, config as C
 N_CANDIDATES = 5
 UNSURE = ("UNSURE", "UNKNOWN", "UNRESOLVED")
 # first match wins: the most telling reason leads the list view
-PRIORITY = ("a_b_conflict", "ab_disagree", "b_link_refused_a_mixed_identity", "mixed_identity", "outside_record", "outside_document",
+PRIORITY = ("blank_form", "folder_label_mismatch", "a_b_conflict", "ab_disagree", "no_uhid_name_and_age_disagree", "outside_page_other_person", "other_registered_uhid", "folder_only_name_disagrees", "b_link_refused_a_mixed_identity", "mixed_identity", "outside_record", "outside_document",
             "name_mismatch", "uhid_not_found", "uhid_not_in_registry", "uhid_unparseable", "different_uhid_on_page", "other_patient_ip", "age_mismatch",
-            "date_outside_admissions", "no_uhid", "no_anchor", "no_candidates", "low_score", "name_not_agreed")
+            "date_outside_admissions", "external_issuer", "relationship_name", "admission_not_found", "admission_date_mismatch", "no_uhid", "no_anchor", "no_candidates", "low_score", "name_not_agreed")
 INDEX_COLS = ["sha256", "key", "hospital", "batch_id", "primary_reason", "reasons", "n_pages", "source_folder", "file", "top_uhid", "top_score", "unsure_pages", "record"]
 
 
@@ -21,6 +21,33 @@ def primary_reason(reasons):
         for r in reasons:
             if p in r: return r
     return reasons[0] if reasons else "no_reason"
+
+
+def results_from_docs(doc_rows, blank_forms=None):
+    """Document-level resolver results (resolver.doclevel results_docs.jsonl) -> the file/part-level results build_records reads. A file is `linked` only when ALL its documents are;
+    its reasons are the resolver's own reason codes of its unlinked documents (first document first, no duplicates). A split file also gets one entry per document under `<file>#p<start>-<end>`
+    so a part's record carries that part's own reasons."""
+    by = {}
+    for r in doc_rows: by.setdefault(r.get("file"), []).append(r)
+    out = []
+    keep = ("rung", "score", "margin", "evidence", "patient_uhid", "paths", "a_individual", "b_refusal")
+    for f, rs in by.items():
+        bad = [r for r in rs if r.get("status") != "linked"]
+        reasons = list(dict.fromkeys(x for r in bad for x in (r.get("reasons") or [])))
+        first = bad[0] if bad else rs[0]
+        out.append({"file": f, "sha256": rs[0].get("sha256"), "status": "unresolved" if bad else "linked", "reasons": reasons, "flags": sorted({x for r in rs for x in (r.get("flags") or [])}), **{k: first.get(k) for k in keep}})
+        if len(rs) > 1:
+            for r in rs:
+                d = r.get("doc") or {}
+                if d.get("start") and d.get("end"): out.append({**{k: r.get(k) for k in keep}, "file": f"{f}#p{d['start']}-{d['end']}", "sha256": r.get("sha256"), "status": r.get("status"), "reasons": list(r.get("reasons") or []), "flags": list(r.get("flags") or [])})
+    for b in blank_forms or []:           # extra review items {file, sha256, start, end[, reason]}: documents of blank / struck-through pages only: never filed into a chart, always a review record with reason blank_form
+        f = b.get("file")
+        if not f: continue
+        part = f"{f}#p{b['start']}-{b['end']}"
+        hit = next((o for o in out if o["file"] == part), None) or (next((o for o in out if o["file"] == f), None) if len(by.get(f) or []) <= 1 else None)
+        if hit is None: hit = {"file": part, "sha256": b.get("sha256"), "flags": []}; out.append(hit)
+        hit.update(status="unresolved", reasons=[b.get("reason") or "blank_form"])
+    return out
 
 
 def page_key(sha, n): return f"review/pages/{sha}/{n}.jpg"

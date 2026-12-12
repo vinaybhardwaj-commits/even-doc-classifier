@@ -1,6 +1,6 @@
 """Stage `file` against the Even contract: A/B/C documents, app-data layout, type map, unlinked/unmapped routing, idempotency, moves, schema, sinks.
 Synthetic 3-file fixture, no GCS, no models."""
-import csv, hashlib, json, os
+import csv, glob, hashlib, json, os
 import pytest
 from classifier.run import file_stage as FS, filing_even as FE, filing_types as FT
 from classifier.run.config import Ctx, write_jsonl_atomic
@@ -288,7 +288,8 @@ def test_blank_documents_are_not_filed_and_blank_pages_do_not_name_a_document(ru
     info = FS.run(c); st, ev = staged(c.filing_dir)
     assert info["skipped"] == {"blank_only": 1} and info["documents"] == 2
     d = st[f"{sha['A']}:1-4"]; assert d["prov"]["form"]["code"] == "DISCHARGE_SUMMARY" and d["A"]["document"]["classification"]["types"] == [{"type": "DISCHARGE_SUMMARY"}]
-    assert not [p for p in tree(c.filing_dir) if sha["C"] in p and not p.endswith(("manifest.jsonl", "index.csv"))]
+    assert not [p for p in tree(c.filing_dir) if sha["C"] in p and not p.endswith(("manifest.jsonl", "index.csv", "blank_form.jsonl"))]
+    bf = [json.loads(l) for k, v in tree(c.filing_dir).items() if k.endswith("blank_form.jsonl") for l in v.decode().splitlines()]; assert [(b["sha256"], b["start"]) for b in bf] == [(sha["C"], 1)]      # the review stage turns this list into blank_form records
     for p in pages:                                                                                     # a document that was filed and later turns out blank loses its staged copy
         if p["sha256"] == sha["B"]: p["form_code"], p["pulse_class"] = "BLANK_OR_STRUCK_THROUGH", "OTHER"
     write_jsonl_atomic(c.pages_jsonl, pages); info = FS.run(c)
@@ -415,3 +416,90 @@ def test_missing_jsonschema_fails_loudly(run_dir, monkeypatch):
     with pytest.raises(RuntimeError, match="jsonschema"): FS.run(c)
     with pytest.raises(RuntimeError, match="jsonschema"): FE.validators()
     assert not os.path.exists(c.filing_dir)                                                              # nothing was staged unvalidated
+
+
+def _rows(root):
+    return [json.loads(l) for l in open(os.path.join(root, "filing-staging", H, "manifest.jsonl"))]
+
+
+def test_shards_merge_equals_unsharded_and_skip_staged_does_not_fetch(run_dir):
+    import copy, shutil
+    c, sha, rel, tp = run_dir
+    FS.run(c); base = _rows(c.filing_dir)
+    keyed = lambda rows: {r["doc_id"]: {k: v for k, v in r.items() if k != "created_at"} for r in rows}
+    shutil.rmtree(c.filing_dir)
+    # every file belongs to exactly one shard, deterministically
+    assert [sum(FS.in_shard(s, (i, 2)) for i in range(2)) for s in sha.values()] == [1, 1, 1] and FS.parse_shard("1/3") == (1, 3) and FS.parse_shard("merge") == "merge"
+    for bad in ("2/2", "x", "-1/2", "1/0"):
+        with pytest.raises(SystemExit): FS.parse_shard(bad)
+    for i in range(2):
+        c.filing_shard = f"{i}/2"; out = FS.run(c); assert out["shard"] == f"{i}of2"
+        assert not os.path.exists(os.path.join(c.filing_dir, "filing-staging", H, "manifest.jsonl"))          # a shard never writes the shared manifest / events
+    assert not glob.glob(os.path.join(c.filing_dir, "filing-staging", H, "firestore", "C", "*"))
+    c.filing_shard = "merge"; m = FS.run(c); assert m["merged_shards"] == 2 and m["documents"] == len(base); first = _rows(c.filing_dir)
+    assert keyed(_rows(c.filing_dir)).keys() == keyed(base).keys() and {r["doc_id"]: (r["status"], r["canonical_name"], r["uid"], r["files"], r["event"]) for r in _rows(c.filing_dir)} == {r["doc_id"]: (r["status"], r["canonical_name"], r["uid"], r["files"], r["event"]) for r in base}
+    assert len(glob.glob(os.path.join(c.filing_dir, "filing-staging", H, "firestore", "C", "*"))) == 1       # the ip_event exists after merge
+    # resume: everything staged -> no object is fetched, nothing is rewritten, the manifest rows are complete (same created_at as staged)
+    before = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(c.filing_dir, "**", "*.*"), recursive=True) if any(x in p for x in ("/gcs/", "/firestore/", "/_unlinked/", "/_unmapped/"))}
+    assert before
+    calls = []
+    for i in range(2):
+        c.filing_shard = f"{i}/2"; c.filing_skip_staged = True
+        out = FS.run(c, fetch=lambda s, r: calls.append(s)); assert out["written"] == 0 and out.get("skipped_staged", 0) >= 0
+    assert calls == []
+    c.filing_shard = "merge"; FS.run(c)
+    assert _rows(c.filing_dir) == first                                              # byte-identical manifest rows, created_at read back from the staged json
+    assert all(os.path.getmtime(p) == t for p, t in before.items() if os.path.exists(p))
+    # a half-staged file is processed normally
+    victim = next(p for p in glob.glob(os.path.join(c.filing_dir, "filing-staging", H, "gcs", "**", "*.pdf"), recursive=True)); os.remove(victim)
+    n = 0
+    for i in range(2):
+        c.filing_shard = f"{i}/2"; calls.clear(); FS.run(c, fetch=lambda s, r, calls=calls: calls.append(s) or None); n += len(calls)
+    assert n == 1                                                                       # only the file with the missing PDF is fetched again
+
+
+def test_restage_meta_keeps_pdfs_and_rebuilds_metadata_from_new_reads(run_dir):
+    c, sha, rel, tp = run_dir
+    FS.run(c); root = os.path.join(c.filing_dir, "filing-staging", H)
+    prov_of = lambda a: json.loads(a["data"]["additional_metadata"]["mrd_scan"])
+    a_path = next(p for p in sorted(glob.glob(os.path.join(root, "firestore", "A", "*.json"))) if prov_of(json.load(open(p)))["quality"]["read_pending"] is False)       # the read document
+    a0 = json.load(open(a_path)); b_path = a_path.replace("/A/", "/preview_only/B/")
+    pdf0 = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(root, "gcs", "**", "*.pdf"), recursive=True)}
+    assert json.loads(a0["data"]["additional_metadata"]["mrd_scan"])["quality"]["read_pending"] is False
+    os.remove(c.read_out)                                          # the reads vanish: every page is read_pending again
+    calls = []; c.filing_restage_meta = True
+    out = FS.run(c, fetch=lambda s, r: calls.append(s))
+    assert calls == [] and out["skipped"] == {}                    # no object fetched, no schema errors
+    a1 = json.load(open(a_path)); prov = json.loads(a1["data"]["additional_metadata"]["mrd_scan"])
+    assert prov["quality"]["read_pending"] is True and prov["created_at"] == json.loads(a0["data"]["additional_metadata"]["mrd_scan"])["created_at"]
+    assert a1["data"]["document"]["md5"] == a0["data"]["document"]["md5"] and json.load(open(b_path))["data"]["sha"]               # digests read back from the staged A / B, not recomputed from nothing
+    assert all(os.path.getmtime(p) == t for p, t in pdf0.items())
+
+
+def _make_c_linked(c, rel):
+    rp = c.p("resolve", "results.jsonl")
+    rows = [json.loads(l) for l in open(rp)]
+    for r in rows:
+        if r["file"] == rel["C"]: r["flags"] = []
+    write_jsonl_atomic(rp, rows)
+
+
+def test_no_membership_and_no_even_record_are_staged_apart(run_dir):
+    import shutil
+    c, sha, rel, tp = run_dir; _make_c_linked(c, rel)
+    root = os.path.join(c.filing_dir, "filing-staging", H)
+    FS.run(c); assert {r["status"] for r in _rows(c.filing_dir)} == {"filed", "unlinked", "unmapped"}
+    # an Even individual without account / member
+    nm = tp / "nomember.csv"; nm.write_text("kx_uhid,individual_uid\nAH0000/000999,ind-nm\n"); c.filing_nomember_map = str(nm)
+    FS.run(c); rows = {r["status"]: r for r in _rows(c.filing_dir) if r["status"] in ("no_membership", "unmapped")}
+    assert "unmapped" not in rows and rows["no_membership"]["individual_uid"] == "ind-nm"
+    pdfs = glob.glob(os.path.join(root, "gcs", "members", "ind-nm", "mrd_scans", "*", "*.pdf")); assert len(pdfs) == 1                   # PDF under members/<individualUid>/mrd_scans/
+    uid = os.path.basename(pdfs[0])[:-4]
+    assert not glob.glob(os.path.join(root, "firestore", "A", f"{uid}.json")) and not glob.glob(os.path.join(root, "firestore", "preview_only", "B", f"{uid}.json"))      # no A / B for a non-member
+    side = json.load(open(os.path.join(root, "firestore", "no_membership", "prov", f"{uid}.json"))); assert side["filing_flag"] == "no_membership"
+    assert not [f for f in glob.glob(os.path.join(root, "_unmapped", "**", "*"), recursive=True) if os.path.isfile(f)]             # moved out of _unmapped
+    # no Even individual at all
+    del c.filing_nomember_map; nr = tp / "norec.txt"; nr.write_text("AH0000/000999\n"); c.filing_no_even_record = str(nr)
+    FS.run(c); r = [x for x in _rows(c.filing_dir) if x["status"] == "no_even_record"]; assert len(r) == 1
+    assert glob.glob(os.path.join(root, "_no_even_record", "*", "*.pdf")) and not [f for f in glob.glob(os.path.join(root, "gcs", "members", "ind-nm", "**", "*"), recursive=True) if os.path.isfile(f)]        # out of the even-prod package; the no_membership copy is gone
+    assert open(os.path.join(root, "no_even_record.csv")).read().splitlines() == ["kx_uhid,documents", "AH0000/000999,1"]

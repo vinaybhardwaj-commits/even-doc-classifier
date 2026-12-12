@@ -45,7 +45,7 @@
         "string",
         "null"
       ],
-      "pattern": "^filing-staging/[A-Z]{4}/.+\\.pdf$",
+      "pattern": "^filing-staging/.+\\.pdf$",
       "description": "where the split PDF is staged"
     },
     "hospital": {
@@ -513,6 +513,18 @@
       "type": [
         "object",
         "null"
+      ]
+    },
+    "filing_flag": {
+      "description": "no_membership (Even individual without account/member: PDF staged, no A/B) | no_even_record (no Even individual: kept out of the even-prod package)",
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "no_membership",
+        "no_even_record",
+        null
       ]
     }
   },

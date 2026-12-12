@@ -73,7 +73,10 @@ def test_resolve_sheet_report(ctx):
     assert "U1" not in open(ctx.report_md).read()
 
 
-def test_resolver_missing(ctx):
+def test_resolver_missing(ctx, monkeypatch):
+    import importlib.util
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: None if name == "classifier.resolver" else real(name, *a, **k))      # the resolver now ships in this repo: simulate it not being importable
     ctx.resolver_path = None
     write_jsonl_atomic(ctx.identity_jsonl, [])
     with pytest.raises(RuntimeError, match="resolver"):
