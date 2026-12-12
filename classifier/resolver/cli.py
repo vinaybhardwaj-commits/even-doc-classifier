@@ -42,7 +42,8 @@ def sheet(a):
     reg = Registry.from_files(a.registry, a.visits)
     idrows = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
     res = [json.loads(l) for l in open(a.results) if l.strip()]
-    print(json.dumps(SH.build(res, M._read_rows(a.files), M._read_rows(a.pages), idrows, reg, a.out)))
+    docs = [json.loads(l) for l in open(a.docs) if l.strip()] if a.docs else None
+    print(json.dumps(SH.build(res, M._read_rows(a.files), M._read_rows(a.pages), idrows, reg, a.out, docs)))
 
 
 def main(argv=None):
@@ -60,10 +61,10 @@ def main(argv=None):
     b.add_argument("--state-dir"); b.add_argument("--cap-usd", type=float, default=5.0); b.add_argument("--offline", action="store_true")
     b.add_argument("--no-family", action="store_true"); b.add_argument("--reviewed-defaults", action="store_true", help="alias for --resolver-profile reviewed"); b.add_argument("--resolver-profile", choices=sorted(C.PROFILES), default=C.DEFAULT_PROFILE); b.add_argument("--precision", type=float, default=0.995)
     b.add_argument("--profile", default="page-classifier"); b.add_argument("--pages-dir"); b.add_argument("--objects")
-    b.add_argument("--bucket"); b.add_argument("--project", default="clinical-infra")
+    b.add_argument("--bucket"); b.add_argument("--project", default="clinical-infra"); b.add_argument("--hospital", help="only decisions made for this hospital apply"); b.add_argument("--decisions", help="review decisions: a local dir of *.jsonl or gs://bucket/review/decisions/ (human decisions beat the model)")
     s = sub.add_parser("sheet", help="patient sheet xlsx (Pages / Patients / Unlinked / Method) from a run's results")
     for k in ("results", "files", "pages", "identity", "registry", "out"): s.add_argument("--" + k, required=True)
-    s.add_argument("--visits")
+    s.add_argument("--visits"); s.add_argument("--docs", help="doclevel results_docs.jsonl: pages take their document's link; the Method sheet reports file and document counts")
     a = ap.parse_args(argv)
     if a.cmd == "run-batch":
         from .batch import run_batch

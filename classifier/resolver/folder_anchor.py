@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from ..identity import normalize as N
 from ..identity import match as M
 from ..run import folders as FO
-from . import config as C, evidence as E, family as FM, score as S, names as NM, newborn as NB, uhid as U
+from . import config as C, evidence as E, family as FM, score as S, names as NM, newborn as NB, uhid as U, contact as CT
 from .registry import Registry
 
 B_AGE_TOL = 3.0
@@ -115,6 +115,7 @@ def verify(ev, ind, reg, cfg):
             d = N.parse_date(p.get("document_date"))
             ok, _ = S.age_check({"age": age, "dates": [d] if d else list(ev["dates"])}, ind, cfg)
             if ok is False: contra = contra or "age_contradiction"
+    contra = contra or CT.veto(ev, ind, reg)           # a DOB / mobile that is another registered person's, with their name
     own_ips |= {v["ip"] for v in ind["visits"] if v["ip"]}
     if disagreeing:
         other = any(_clearly_another_person(p, ind, own_ips, ev, cfg) for p in disagreeing)
@@ -139,6 +140,7 @@ def _link_by_page_uhid(ev, reg, cfg):
     for p in ev["pages"]:
         u = N.normalize_uhid(p.get("uhid"))
         if u and u in reg.by_uhid: owners |= set(reg.by_uhid[u])
+    owners |= CT.candidates(ev, reg)                  # page DOB / own mobile + a shared name token (contact.py)
     if len(owners) != 1: return "not_in_kx"
     ind = reg.inds[next(iter(owners))]
     if not S.is_ah(ind): return "not_in_kx"
@@ -226,7 +228,8 @@ def link_b(files, ids, reg, cfg=None):
 
 # A link that B REFUSES for one of these is a conflict between two independent paths: the file is unlinked. (Reasons B gives for
 # "cannot tell" - not_in_kx, nameless_*, duplicate_*, no_identity_row, folder_not_ah_named - are not a refusal and leave A's link alone.)
-B_CONTRADICTIONS = {"age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page", "page_name_other_person", "outside_page_other_person"}
+B_CONTRADICTIONS = {"age_contradiction", "sex_contradiction", "other_registered_uhid", "name_disagrees", "different_uhid_on_page", "page_name_other_person", "outside_page_other_person",
+                   "contact_other_person_mobile", "contact_other_person_dob"}
 
 
 def combine(recs_a, recs_b):
@@ -284,17 +287,49 @@ def propagate_twins(final, files):
     return final, n
 
 
+def expand_parts(files, ids, ov, npages):
+    """A file a human split becomes one virtual file per part, each judged by Path B on its own pages (same part ranges as the ladder:
+    review.decisions.part_ranges). B can then never file the whole file to one patient. -> files, ids, {part file: (sha256, part, split_of)}"""
+    from ..review.decisions import part_ranges
+    out, ids, parts = [], dict(ids), {}
+    for f in files:
+        sha, row = f["sha256"], ids.get(f["sha256"])
+        cuts = ov.splits(sha) if ov else []
+        if not cuts: out.append(f); continue
+        pages = (row or {}).get("pages") or []
+        for a, b in part_ranges([p.get("page", 1) for p in pages], npages.get(sha), cuts):
+            part = f"p{a}-{b}"; key = f"{sha}#{part}"
+            name = f"{f['file']}#{part}"
+            out.append({**f, "file": name, "sha256": key})
+            parts[name] = (sha, part, f["file"])
+            if row is not None:
+                r = {k: v for k, v in row.items() if a == 1 or k not in E.FIELDS}
+                ids[key] = {**r, "sha256": key, "pages": [p for p in pages if a <= p.get("page", 1) <= b]}
+    return out, ids, parts
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m classifier.resolver.folder_anchor")
     for k in ("files", "identity", "registry", "out-dir"): ap.add_argument("--" + k, required=True)
-    ap.add_argument("--results-a")
+    ap.add_argument("--results-a"); ap.add_argument("--pages"); ap.add_argument("--hospital", help="only decisions made for this hospital apply")
+    ap.add_argument("--decisions", help="human review decisions (dir or gs://...): applied to the combined result, link_method=human_review")
     ap.add_argument("--top-folder", action="store_true", help="batch = first path component of each file's rel/file path (EHBR: <AH folder>/<sub>/<file>)")
     a = ap.parse_args(argv)
     reg = Registry.from_files(a.registry)
     ids = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
     files = M._read_rows(a.files)
     if a.top_folder: files = [{**f, "batch": (f.get("rel") or f["file"]).replace("\\", "/").split("/")[0]} for f in files]
+    ov = None
+    if a.decisions:
+        from ..review.store import load_decisions
+        from ..review.decisions import Overrides
+        ov = Overrides(load_decisions(a.decisions), a.hospital)
+    npages = {}
+    for p in (M._read_rows(a.pages) if a.pages else []): npages[p["sha256"]] = max(npages.get(p["sha256"], 0), p["page"])
+    files, ids, parts = expand_parts(files, ids, ov, npages)
     recs_b = link_b(files, ids, reg)
+    for r in recs_b:
+        if r["file"] in parts: r["sha256"], r["part"], r["split_of"] = parts[r["file"]]
     os.makedirs(a.out_dir, exist_ok=True)
     w = lambda name, rows: open(os.path.join(a.out_dir, name), "w").write("".join(json.dumps(r, default=str) + "\n" for r in rows))
     w("results_b.jsonl", recs_b)
@@ -306,6 +341,10 @@ def main(argv=None):
         final, cnt = combine(recs_a, recs_b)
         final, ntwin = propagate_twins(final, files)
         cnt["propagated_twins"] = ntwin
+        if ov:       # human decision beats both paths; a split file's parts are keyed sha256#part
+            from ..review.apply import apply_human
+            for r in final: apply_human(r, f"{r['sha256']}#{r['part']}" if r.get("part") else r.get("sha256"), ov, reg)
+            cnt["human_decisions_applied"] = sum(r.get("link_method") == "human_review" for r in final)
         w("results_ab.jsonl", final)
         summ.update(a_linked=sum(r["status"] == "linked" for r in recs_a), overlap_counts=cnt,
                     final_linked=sum(r["status"] == "linked" for r in final))

@@ -154,6 +154,12 @@ class Inputs:
             r = res.get(f.get("file")) or res.get(sha)
             if r: self.link[sha] = r
         self.visits_all = collections.defaultdict(list)    # every visits.csv row per key (the export repeats an encounter, sometimes with an empty discharge); `visits` keeps the last, as before
+        # document-level results (resolver.doclevel) when the resolve stage wrote them: a document takes ITS OWN link, not the file's
+        self.doc_files, self.doc_link = set(), {}
+        for r in read_jsonl(ctx.p("resolve", "results_docs.jsonl")):
+            sha, d = r.get("sha256"), r.get("doc") or {}
+            if not sha: continue
+            self.doc_files.add(sha); self.doc_link[(sha, d.get("start"))] = r      # start None: an unsplit file (one live document)
         self.visits = collections.defaultdict(dict)       # (uhid, encounter_id) -> row
         vp = ctx.p("resolve", "visits.csv")
         if os.path.exists(vp):
@@ -280,6 +286,7 @@ def build_meta(d, inp, ctx, cat_label):
     sha = d["sha256"]; first1, last1 = d["first"] + 1, d["last"] + 1
     doc_id = f"{sha}:{first1}-{last1}"
     f, ing, res = inp.files.get(sha, {}), inp.ingest.get(sha, {}), inp.link.get(sha)
+    if sha in inp.doc_files: res = inp.doc_link.get((sha, first1)) or inp.doc_link.get((sha, None))       # per-document link; a document with no record of its own is unlinked
     link, iid, kx = link_block(res)
     adm = admission_block(res or {}, kx, inp.visits)
     form, low = form_block(d, inp)

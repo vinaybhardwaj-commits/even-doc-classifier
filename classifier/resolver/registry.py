@@ -1,5 +1,7 @@
 """Registry + visits view used by the resolver. Built from rows (CSV/JSONL), no network.
-registry rows: individual_id, kx_uhid, old_kx_uhids, name, gender, age, hospital_uid [, alt_names] [, dob]
+registry rows: individual_id, kx_uhid, old_kx_uhids, name, gender, age, hospital_uid [, alt_names] [, dob] [, contact_dob] [, mobiles] [, ec_mobile] [, cg_mobile]
+  contact_dob = a date of birth used ONLY for matching a DOB printed on a page; it never feeds the age rules (dob does).
+  mobiles = the person's own numbers (postgres array / JSON list / text); ec_mobile / cg_mobile = a relative's number: weak evidence only (ind["rel_mobiles"]).
   dob (optional, ISO date): age is then compared at the DOCUMENT date (never today); the fixed `age` column is not used for that row.
 visits rows:   uhid, encounter_id, hospital_uid, visit_type (IP|OPD|...), visit_date (or admission_date_time), discharge_date"""
 from collections import defaultdict
@@ -12,6 +14,7 @@ class Registry:
     def __init__(self, registry_rows, visit_rows=()):
         self.inds, self.by_uhid, self.name_idx, self.ip_idx = {}, defaultdict(list), defaultdict(set), defaultdict(set)
         self.ip_any = defaultdict(set)        # ip -> individuals, any hospital
+        self.by_mobile, self.by_dob = defaultdict(set), defaultdict(set)      # own mobile / dob -> individuals
         ind_rows, reg_rows = [], []
         for r in registry_rows:
             iid = str(r.get("individual_id") or "").strip()
@@ -22,8 +25,11 @@ class Registry:
             dob = N.parse_date(r.get("dob"))
             ind = {"individual_id": iid, "dob": dob, "kx_uhid": kx, "uhids": sorted({kx, *old} - {""}), "names": names,
                    "gender": str(r.get("gender") or "").strip()[:1].upper(), "age": N.parse_registry_age(r.get("age")), "age_raw": str(r.get("age") or ""), "gender_raw": str(r.get("gender") or ""),
-                   "hospital_uid": r.get("hospital_uid") or "", "visits": []}
+                   "hospital_uid": r.get("hospital_uid") or "", "visits": [],
+                   "cdob": N.parse_date(r.get("contact_dob")) or dob, "mobiles": set(N.parse_mobiles(r.get("mobiles"))), "rel_mobiles": set(N.parse_mobiles([r.get("ec_mobile"), r.get("cg_mobile")]))}
             self.inds[iid] = ind
+            for m in ind["mobiles"]: self.by_mobile[m].add(iid)
+            if ind["cdob"]: self.by_dob[ind["cdob"]].add(iid)
             ind_rows.append({"individual_id": iid, "kx_uhid": kx, "old_kx_uhids": old, "name": r.get("name") or r.get("full_name") or ""})
             reg_rows.append({"uhid": kx, "patient_name": r.get("name") or r.get("full_name") or "", "gender": r.get("gender"),
                              "age": None if dob else r.get("age"), "hospital_uid": r.get("hospital_uid")})

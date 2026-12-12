@@ -1,7 +1,7 @@
 """Candidate generation and Fellegi-Sunter style scoring of (file, candidate). Weights come from config."""
 from datetime import timedelta
 from ..identity import normalize as N
-from . import uhid as U, names as NM, newborn as NB
+from . import uhid as U, names as NM, newborn as NB, contact as CT
 
 
 def gen_candidates(ev, reg, cfg, sibling_ids=()):
@@ -18,6 +18,7 @@ def gen_candidates(ev, reg, cfg, sibling_ids=()):
                    [i for (k, h), s in reg.ip_idx.items() if k == ip for i in s]:
             add(iid, "ip")
     for iid in sibling_ids: add(iid, "sibling")
+    for iid in CT.candidates(ev, reg): add(iid, "contact")
     toks = [t for t in N.name_tokens(NM.baby_parent_name(ev["name"]) or ev["name"]) if len(t) > 1]
     if toks:
         hits = {}
@@ -120,7 +121,7 @@ def admission_for(ev, ind, cfg):
     return {"admission_ip": None, "admission_match_by": "none", "flags": flags}
 
 
-def score_candidate(ev, ind, how, cfg, sibling_agree=False):
+def score_candidate(ev, ind, how, cfg, sibling_agree=False, reg=None):
     w, parts, blocks = cfg["w"], [], []
     ev = NB.view(ev, ind, cfg)                 # newborn pages of THIS mother are not a different patient (see newborn.py)
     def add(feat, key, note=""):
@@ -180,20 +181,29 @@ def score_candidate(ev, ind, how, cfg, sibling_agree=False):
         b = timedelta(days=cfg["outside_days_before_admission"] if ev["outside"] else cfg["name_date_days_even"])
         a = timedelta(days=cfg["outside_days_after_discharge"] if ev["outside"] else cfg["name_date_days_even"])
         name_date = any(v["start"] and d >= v["start"] - b and d <= (v["end"] or v["start"]) + a for v in ind["visits"] for d in ev["dates"])
+    # --- date of birth / mobile read on the page (see contact.py) ---
+    strong_c, contact_anchor = CT.strong(ev, ind), False
+    if strong_c:
+        add("contact", "contact_strong", "+".join(strong_c))
+        if len(strong_c) > 1: add("contact", "contact_both", "dob+mobile")
+        contact_anchor = age_ok is not False and sex_ok is not False and not blocks
+    elif CT.weak(ev, ind): add("contact", "contact_weak", "relative's mobile")
+    cveto = CT.veto(ev, ind, reg)
+    if cveto: add("contact", "contact_other_person", cveto); blocks.append(cveto)
     # --- hospital ---
     if ev["hospital_uid"]:
         hs = {v["hospital_uid"] for v in ind["visits"] if v["hospital_uid"]} | ({ind["hospital_uid"]} - {""})
         if hs: add("hospital", "hospital_agree" if ev["hospital_uid"] in hs else "hospital_disagree")
     if sibling_agree: add("sibling", "sibling_agree", "sibling files link here")
     return {"individual_id": ind["individual_id"], "uhid": ind["kx_uhid"], "score": round(sum(p["weight"] for p in parts), 3),
-            "parts": parts, "anchor": anchor or ip_anchor, "page_anchor": anchor or ip_anchor, "exact_uhid": exact_uhid, "indel": indel, "age_ok": age_ok, "sex_ok": sex_ok, "ip_anchor": ip_anchor,
+            "parts": parts, "anchor": anchor or ip_anchor or contact_anchor, "page_anchor": anchor or ip_anchor or contact_anchor, "contact_anchor": contact_anchor and not (anchor or ip_anchor), "exact_uhid": exact_uhid, "indel": indel, "age_ok": age_ok, "sex_ok": sex_ok, "ip_anchor": ip_anchor,
             "date_ok": any(p["feature"] == "date" and p["weight"] > 0 for p in parts), "pre_kx": is_ah(ind) and not any(v["ip"] for v in ind["visits"]), "name_ok": name_ok, "name_date": name_date, "name_label": lab, "blocks": blocks, "sources": sorted(how), "newborn_pages": ev.get("newborn_pages", [])}
 
 
 def rank(ev, reg, cfg, sibling_ids=()):
     """-> candidates sorted best first, each with score / parts / gates."""
     gen = gen_candidates(ev, reg, cfg, sibling_ids)
-    out = [score_candidate(ev, reg.inds[i], how, cfg, sibling_agree=i in sibling_ids) for i, how in gen.items()]
+    out = [score_candidate(ev, reg.inds[i], how, cfg, sibling_agree=i in sibling_ids, reg=reg) for i, how in gen.items()]
     out.sort(key=lambda c: (-c["score"], c["individual_id"]))
     return out
 
@@ -203,6 +213,7 @@ def corroborated(c, cfg):
     an IP match or a date agreeing with a visit; a length-change match needs the IP number (a short read reaches hundreds
     of neighbours in a dense registry). Used by R2 and by the R4 candidate filter."""
     if not cfg.get("confusable_needs_ip_or_date") or c["exact_uhid"] or c["ip_anchor"]: return True
+    if c.get("contact_anchor"): return True         # DOB / own mobile + name token, with name, age and sex gates passed (contact.py)
     if not c["page_anchor"]: return True            # name/sibling-only candidates are handled by the anchor gate
     if c.get("pre_kx") and c["name_ok"] and not c["indel"]: return True    # Altius: no KX visit can corroborate; the agreeing name does (age/sex gates are hard blocks)
     return c["date_ok"] and not c["indel"]

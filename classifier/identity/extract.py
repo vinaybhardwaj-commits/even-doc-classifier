@@ -6,11 +6,12 @@ max_output_tokens=2048: 400 returned empty JSON."""
 import argparse, json, os, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-FIELDS = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date")
+FIELDS = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date", "dob", "mobile")
 MODEL, MAX_TOKENS = "gemini-3.5-flash", 2048
 PROMPT = ("This is page {n} of a scanned hospital record. Read the patient identity printed or handwritten on it. "
           "Answer with JSON only: {{\"uhid\": \"\", \"ip_number\": \"\", \"patient_name\": \"\", \"age_sex\": \"\", "
-          "\"hospital\": \"hospital name and branch as printed\", \"document_date\": \"YYYY-MM-DD or empty\"}}. "
+          "\"hospital\": \"hospital name and branch as printed\", \"document_date\": \"YYYY-MM-DD or empty\", "
+          "\"dob\": \"patient date of birth YYYY-MM-DD or empty\", \"mobile\": \"patient mobile number as printed or empty\"}}. "
           "Copy values exactly as written; leave a field empty if it is not on the page. Do not guess.")
 
 

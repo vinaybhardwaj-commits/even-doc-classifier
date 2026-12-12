@@ -93,3 +93,42 @@ def test_compare(ctx, tmp_path):
     assert out["matched_pages"] == 2 and out["classification_agreement_pct"] == 50.0
     assert out["linking"]["uhid_equal"] == 1 and out["linking"]["linked_in_ref_only"] == 1
     assert os.path.exists(ctx.p("report", "compare_v5.md"))
+
+
+def _decision(action="link", **kw):
+    return {"decision_id": "d1", "ts": "2026-12-12T10:00:00.000000Z", "user": "dr@example.test", "hospital": "EHRC", "sha256": A, "action": action, "individual_id": "i1", **kw}
+
+
+def test_resolve_stage_passes_review_decisions_and_reruns_when_they_change(ctx, tmp_path):
+    log = lambda: open(tmp_path / "stub.log").read().splitlines()
+    ctx.resolver_offline = True
+    resolve_stage.run(ctx)
+    assert "--decisions" not in log()[0]                                   # no decisions configured: command unchanged
+    src = tmp_path / "decisions"; src.mkdir()
+    (src / "a.jsonl").write_text(json.dumps(_decision()) + "\n")
+    ctx.decisions = str(src)
+    info = resolve_stage.run(ctx)
+    snap = os.path.join(ctx.p("resolve", "decisions"), "snapshot.jsonl")
+    assert info["decisions"] == {"source": str(src), "count": 1} and "skipped" not in info
+    assert f"--decisions {os.path.dirname(snap)}" in log()[-1] and json.loads(open(snap).readline())["action"] == "link"   # the run reads the snapshot, not the live source
+    n = len(log()); assert resolve_stage.run(ctx).get("skipped") and len(log()) == n                 # same decisions: skipped
+    (src / "b.jsonl").write_text(json.dumps(_decision("not_patient", t="x", decision_id="d2")) + "\n")
+    info = resolve_stage.run(ctx)
+    assert "skipped" not in info and info["decisions"]["count"] == 2 and len(log()) == n + 1       # a new decision reruns the resolver
+
+
+def test_resolve_stage_unreadable_decisions_stop_the_stage(ctx, monkeypatch, tmp_path):
+    from classifier.review import store
+    def boom(spec): raise OSError("no access to " + spec)
+    monkeypatch.setattr(store, "load_decisions", boom)
+    ctx.decisions = "gs://clinical-infra-mrd-drive-mirror/review/decisions/"; ctx.resolver_offline = True
+    with pytest.raises(OSError):
+        resolve_stage.run(ctx)
+    assert not os.path.exists(tmp_path / "stub.log")                        # the resolver never ran without the decisions
+
+
+def test_cli_default_decisions_source_is_the_mirror_bucket():
+    from classifier.run import cli
+    a = cli.build_parser().parse_args(["--source", "x", "--hospital", "EHRC", "--out", "o"])
+    assert cli.build_ctx(a).decisions == "gs://clinical-infra-mrd-drive-mirror/review/decisions/"
+    assert cli.build_ctx(cli.build_parser().parse_args(["--source", "x", "--hospital", "EHRC", "--out", "o", "--no-decisions"])).decisions is None
