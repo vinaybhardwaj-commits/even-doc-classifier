@@ -44,7 +44,7 @@ def merge(pages, rx_path, globs, log=print):
         c["seen"] += 1
         pid = ids.get(key)
         if pid is None: c["not_in_pages"] += 1; return
-        t = (engine_rank(row.get("engine")), 0 if (row.get("transcription") or "").strip() else 1, -order)
+        t = (0 if (row.get("transcription") or "").strip() else 1, engine_rank(row.get("engine")), -order)
         if pid not in cand or t < cand[pid][0]: cand[pid] = (t, {**row, "page_id": pid})
 
     order = 0
