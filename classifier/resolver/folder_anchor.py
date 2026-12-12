@@ -288,6 +288,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m classifier.resolver.folder_anchor")
     for k in ("files", "identity", "registry", "out-dir"): ap.add_argument("--" + k, required=True)
     ap.add_argument("--results-a")
+    ap.add_argument("--decisions", help="human review decisions (dir or gs://...): applied to the combined result, link_method=human_review")
     ap.add_argument("--top-folder", action="store_true", help="batch = first path component of each file's rel/file path (EHBR: <AH folder>/<sub>/<file>)")
     a = ap.parse_args(argv)
     reg = Registry.from_files(a.registry)
@@ -306,6 +307,13 @@ def main(argv=None):
         final, cnt = combine(recs_a, recs_b)
         final, ntwin = propagate_twins(final, files)
         cnt["propagated_twins"] = ntwin
+        if a.decisions:       # human decision beats both paths (splits are not applied here: Path B has no parts)
+            from ..review.store import load_decisions
+            from ..review.decisions import Overrides
+            from ..review.apply import apply_human
+            ov = Overrides(load_decisions(a.decisions))
+            for r in final: apply_human(r, r.get("sha256"), ov, reg)
+            cnt["human_decisions_applied"] = sum(r.get("link_method") == "human_review" for r in final)
         w("results_ab.jsonl", final)
         summ.update(a_linked=sum(r["status"] == "linked" for r in recs_a), overlap_counts=cnt,
                     final_linked=sum(r["status"] == "linked" for r in final))

@@ -43,6 +43,14 @@ def build_hooks(a, state, meter):
             make_page_confirmer(images, meter, cg, project=a.project))
 
 
+def _overrides(a):
+    spec = getattr(a, "decisions", None)
+    if not spec: return None
+    from ..review.store import load_decisions
+    from ..review.decisions import Overrides
+    return Overrides(load_decisions(spec))
+
+
 def run_batch(a):
     out = a.out_dir; os.makedirs(out, exist_ok=True)
     state = a.state_dir or os.path.join(out, "state"); os.makedirs(state, exist_ok=True)
@@ -59,7 +67,7 @@ def run_batch(a):
         files.append({"file": r.get("file") or r.get("src") or r["sha256"], "batch": r.get("batch") or r.get("folder") or "", "row": row})
     meter = Meter(a.cap_usd, None if a.offline else os.path.join(state, "cost.json"))
     reread, adj, conf = build_hooks(a, state, meter)
-    recs, card = L.Resolver(reg, cfg, reread=reread, adjudicate=adj, confirm=conf).resolve(files)
+    recs, card = L.Resolver(reg, cfg, reread=reread, adjudicate=adj, confirm=conf, overrides=_overrides(a)).resolve(files)
     rp = os.path.join(out, "results.jsonl")
     with open(rp, "w") as f:
         for r in recs: f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")

@@ -43,9 +43,54 @@ def _hard_conflict(ev, cfg, reg):
 
 
 class Resolver:
-    def __init__(self, reg, cfg=None, reread=None, adjudicate=None, confirm=None):
+    def __init__(self, reg, cfg=None, reread=None, adjudicate=None, confirm=None, overrides=None):
         self.reg, self.cfg = reg, cfg or C.load()
         self.reread, self.adjudicate, self.confirm = reread, adjudicate, confirm
+        self.overrides = overrides            # review.decisions.Overrides: human decisions beat the model (link_method=human_review)
+
+    # ---- human review decisions (review/decisions/*.jsonl) ----
+    def _split_files(self, files):
+        """A file with split decisions becomes one virtual file per part; each part relinks on its own and reads only its own pages."""
+        if not self.overrides: return files
+        from ..review.decisions import split_parts, part_key
+        out = []
+        for x in files:
+            sha = x["row"].get("sha256")
+            cuts = self.overrides.splits(sha) if sha else []
+            if not cuts: out.append(x); continue
+            pages = x["row"].get("pages") or []
+            n = max([p.get("page", 1) for p in pages] + [x.get("n_pages") or 0, *cuts])
+            for a, b in split_parts(n, cuts):
+                sub = [p for p in pages if a <= p.get("page", 1) <= b]
+                row = {"sha256": sha, "pages": sub, "part_range": [a, b]}
+                for k in ("hospital", "src"):
+                    if x["row"].get(k) is not None and a == 1: row[k] = x["row"][k]
+                if a == 1 and not pages:        # page-1 fields of an unread-pages row belong to part 1 only
+                    row.update({k: v for k, v in x["row"].items() if k not in ("pages", "sha256")})
+                out.append({**x, "file": f"{x['file']}#p{a}-{b}", "row": row, "part": f"p{a}-{b}", "split_of": x["file"]})
+        return out
+
+    def _key(self, f):
+        sha = f["row"].get("sha256")
+        return None if not sha else (f"{sha}#{f['part']}" if f.get("part") else sha)
+
+    def _veto(self, f):
+        """A link to a patient a human rejected for this file is dropped (the file stays unresolved)."""
+        key = self._key(f)
+        if not (self.overrides and key and f.get("link")): return
+        bad = self.overrides.rejected(key)
+        if bad and f["link"][1]["individual_id"] in bad:
+            f["vetoed"] = f["link"][1]["individual_id"]; f["link"] = None
+
+    def _human(self, f, rec):
+        """Final say: a human link / outside decision replaces the model's record."""
+        key = self._key(f)
+        if not (self.overrides and key): return rec
+        from ..review.apply import apply_human
+        if f.get("part"): rec.update(part=f["part"], split_of=f["split_of"], sha256=f["row"]["sha256"])
+        lk = self.overrides.link(key)
+        adm = S.admission_for(f["ev"], self.reg.inds[lk["individual_id"]], self.cfg) if lk and lk["individual_id"] in self.reg.inds else None
+        return apply_human(rec, key, self.overrides, self.reg, adm, vetoed=f.get("vetoed"))
 
     # ---- single-file passes ----
     def _first_pass(self, f):
@@ -100,9 +145,9 @@ class Resolver:
         """files: list of {file, batch, row(identity row)}. -> list of output records, scorecard dict."""
         cfg, reg = self.cfg, self.reg
         fs = []
-        for x in files:
+        for x in self._split_files(files):
             ev = E.build(x["row"], cfg["unknown_issuer_is_even"])
-            fs.append({"file": x["file"], "batch": x.get("batch") or "", "row": x["row"], "ev": ev})
+            fs.append({"file": x["file"], "batch": x.get("batch") or "", "row": x["row"], "ev": ev, "part": x.get("part"), "split_of": x.get("split_of")})
         for f in fs: self._first_pass(f)
         # ---- pass 1 links (page evidence only) ----
         by_batch = defaultdict(list)
@@ -134,7 +179,8 @@ class Resolver:
             if not f["conflict"]: self._r4_r5(f)
             if f["link"]: continue
             if self.cfg["family"] and not f["conflict"]: self._family(f, fb)
-        recs = [self._finish(f, folder) for f in fs]
+        for f in fs: self._veto(f)
+        recs = [self._human(f, self._finish(f, folder)) for f in fs]
         return recs, self.scorecard(fs, recs, folder)
 
     # ---- R3 ----
@@ -143,9 +189,12 @@ class Resolver:
             f["verdicts"]["R3"] = {"linked": False, "reason": "skipped_no_hook"}; return
         have = {p["page"] for p in f["ev"]["pages"]}
         pages = [p["page"] for i, p in enumerate(f["ev"]["pages"]) if f["ev"]["page_issuer"][i] != "other_institution" and N.normalize_uhid(p.get("uhid")) not in self.reg.known_uhids]
+        rng = f["row"].get("part_range")      # a split part reads only its own pages
+        if rng: pages = [n for n in pages if rng[0] <= n <= rng[1]]
         pages = pages[: self.cfg["reread_max_pages"]]
         # pages the identity row does not carry (rows often hold page 1 only) are read too, up to reread_pages in all
-        extra = [n for n in range(1, self.cfg["reread_pages"] + 1) if n not in have][: max(0, self.cfg["reread_pages"] - len(have))]
+        lo, hi = (rng[0], rng[1]) if rng else (1, 10 ** 6)
+        extra = [n for n in range(lo, lo + self.cfg["reread_pages"]) if n not in have and n <= hi][: max(0, self.cfg["reread_pages"] - len(have))]
         if not pages and not extra:
             f["verdicts"]["R3"] = {"linked": False, "reason": "no_pages_to_reread"}; return
         try: got = self.reread({"file": f["file"], "row": f["row"], "sha256": f["row"].get("sha256")}, pages + extra) or {}
