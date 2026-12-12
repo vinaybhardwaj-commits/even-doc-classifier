@@ -93,7 +93,7 @@ def _path_b(ctx, paths, res, info):
     A = os.path.abspath
     out = ctx.p("resolve", "pathB")
     cmd = [sys.executable, "-m", "classifier.resolver.folder_anchor", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
-           "--registry", A(paths["registry"]), "--results-a", A(res), "--out-dir", A(out), "--top-folder"]
+           "--registry", A(paths["registry"]), "--results-a", A(res), "--out-dir", A(out), "--top-folder", "--pages", A(paths["pages"]), "--hospital", ctx.hospital]
     with open(ctx.p("resolve", "run.log"), "a") as lg:
         lg.write("$ " + " ".join(cmd) + "\n"); lg.flush()
         cp = subprocess.run(cmd, env=env, cwd=cwd, stdout=lg, stderr=subprocess.STDOUT)
@@ -124,7 +124,7 @@ def run(ctx):
     env, cwd = resolver_env(ctx)
     A = os.path.abspath
     cmd = [sys.executable, "-m", "classifier.resolver", "run-batch", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
-           "--registry", A(paths["registry"]), "--out-dir", A(ctx.resolve_dir), "--pages", A(paths["pages"]), "--resolver-profile", ctx.resolver_profile]
+           "--registry", A(paths["registry"]), "--out-dir", A(ctx.resolve_dir), "--pages", A(paths["pages"]), "--resolver-profile", ctx.resolver_profile, "--hospital", ctx.hospital]
     if paths["visits"]: cmd += ["--visits", A(paths["visits"])]
     if offline: cmd += ["--offline"]
     else: cmd += ["--cap-usd", str(cap)]

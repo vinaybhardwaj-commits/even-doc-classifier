@@ -52,15 +52,14 @@ class Resolver:
     def _split_files(self, files):
         """A file with split decisions becomes one virtual file per part; each part relinks on its own and reads only its own pages."""
         if not self.overrides: return files
-        from ..review.decisions import split_parts, part_key
+        from ..review.decisions import part_ranges
         out = []
         for x in files:
             sha = x["row"].get("sha256")
             cuts = self.overrides.splits(sha) if sha else []
             if not cuts: out.append(x); continue
             pages = x["row"].get("pages") or []
-            n = max([p.get("page", 1) for p in pages] + [x.get("n_pages") or 0, *cuts])
-            for a, b in split_parts(n, cuts):
+            for a, b in part_ranges([p.get("page", 1) for p in pages], x.get("n_pages"), cuts):
                 sub = [p for p in pages if a <= p.get("page", 1) <= b]
                 row = {"sha256": sha, "pages": sub, "part_range": [a, b]}
                 for k in ("hospital", "src"):

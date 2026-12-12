@@ -69,7 +69,6 @@ def build_records(results, files, pages, idrows, reg, hospital, batch_id, cfg=No
     pg = {}
     for p in pages: pg.setdefault(p["sha256"], []).append(p)
     out, seen = [], set()
-    from .decisions import split_parts
     for f in files:
         sha = f.get("sha256")
         if not sha or sha in seen or (only is not None and sha not in only): continue
@@ -78,8 +77,9 @@ def build_records(results, files, pages, idrows, reg, hospital, batch_id, cfg=No
         allp = sorted(pg.get(sha, []), key=lambda p: p["page"])
         idr = idrows.get(sha) or {"pages": []}
         cuts = overrides.splits(sha) if overrides else []
-        npg = max([p["page"] for p in allp] + [q.get("page", 1) for q in idr.get("pages") or []] + cuts + [0])
-        units = [(None, name, 1, None)] if not cuts else [(f"p{a}-{b}", f"{name}#p{a}-{b}", a, b) for a, b in split_parts(npg, cuts)]
+        from .decisions import part_ranges
+        rng = part_ranges([q.get("page", 1) for q in idr.get("pages") or []], max([p["page"] for p in allp] + [0]), cuts)    # same call as the ladder's
+        units = [(None, name, 1, None)] if not rng else [(f"p{a}-{b}", f"{name}#p{a}-{b}", a, b) for a, b in rng]
         for part, uname, lo, hi in units:
             key = sha if not part else f"{sha}#{part}"
             r = res.get(uname) or (next((x for x in res.values() if x.get("sha256") == sha and not part), None))

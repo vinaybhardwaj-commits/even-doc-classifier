@@ -48,7 +48,7 @@ def _overrides(a):
     if not spec: return None
     from ..review.store import load_decisions
     from ..review.decisions import Overrides
-    return Overrides(load_decisions(spec))
+    return Overrides(load_decisions(spec), getattr(a, "hospital", None))
 
 
 def run_batch(a):
@@ -61,10 +61,12 @@ def run_batch(a):
     reg = Registry.from_files(a.registry, a.visits)
     idrows = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
     files, missing = [], 0
+    npages = {}
+    for p in (M._read_rows(a.pages) if a.pages else []): npages[p["sha256"]] = max(npages.get(p["sha256"], 0), p["page"])
     for r in M._read_rows(a.files):
         row = idrows.get(r.get("sha256"))
         if row is None: row, missing = {"sha256": r.get("sha256"), "pages": []}, missing + 1
-        files.append({"file": r.get("file") or r.get("src") or r["sha256"], "batch": r.get("batch") or r.get("folder") or "", "row": row})
+        files.append({"file": r.get("file") or r.get("src") or r["sha256"], "batch": r.get("batch") or r.get("folder") or "", "row": row, "n_pages": npages.get(r.get("sha256"))})
     meter = Meter(a.cap_usd, None if a.offline else os.path.join(state, "cost.json"))
     reread, adj, conf = build_hooks(a, state, meter)
     recs, card = L.Resolver(reg, cfg, reread=reread, adjudicate=adj, confirm=conf, overrides=_overrides(a)).resolve(files)

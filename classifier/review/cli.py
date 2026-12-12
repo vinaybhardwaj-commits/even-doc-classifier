@@ -24,7 +24,7 @@ def build(a):
     idrows = {j["sha256"]: j for j in M._read_rows(a.identity) if "error" not in j}
     files = M._read_rows(a.files)
     pages = M._read_rows(a.pages or os.path.join(d, "pages.jsonl"))
-    ov = Overrides(load_decisions(a.decisions)) if a.decisions else None
+    ov = Overrides(load_decisions(a.decisions), a.hospital) if a.decisions else None
     uid, dm = R.load_maps(a.uid_map, a.dobmob)
     only = set(a.only.split(",")) if a.only else None
     cfg = C.load_profile(a.resolver_profile)

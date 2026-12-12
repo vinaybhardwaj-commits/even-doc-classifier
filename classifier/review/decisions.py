@@ -62,9 +62,12 @@ def load_dir(path):
 
 class Overrides:
     """What the decisions say about each file key. Built once per run: Overrides(decisions)."""
-    def __init__(self, decisions=()):
-        self.by = {}
-        for d in decisions: self._add(d)
+    def __init__(self, decisions=(), hospital=None):
+        """hospital: when given, only decisions made for that hospital count (a decision's sha256 alone is not enough)."""
+        self.by, self.hospital = {}, hospital
+        for d in decisions:
+            if hospital and d.get("hospital") != hospital: continue
+            self._add(d)
 
     def _slot(self, key):
         return self.by.setdefault(key, {"link": None, "outside": None, "rejected": {}, "splits": set(), "forms": {}, "notes": [], "ids": []})
@@ -85,7 +88,11 @@ class Overrides:
     def get(self, key): return self.by.get(key)
     def link(self, key): return (self.by.get(key) or {}).get("link")
     def outside(self, key): return (self.by.get(key) or {}).get("outside")
-    def rejected(self, key): return set((self.by.get(key) or {}).get("rejected", {}))
+    def rejected(self, key):
+        """Patients a human said this file is not. A whole-file rejection also holds for every part of a split file."""
+        own = set((self.by.get(key) or {}).get("rejected", {}))
+        if "#" in key: own |= set((self.by.get(key.split("#")[0]) or {}).get("rejected", {}))
+        return own
     def splits(self, sha): return sorted((self.by.get(sha) or {}).get("splits", ()))
     def forms(self, sha): return {p: d["form_code"] for p, d in (self.by.get(sha) or {}).get("forms", {}).items()}
 
@@ -95,6 +102,18 @@ class Overrides:
         return bool(s.get("link") or s.get("outside") or s.get("splits"))
 
     def __bool__(self): return bool(self.by)
+
+
+def page_count(pages, n_pages, cuts):
+    """THE page count for splitting: pages = page numbers any source lists for the file (page-form table, identity reads), n_pages = the
+    pages-table count if known. Ladder, review records and Path B all call this, so they cut a file into the same parts."""
+    return max([*pages, n_pages or 0, *cuts, 0])
+
+
+def part_ranges(pages, n_pages, cuts):
+    """-> [(first, last)] for a file with split cut points; [] when the file is not split."""
+    cs = sorted({c for c in cuts})
+    return split_parts(page_count(pages, n_pages, cs), cs) if cs else []
 
 
 def split_parts(pages_n, cuts):
