@@ -42,6 +42,10 @@ def run(name, key, gpu):
     from PIL import Image
     from classifier.ocr.engines import TRANSCRIBE_PROMPT
     from classifier.ocr import metrics as m
+    R5 = os.environ.get("R5") == "1"   # round-5 multi-task model: page_v1 system prompt, transcription read out of the JSON answer
+    if R5:
+        from run_r5 import R5_SYSTEM as TRANSCRIBE_PROMPT
+        from classifier.readextract.extract import parse_obj
     ref = json.load(open(K + "/reference.json")); ids = [i for i in ref if os.path.exists(f"{K}/pages/{i}.png")]
     def jpg(i):
         im = Image.open(f"{K}/pages/{i}.png").convert("RGB"); b = io.BytesIO(); im.save(b, "JPEG", quality=85); return b.getvalue()
@@ -51,6 +55,8 @@ def run(name, key, gpu):
         out += r["results"]; print(len(out), "/", len(ids), flush=True)
     rows = []
     for r in out:
+        if R5:
+            j = parse_obj(r["text"]); r = dict(r, text=(j.get("transcription") if isinstance(j, dict) and isinstance(j.get("transcription"), str) else ""))
         t = ref[r["id"]]; rows.append(dict(id=r["id"], cer=m.cer(r["text"], t), kn_cer=m.kannada_cer(r["text"], t), wer=m.wer(r["text"], t), loop=bool(r.get("loop")), finish=r["finish"]))
         open(f"{K}/out_{name}.jsonl", "a").write(json.dumps(dict(id=r["id"], text=r["text"], finish=r["finish"]), ensure_ascii=False) + "\n")
     kc = [x["kn_cer"] for x in rows if x["kn_cer"] is not None]

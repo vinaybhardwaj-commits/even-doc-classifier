@@ -367,6 +367,59 @@
    },
    "production": false,
    "merged_bf16": null
+  },
+  "26b-r5": {
+   "r2_path": "box:tailnet-box/models/medgemma-mrd/5-26b/",
+   "base_model": "google/medgemma-2-26B-A4B-it",
+   "base_revision": "7b3cfd24a9016d61812993108993b225c840f38e",
+   "files": {
+    "README.md": "e44347a70b410fe608f7ec4f6c3051d78806d2ed1e1dde7d3115abd445c1b1ce",
+    "adapter_config.json": "58606ed0639ef987d6b8cb84fbfc459e07b94ba98919f2f4c5f9ebd0cb0a07f8",
+    "adapter_model.safetensors": "eac7d449ff4780a1f62ee8016ed1fca02964456e1691ed94e381b2cbd502f9c5"
+   },
+   "bytes": 74409726,
+   "git_commit": "3eb072158a8863ab99086c7003ee90c37e05b828",
+   "bench_ocr_all": {
+    "sonnet": [
+     "200",
+     "9.3%",
+     "3.5%",
+     "2.5%",
+     "13.0%",
+     "95.2%",
+     "11.8%",
+     "86.4%",
+     "5.43",
+     "0.0207"
+    ],
+    "opus": [
+     "200",
+     "10.6%",
+     "1.1%",
+     "3.0%",
+     "17.2%",
+     "95.5%",
+     "4.5%",
+     "93.4%",
+     "7.91",
+     "0.0359"
+    ],
+    "this_model": [
+     "200",
+     "42.0%",
+     "14.7%",
+     "13.0%",
+     "40.6%",
+     "88.7%",
+     "116.1%",
+     "71.9%",
+     "2.05",
+     "0.0014"
+    ]
+   },
+   "production": false,
+   "merged_bf16": null,
+   "note": "multi-task page_v1 JSON model; transcription CER and extraction below v4 on the legacy benches (see report); not a drop-in for the plain-OCR prompt"
   }
  }
 }
