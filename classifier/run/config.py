@@ -33,6 +33,7 @@ class Ctx:
     objects_dir: str = None                             # local dir of already-downloaded objects <sha256> (else GCS)
     seed_dir: str = None                                # pipeline batch dir whose titles/panel outputs may be reused
     resolver_profile: str = "batch"                     # resolver profile name (classifier.resolver.config.PROFILES); same default as run-batch
+    decisions: str = None                               # human review decisions: dir or gs://clinical-infra-mrd-drive-mirror/review/decisions/ (snapshotted into <out>/resolve/decisions/ for the run)
     log: object = print
 
     @property

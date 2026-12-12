@@ -85,7 +85,21 @@ def _flag_info(ctx, info):
     info["misfiled_copies"] = len(f["misfiled_copies"]); info["hint_disagree_rate"] = f["hint"]["disagree_rate"]
 
 
-def _path_b(ctx, paths, res, info):
+def snapshot_decisions(ctx, info):
+    """Read the review decisions once and keep a local copy under resolve/decisions/, so Path A, Path B and the skip signature
+    see the same decisions. A decisions source that cannot be read stops the stage (it never silently resolves without them).
+    -> (snapshot dir | None, signature text)"""
+    if not ctx.decisions: return None, ""
+    from ..review.store import load_decisions
+    ds = load_decisions(ctx.decisions)
+    d = ctx.p("resolve", "decisions"); os.makedirs(d, exist_ok=True)
+    body = "".join(json.dumps(x, sort_keys=True, ensure_ascii=False) + "\n" for x in ds)
+    with open(os.path.join(d, "snapshot.jsonl"), "w") as f: f.write(body)
+    info["decisions"] = {"source": ctx.decisions, "count": len(ds)}
+    return d, "|decisions=" + hashlib.sha256(body.encode()).hexdigest()
+
+
+def _path_b(ctx, paths, res, info, ddir=None):
     """EHBR only: PATH B (folder-number anchor, page-verified) next to the resolver ladder, then the A+B combine. Writes
     resolve/pathB/{results_b,results_ab}.jsonl + summary_ab.json; never overrides results.jsonl (the ladder's own output)."""
     if ctx.hospital != "EHBR": return
@@ -94,6 +108,7 @@ def _path_b(ctx, paths, res, info):
     out = ctx.p("resolve", "pathB")
     cmd = [sys.executable, "-m", "classifier.resolver.folder_anchor", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
            "--registry", A(paths["registry"]), "--results-a", A(res), "--out-dir", A(out), "--top-folder", "--pages", A(paths["pages"]), "--hospital", ctx.hospital]
+    if ddir: cmd += ["--decisions", A(ddir)]
     with open(ctx.p("resolve", "run.log"), "a") as lg:
         lg.write("$ " + " ".join(cmd) + "\n"); lg.flush()
         cp = subprocess.run(cmd, env=env, cwd=cwd, stdout=lg, stderr=subprocess.STDOUT)
@@ -105,6 +120,7 @@ def _path_b(ctx, paths, res, info):
 def run(ctx):
     info = {}
     paths, counts = prepare(ctx); info.update(counts)
+    ddir, dsig = snapshot_decisions(ctx, info)
     info["folder_hints"] = hints_file(ctx)[1]
     info["resolver_unsupported"] = "folder_hints.jsonl written; resolver run-batch has no flag for it"
     offline = ctx.resolver_offline
@@ -112,7 +128,7 @@ def run(ctx):
     if not offline and remaining <= 0: offline = True; info["forced_offline"] = "no budget"
     cap = round(max(min(5.0, remaining), 0.0), 4) if not offline else 0.0
     res = ctx.p("resolve", "results.jsonl")
-    sig = _sha_of([ctx.files_jsonl, ctx.identity_jsonl, paths["registry"], paths["visits"], paths["pages"]], f"offline={offline}|profile={ctx.resolver_profile}")
+    sig = _sha_of([ctx.files_jsonl, ctx.identity_jsonl, paths["registry"], paths["visits"], paths["pages"]], f"offline={offline}|profile={ctx.resolver_profile}{dsig}")
     shaf, prog = ctx.p("resolve", "inputs.sha"), ctx.p("resolve", "progress.json")
     complete = True
     if os.path.exists(prog):
@@ -120,12 +136,13 @@ def run(ctx):
         except ValueError: complete = False
     if os.path.exists(res) and os.path.exists(shaf) and open(shaf).read().strip() == sig and complete:
         info["skipped"] = "inputs unchanged"
-        info["results"] = len(read_jsonl(res)); _flag_info(ctx, info); _path_b(ctx, paths, res, info); return info
+        info["results"] = len(read_jsonl(res)); _flag_info(ctx, info); _path_b(ctx, paths, res, info, ddir); return info
     env, cwd = resolver_env(ctx)
     A = os.path.abspath
     cmd = [sys.executable, "-m", "classifier.resolver", "run-batch", "--files", A(ctx.files_jsonl), "--identity", A(ctx.identity_jsonl),
            "--registry", A(paths["registry"]), "--out-dir", A(ctx.resolve_dir), "--pages", A(paths["pages"]), "--resolver-profile", ctx.resolver_profile, "--hospital", ctx.hospital]
     if paths["visits"]: cmd += ["--visits", A(paths["visits"])]
+    if ddir: cmd += ["--decisions", A(ddir)]
     if offline: cmd += ["--offline"]
     else: cmd += ["--cap-usd", str(cap)]
     with open(ctx.p("resolve", "run.log"), "a") as lg:
@@ -143,5 +160,5 @@ def run(ctx):
     try: info["cost_usd"] = float(json.load(open(ctx.p("resolve", "state", "cost.json"))).get("usd", 0))
     except (OSError, ValueError): pass
     _flag_info(ctx, info)
-    _path_b(ctx, paths, res, info)
+    _path_b(ctx, paths, res, info, ddir)
     return info
