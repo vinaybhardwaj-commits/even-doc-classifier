@@ -1,6 +1,6 @@
 """Cohort keys for the filing package: one `cohort` block per document (and per admission), so Pulse / chart / CDMSS / Metabase can group patients without re-reading pages.
 Every key is {"value": ..., "source": ...} and nullable; the source says where it came from. Source order: KX structured data first, extracted page fields second; Even's own
-groupings (membership, programmes, care-manager follow-up, surgery cases) come only from db13 exports, never from page text.
+groupings (membership, programme eligibility/enrolment, care-manager follow-up, surgery cases) come only from db13 exports, never from page text.
 Only LINKED documents get a cohort (an unlinked / held document has no known patient, so it gets none). No model calls, no network: KX / db13 data comes from export files in --cohort-dir.
 
 Export files in --cohort-dir (CSV, JSON list, {"rows": [...]} or JSONL; matched by filename prefix, UHID column `uhid` or `kx_uhid`):
@@ -9,17 +9,19 @@ Export files in --cohort-dir (CSV, JSON list, {"rows": [...]} or JSONL; matched 
   kx_discharge_summar*       uhid, ipd_no, admission_date_time, discharge_date_time, discharge_type, treating_doctor_speciality, admitting_doctor_speciality
   kx_ot_notes*               uhid, encounter_id, surgery_name, surgeon
   even_membership*           kx_uhid, membership_id, plan_name, status, start_date, end_date, account_type (b2b|retail), corporate_name           [db13 accounts / members / dpipe_member_flat / plans: UNVERIFIED columns]
-  even_programmes*           kx_uhid, programme (or pathway), enrolled_on, status, ended_on                                                    [db13: table not located, see docs/filing/COHORT.md]
-  care_manager_calls*        kx_uhid, encounter_id (optional), call_time, outcome, kind                                                         [db13: UNVERIFIED]
+  even_programmes*           kx_uhid, programme_code, has_joined, eligible_date, joined_date, start_date, end_date                               [db13 dpipe_managed_care_pipeline]
+  care_manager_calls*        kx_uhid, call_source (cdmss_care_call | post_hospital_followup), call_time (null for follow-ups), outcome, detail (TEST* rows skipped)
   surgery_cases*             kx_uhid, encounter_id (optional), case_id, procedure, status, recommendation (prescription_surgery_recommendation), appropriateness  [db13: UNVERIFIED]
 A missing file means that group of keys is null with source null and is listed under `unavailable` in the coverage summary; it is never guessed."""
 import collections, csv, datetime, io, json, os, re
 
 VERSION = "cohort/1"
 TYPES = ("surgical", "medical", "maternity", "daycare", "emergency")
-KEYS = ("specialty", "department", "treating_doctor", "admission_type", "procedures", "diagnoses", "payer", "scheme", "admission_date", "discharge_date",
-        "length_of_stay_days", "readmission_30d", "membership", "programmes", "care_manager_followup", "surgery_cases")
-EVEN_GROUPS = ("membership", "programmes", "care_manager_followup", "surgery_cases")
+KEYS = ("specialty", "department", "treating_doctor", "admission_type", "procedures", "diagnoses", "payer", "payer_type", "scheme", "admission_date", "discharge_date",
+        "length_of_stay_days", "readmission_30d", "membership", "programme_eligible", "programme_enrolled", "care_manager_followup", "surgery_cases", "surgery_recommendations")
+EVEN_GROUPS = ("membership", "programme_eligible", "programme_enrolled", "care_manager_followup", "surgery_cases", "surgery_recommendations")
+NA = {"value": None, "source": "not_available"}      # the export for this group does not exist (yet): null, never guessed
+SURG_SPEC = re.compile(r"\b(surg\w*|ortho\w*|urolog\w*|gyn\w*|obstet\w*|ent|otorhino\w*|ophthal\w*|plastic|vascular|cardiothoracic|laparoscop\w*|neurosurg\w*|bariatric|proctolog\w*)\b", re.I)
 EXTRACT_DX = {"DISCHARGE_SUMMARY": ("diagnoses",), "PRESCRIPTION": ("diagnosis",), "CLINICAL_NOTES": ("diagnosis",)}
 DX_RANK = {"DISCHARGE_SUMMARY": 0, "CLINICAL_NOTES": 1, "PRESCRIPTION": 2}
 ABBR = {"lscs": "lower segment caesarean section", "tkr": "total knee replacement", "thr": "total hip replacement", "ptca": "percutaneous transluminal coronary angioplasty",
@@ -57,7 +59,7 @@ def _rows(path):
 class Sources:
     """KX + db13 exports, indexed by UHID. `have` = which groups were loaded (a group not loaded is unavailable, not empty)."""
     FILES = {"adm": "kx_ip_admissions", "dsr": "kx_discharge_summar", "ot": "kx_ot_notes", "member": "even_membership", "prog": "even_programmes",
-             "calls": "care_manager_calls", "sx": "surgery_cases"}
+             "calls": "care_manager_calls", "sx": "surgery_cases", "rec": "surgery_recommendations"}
 
     def __init__(self, directory=None):
         self.by = {k: collections.defaultdict(list) for k in self.FILES}
@@ -68,7 +70,7 @@ class Sources:
                 for n in names:
                     if n.lower().startswith(pre) and n.lower().endswith((".csv", ".json", ".jsonl")):
                         for r in _rows(os.path.join(directory, n)):
-                            u = (_s(r.get("uhid")) or _s(r.get("kx_uhid")) or "").upper()
+                            u = (_s(r.get("uhid")) or _s(r.get("kx_uhid")) or _s(r.get("patient_uhid")) or "").upper()
                             if u: self.by[k][u].append(r)
                         self.have.add(k)
 
@@ -140,7 +142,7 @@ def _flat(ext):
 # ---------------------------------------------------------------- admission-level keys
 def kx_match(rows, enc_keys, adm_date, date_cols=("admission_date_time",)):
     """Rows of one KX table for this admission: by encounter id first, else by admission DATE (a UHID with several same-date admissions stays ambiguous -> None)."""
-    by_enc = [r for r in rows if enc_keys and any(_s(r.get(c)) and _s(r.get(c)).upper().replace(" ", "") in enc_keys for c in ("encounter_id", "ipd_no", "ip", "ip_number"))]
+    by_enc = [r for r in rows if enc_keys and any(_s(r.get(c)) and _s(r.get(c)).upper().replace(" ", "") in enc_keys for c in ("encounter_id", "identifier", "ipd_no", "ip", "ip_number"))]
     if by_enc: return by_enc, "encounter_id"
     if adm_date:
         by_d = [r for r in rows if any(_d(r.get(c)) == adm_date for c in date_cols)]
@@ -148,18 +150,18 @@ def kx_match(rows, enc_keys, adm_date, date_cols=("admission_date_time",)):
     return [], None
 
 
-def classify_admission_type(kx_adm, visit_type, los, dept, procs, ot_rows):
+def classify_admission_type(kx_adm, visit_type, los, dept, procs, ot_rows, spec=None, sx_cases=()):
     """-> (value, source). KX text first, then derived from the visit / department / procedures. Never from a guess about the patient."""
     txt = " ".join(str(kx_adm.get(k) or "") for k in ("admission_type", "encounter_type", "patient_type", "admit_source")).lower() if kx_adm else ""
-    pairs = (("emergency", ("emergency", "casualty", "trauma")), ("maternity", ("matern", "obstet", "deliver", "labour", "labor")), ("daycare", ("day care", "daycare", "day-care", "day case")), ("surgical", ("surg", "operative")), ("medical", ("medical",)))
+    pairs = (("emergency", ("emergency", "casualty", "trauma", "er_admission")), ("maternity", ("matern", "obstet", "deliver", "labour", "labor")), ("daycare", ("day care", "daycare", "day-care", "day case")), ("surgical", ("surg", "operative")), ("medical", ("medical",)))
     for t, ws in pairs:
         if any(w in txt for w in ws): return t, "kx_ip_admissions"
     if (visit_type or "").upper() == "ER": return "emergency", "derived:visit_type=ER"
     dl = (dept or "").lower()
     if any(w in dl for w in ("obstet", "matern", "labour", "labor")) or any(any(w in p["name"] for w in ("caesarean", "cesarean", "delivery", "lscs")) for p in procs): return "maternity", "derived:department_or_procedure"
-    if ot_rows or procs: return "surgical", "derived:ot_note" if ot_rows else "derived:procedure"
+    if ot_rows or procs or sx_cases: return "surgical", "derived:ot_note" if ot_rows else "derived:surgery_case" if sx_cases else "derived:procedure"
     if los == 0 and (visit_type or "").upper() == "IP": return "daycare", "derived:same_day_ip"
-    if kx_adm: return "medical", "derived:kx_no_procedure"      # "medical" is only claimed when KX has the admission and nothing surgical / maternity / daycare shows; visits alone prove nothing
+    if kx_adm and not SURG_SPEC.search(f"{dept or ''} {spec or ''}"): return "medical", "derived:kx_no_procedure_nonsurgical_dept"      # "medical" only when KX has the admission, nothing surgical/maternity/daycare shows AND the department is not a surgical one; visits alone prove nothing
     return None, None
 
 
@@ -173,44 +175,84 @@ def readmission(uhid, adm, visits_by_uhid, enc):
     return {"is_readmission": bool(prior), "days_since_previous_discharge": min(prior) if prior else None, "readmitted_within_30d": bool(nxt) if dis_me else None}
 
 
-def even_groups(src, uhid, adm, dis, enc_keys):
-    """Membership / programmes / care-manager / surgery cases from db13 exports only. A group whose export is not loaded is null."""
+def _member_row(rows, adm):
+    """One Even membership row for the admission. The export has NO start/end dates, only `member_created` and the status NOW, so membership AT admission is decided only where it can be:
+    created after the admission -> not a member then; created on/before and status ACTIVE now -> member (basis recorded); anything else -> undetermined (None)."""
+    best = None
+    for r in rows:
+        cr = _d(r.get("member_created") or r.get("created_at")); st = (_s(r.get("status")) or "").upper()
+        if adm and cr and cr > adm: state = False
+        elif adm and cr and st == "ACTIVE": state = True
+        else: state = None
+        rank = (state is True, st == "ACTIVE", str(cr or ""))
+        if best is None or rank > best[0]: best = (rank, r, state)
+    return best
+
+
+def even_groups(src, uhid, adm, dis, enc_keys, n_adm=None):
+    """Membership / programmes / care-manager / surgery cases / surgery recommendations from db13 exports only. A group whose export is not loaded is null with source not_available."""
     out = {}
     if "member" in src.have:
-        rows = src.get("member", uhid)
-        if not rows: out["membership"] = {"value": None, "source": None}
+        rows = src.get("member", uhid); best = _member_row(rows, adm) if rows else None
+        if not best: out["membership"] = {"value": None, "source": None}
         else:
-            def active(r):
-                s, e = _d(r.get("start_date")), _d(r.get("end_date"))
-                return bool(adm) and (s is None or s <= adm) and (e is None or adm <= e)
-            hit = [r for r in rows if active(r)]
-            r = max(hit, key=lambda r: str(r.get("start_date") or "")) if hit else None
-            at = _s((r or {}).get("account_type")); at = at.lower() if at else None
-            out["membership"] = {"value": {"is_member_at_admission": bool(hit) if adm else None, "plan_name": _s((r or {}).get("plan_name")), "status": _s((r or {}).get("status")),
-                                           "account_type": at if at in ("b2b", "retail") else None, "corporate_name": _s((r or {}).get("corporate_name")) if at == "b2b" else None,
-                                           "membership_id": _s((r or {}).get("membership_id"))}, "source": "db13:members"}
-    else: out["membership"] = {"value": None, "source": None}
+            _, r, state = best
+            at = _s(r.get("account_type")); at = at.lower() if at else None
+            out["membership"] = {"value": {"is_member_at_admission": state, "basis": "created_before_admission_and_active_now" if state else "created_after_admission" if state is False else "undetermined (export has status now, no start/end dates)",
+                                           "plan_name": _s(r.get("plan") or r.get("plan_name")), "status_now": _s(r.get("status")), "account_type": at if at in ("b2b", "retail") else None,
+                                           "b2b_corporate": bool(_s(r.get("corporate_id")) or _s(r.get("corporate_name"))) if at == "b2b" else None, "relation_to_primary": _s(r.get("relation_to_primary")),
+                                           "membership_id": _s(r.get("membership_id")), "member_created": str(_d(r.get("member_created"))) if _d(r.get("member_created")) else None, "rows_for_patient": len(rows)}, "source": "db13:members"}
+    else: out["membership"] = dict(NA)
     if "prog" in src.have:
-        ps = [{"programme": _s(r.get("programme") or r.get("pathway")), "status": _s(r.get("status")), "enrolled_on": (_d(r.get("enrolled_on")) or "") and str(_d(r.get("enrolled_on"))) or None} for r in src.get("prog", uhid)]
-        out["programmes"] = _kv(sorted([p for p in ps if p["programme"]], key=lambda p: (p["programme"], p["enrolled_on"] or "")), "db13:programmes")
-    else: out["programmes"] = {"value": None, "source": None}
-
-    def near(r, col):
-        e = {_s(r.get(c)).upper().replace(" ", "") for c in ("encounter_id", "ipd_no") if _s(r.get(c))}
-        if e: return bool(e & enc_keys), "encounter_id"
-        d = _d(r.get(col))
-        return bool(adm and d and adm <= d <= ((dis or adm) + datetime.timedelta(days=30))), "date_window"
+        el, en = [], []
+        for r in src.get("prog", uhid):
+            name = _s(r.get("programme_code") or r.get("programme") or r.get("pathway"))
+            if not name or not adm: continue
+            joined = (_s(r.get("has_joined")) or "").lower() == "true"
+            if joined:
+                j, st, e = _d(r.get("joined_date")), _d(r.get("start_date")), _d(r.get("end_date")); s0 = st or j
+                if s0 and s0 <= adm and (e is None or adm <= e): en.append({"programme": name, "joined_date": str(j) if j else None, "start_date": str(st) if st else None, "end_date": str(e) if e else None})
+            else:
+                ed = _d(r.get("eligible_date"))
+                if ed and ed <= adm: el.append({"programme": name, "eligible_date": str(ed)})       # eligibility known on/before the admission date (not joined)
+        srcn = "db13:dpipe_managed_care_pipeline"
+        out["programme_eligible"] = _kv(sorted(el, key=lambda x: x["programme"]), srcn); out["programme_enrolled"] = _kv(sorted(en, key=lambda x: x["programme"]), srcn)
+    else: out["programme_eligible"] = dict(NA); out["programme_enrolled"] = dict(NA)
     if "calls" in src.have:
-        hits = [(r, near(r, "call_time")) for r in src.get("calls", uhid)]; hits = [(r, m) for r, (ok, m) in hits if ok]
-        out["care_manager_followup"] = {"value": {"recorded": bool(hits), "calls": len(hits), "last_call": max((str(_d(r.get("call_time"))) for r, _ in hits if _d(r.get("call_time"))), default=None), "matched_by": sorted({m for _, m in hits})}, "source": "db13:care_manager_calls"}
-    else: out["care_manager_followup"] = {"value": None, "source": None}
+        rows = [r for r in src.get("calls", uhid) if not (_s(r.get("detail")) or "").upper().startswith("TEST")]      # test rows are not follow-up
+        cdm = [r for r in rows if (_s(r.get("call_source")) or "") == "cdmss_care_call"]; fu = [r for r in rows if (_s(r.get("call_source")) or "post_hospital_followup") == "post_hospital_followup"]
+        in30 = [r for r in cdm if _d(r.get("call_time")) and dis and dis < _d(r.get("call_time")) <= dis + datetime.timedelta(days=30)] if dis else []
+        done = [r for r in fu if (_s(r.get("outcome")) or "UNKNOWN").upper() != "UNKNOWN"]
+        undated = bool(fu) and not any(_d(r.get("call_time")) for r in fu)
+        sole = n_adm is not None and n_adm <= 1
+        # post-hospital follow-up rows carry no date: they are tied to an admission only when it is the patient's sole known admission, else the answer is undetermined (None)
+        pf = None if (fu and undated and not sole) else bool(fu)
+        out["care_manager_followup"] = {"value": {"recorded": True if in30 else pf, "cdmss_calls_within_30d_after_discharge": len(in30) if dis and cdm else None,
+                                                  "post_hospital_followup_present": pf, "post_hospital_followup_completed": (bool(done) if pf else None) if pf is not None else None,
+                                                  "matched_by": "cdmss_call_time" if in30 else "sole_admission" if fu and sole else "ambiguous_undated" if fu else None, "patient_followup_rows": len(fu)},
+                                        "source": "db13:care_manager_calls"}
+    else: out["care_manager_followup"] = dict(NA)
     if "sx" in src.have:
         hits = []
         for r in src.get("sx", uhid):
-            ok, m = near(r, "surgery_date" if r.get("surgery_date") else "created_at")
-            if ok: hits.append({"case_id": _s(r.get("case_id")), "procedure": _s(r.get("procedure")), "status": _s(r.get("status")), "recommendation": _s(r.get("recommendation")), "appropriateness": _s(r.get("appropriateness")), "matched_by": m})
+            a0, a1 = _d(r.get("admission__admitted_at")), _d(r.get("admission__discharged_at")); pl = _d(r.get("planned_surgery_date"))
+            if a0 and adm and (a0 == adm or (a1 and a0 <= adm <= a1)): m = "admitted_at"
+            elif not a0 and pl and adm and adm <= pl <= (dis or adm): m = "planned_surgery_date"
+            else: continue
+            hits.append({"case_id": _s(r.get("case_id")), "case_type": _s(r.get("case_type")), "procedure": _s(r.get("procedure_name") or r.get("procedure")), "diagnosis": _s(r.get("diagnosis_name")), "status": _s(r.get("status")),
+                         "urgency": _s(r.get("urgency")), "payer_type": _s(r.get("financial__payer_type")), "matched_by": m})
         out["surgery_cases"] = _kv(sorted(hits, key=lambda h: str(h["case_id"])), "db13:surgery_cases")
-    else: out["surgery_cases"] = {"value": None, "source": None}
+    else: out["surgery_cases"] = dict(NA)
+    if "rec" in src.have:
+        hits = []
+        for r in src.get("rec", uhid):
+            pd = _d(r.get("prescription_date"))
+            if not (adm and pd and 0 <= (adm - pd).days <= 30): continue            # a surgery / admission recommendation written in the 30 days up to the admission
+            ans = {k: _s(r.get(k)) for k in ("surgery_recommended", "surgery_type", "surgery_likely", "surgery_likely_type", "admission_recommended", "admission_type")}
+            if not any(ans.values()): continue                                         # many rows are all-null: not a recommendation
+            hits.append({"prescription_date": str(pd), "days_before_admission": (adm - pd).days, **ans})
+        out["surgery_recommendations"] = _kv(sorted(hits, key=lambda h: h["prescription_date"]), "db13:prescription_surgery_recommendation")
+    else: out["surgery_recommendations"] = dict(NA)
     return out
 
 
@@ -256,6 +298,7 @@ def admission_cohort(kx_uhid, enc, visit, vix, src, docs_terms=None):
     doc = _s(ka.get("current_treating_doctor")) or _s(ka.get("admitting_doctor")); c["treating_doctor"] = _kv(doc, "kx_ip_admissions")
     pay = _s(ka.get("payer_name")) or _s(ka.get("sponsor_name")); c["payer"] = _kv(pay, "kx_ip_admissions")
     c["scheme"] = _kv(_s(ka.get("scheme")), "kx_ip_admissions")
+    c["payer_type"] = _kv(_s(ka.get("payer_type")), "kx_ip_admissions")
     procs, dxs = [], []
     seen = set()
     for r in kot:
@@ -268,11 +311,18 @@ def admission_cohort(kx_uhid, enc, visit, vix, src, docs_terms=None):
             if ("d", t["name"]) not in seen: seen.add(("d", t["name"])); dxs.append({**t, "source": f"page_fields:{label}"})
     c["procedures"] = {"value": procs or None, "source": "+".join(sorted({p["source"].split(":")[0] for p in procs})) if procs else None}
     c["diagnoses"] = {"value": dxs or None, "source": "page_fields" if dxs else None}
-    t, ts = classify_admission_type(ka, (visit or {}).get("visit_type"), los, dept, procs, kot)
-    c["admission_type"] = _kv(t, ts)
     rd = readmission(uhid, adm, vix, enc)
     c["readmission_30d"] = {"value": rd, "source": "visits" if rd else None}
-    c.update(even_groups(src, uhid, adm, dis, enc_keys))
+    n_adm = len({e for _, _, e in vix.get(uhid, ())} | ({enc} if enc else set()))      # known admissions of this UHID (IP visits + this one)
+    ev = even_groups(src, uhid, adm, dis, enc_keys, n_adm); c.update(ev)
+    sxs = (ev["surgery_cases"]["value"] or []) if ev["surgery_cases"]["source"] != "not_available" else []
+    for h in sxs:                                                       # a surgery case that was admitted for THIS admission supplies procedure / diagnosis names (db13), after KX and before page text
+        if h["procedure"] and ("p", norm_name(h["procedure"])) not in seen: seen.add(("p", norm_name(h["procedure"]))); procs.insert(len([p for p in procs if p["source"] != "db13:surgery_cases" and not p["source"].startswith("page_fields")]), {"name": norm_name(h["procedure"]), "code": None, "code_system": None, "source": "db13:surgery_cases"})
+        if h["diagnosis"] and ("d", norm_name(h["diagnosis"])) not in seen: seen.add(("d", norm_name(h["diagnosis"]))); dxs.insert(0, {"name": norm_name(h["diagnosis"]), "code": None, "code_system": None, "source": "db13:surgery_cases"})
+    c["procedures"] = {"value": procs or None, "source": "+".join(sorted({p["source"].split(":")[0] for p in procs})) if procs else None}
+    c["diagnoses"] = {"value": dxs or None, "source": "+".join(sorted({d["source"].split(":")[0] for d in dxs})) if dxs else None}
+    t, ts = classify_admission_type(ka, (visit or {}).get("visit_type"), los, dept, procs, kot, spec, [h for h in sxs if (h["case_type"] or "").upper() != "MEDICAL_MANAGEMENT" and (h["status"] or "").upper() != "CANCELLED"])
+    c["admission_type"] = _kv(t, ts)
     c["_match"] = {"kx_admission_matched_by": by}
     return c
 
@@ -294,9 +344,11 @@ def _flatten(c):
         kv = c.get(k) or {}; v = kv.get("value")
         if v is None: continue
         if k in ("diagnoses", "procedures"): out += [(k[:-1] if k == "procedures" else "diagnosis", (t["code"] + " " if t.get("code") else "") + t["name"]) for t in v]
-        elif k == "programmes": out += [("programme", p["programme"]) for p in v]
-        elif k == "surgery_cases": out += [("surgery_case_status", p.get("status") or "recorded") for p in v]
-        elif k == "membership": out += [("membership", ("member:" + (v.get("plan_name") or "unknown_plan") if v.get("is_member_at_admission") else "not_member_at_admission")), ("account_type", v.get("account_type") or "unknown")]
+        elif k in ("programme_eligible", "programme_enrolled"): out += [(k, p["programme"]) for p in v]
+        elif k == "surgery_cases": out += [("surgery_case_status", p.get("status") or "recorded") for p in v] + [("surgery_case_type", p.get("case_type") or "unknown") for p in v]
+        elif k == "membership":
+            st = v.get("is_member_at_admission"); out += [("membership_at_admission", "member" if st else "not_member" if st is False else "undetermined"), ("membership_plan", v.get("plan_name") or "unknown"), ("account_type", v.get("account_type") or "unknown")]
+        elif k == "surgery_recommendations": out += [("surgery_recommended", h.get("surgery_recommended") or "unanswered") for h in v]
         elif k == "care_manager_followup": out.append(("care_manager_followup", "recorded" if v.get("recorded") else "none"))
         elif k == "readmission_30d": out += [("readmission_30d", "yes" if v.get("is_readmission") else "no")]
         elif k == "length_of_stay_days": out.append(("length_of_stay_days", str(v)))

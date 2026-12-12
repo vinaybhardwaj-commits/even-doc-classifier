@@ -5,7 +5,14 @@ Every key is `{value, source}`, nullable. Source order: KX export first, page fi
 - `medical` is claimed only when KX has the admission and nothing surgical/maternity/daycare shows; visits.csv alone gives emergency (ER), daycare (same-day IP) or null.
 - Admission diagnoses/procedures pool over documents of one known encounter only; a document with no encounter keeps its own page fields.
 - Membership: `is_member_at_admission` needs a membership row covering the admission date; a UHID with no row stays null (absence is not "non-member").
-## Export files (UNVERIFIED columns for db13; KX columns follow the Nov-26 snapshot)
-kx_ip_admissions*, kx_discharge_summar*, kx_ot_notes*, even_membership*, even_programmes*, care_manager_calls*, surgery_cases* (CSV/JSON/JSONL). A missing file = null keys, listed in `cohort_coverage.json.unavailable_exports`.
-## Not found / not done
-db13 was not reachable from this session (no credentials/dbsense pattern found), so the Even tables (accounts, members, plans, programme/pathway enrolment, care-manager calls, surgery_cases, prescription_surgery_recommendation) were not located or queried; their column names above are assumptions to confirm.
+## Export files (db13 read-only exports, `~/rcr/cohort/*_1212.csv`; loaded by filename prefix via `--cohort-dir`)
+- `kx_ip_admissions`: joined by (uhid, encounter_id|identifier), else by admission date when unique. Only ~4.4k recent admissions: older scans get cohort keys from visits/page fields only.
+- `kx_discharge_summary_records`: (uhid, ipd_no): specialty fallback, discharge date. (`kx_ot_notes` / `kx_discharge_summaries` do not exist in db13.)
+- `even_membership`: no start/end dates, only `member_created` and the status NOW. `is_member_at_admission` is False if created after the admission, True if created before and ACTIVE now, else None (undetermined); basis is recorded.
+- `surgery_cases`: matched to an admission by `admission__admitted_at` (same day / within stay), else `planned_surgery_date` within the stay; never by created_at. Supplies procedure / diagnosis names (name only) and `surgical`.
+- `surgery_recommendations`: prescriptions 0-30 days before the admission with at least one answered field.
+- `even_programmes` (dpipe_managed_care_pipeline): `programme_enrolled` = joined, start<=admission<=end; `programme_eligible` = not joined, eligible_date<=admission.
+- `care_manager_calls`: TEST* rows skipped. The export holds only undated `post_hospital_followup` rows (no cdmss_care_call rows yet), so a follow-up is tied to an admission only when it is the patient's sole known admission (`matched_by: sole_admission`); otherwise `recorded: null` (`ambiguous_undated`). cdmss calls would count within 30 days after discharge.
+A group whose export is absent is `{value: null, source: "not_available"}`. `python -m classifier.run.cohort_report` computes coverage over a whole run dir without staging PDFs.
+## Not done
+Page-extracted diagnoses/procedures are empty everywhere so far (no read-stage output in these runs). EHBR: no classify/resolve run dir exists yet, so no EHBR coverage.
