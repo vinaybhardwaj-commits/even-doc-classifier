@@ -124,7 +124,7 @@ def test_sheet_page_takes_its_documents_link_and_counts_both():
     from classifier.resolver import sheet as SH
     docs = [{"file": "x", "status": "linked", "individual_id": "i1", "patient_uhid": "UHID-100001", "rung": "R1", "doc": {"start": 1, "end": 2}},
             {"file": "x", "status": "unresolved", "individual_id": None, "reasons": ["no_uhid"], "doc": {"start": 3, "end": 3}}]
-    pages = [{"sha256": "s", "page": n, "form_code": "LAB_REPORT"} for n in (1, 2, 3)]
+    pages = [{"sha256": "s", "page": n, "form_code": "LAB_REPORT"} for n in (0, 1, 2)]      # pages.jsonl is 0-based
     rows, stat = SH.rows_for([], [{"file": "x", "sha256": "s"}], pages, {}, reg(), docs)
     assert [r[2] for r in rows] == ["linked", "linked", "unlinked"] and stat["linked"] == 2
     assert SH.doc_counts(docs) == {"files": 1, "files_linked": 0, "files_partial": 1, "documents": 2, "documents_linked": 1}
