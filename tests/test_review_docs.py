@@ -19,3 +19,5 @@ def test_blank_form_documents_become_review_records():
     out = {r["file"]: r for r in R.results_from_docs(rows, blank)}
     assert out["f1#p3-3"]["status"] == "unresolved" and out["f1#p3-3"]["reasons"] == ["blank_form"] and out["f1#p1-2"]["status"] == "linked"
     assert out["f2"]["status"] == "unresolved" and R.primary_reason(out["f2"]["reasons"]) == "blank_form"
+    extra = [{"file": "f2", "sha256": "t", "start": 1, "end": 1, "reason": "folder_label_mismatch"}]
+    assert R.results_from_docs(rows, extra)[-1]["reasons"] == ["folder_label_mismatch"] or {r["file"]: r for r in R.results_from_docs(rows, extra)}["f2"]["reasons"] == ["folder_label_mismatch"]
