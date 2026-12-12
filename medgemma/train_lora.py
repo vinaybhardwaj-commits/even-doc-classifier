@@ -37,6 +37,7 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
     random.Random(1).shuffle(rows)
     rows = rows[:limit] if limit else rows
 
+    seg_bad = [0]
     def encode(r):
         img = Image.open(f"{DATA_PATH}/{setname}/imgs/{r['image']}").convert("RGB")
         msgs = [{"role": "system", "content": [{"type": "text", "text": r["system"]}]},
@@ -46,6 +47,18 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
         f = proc.apply_chat_template(full, add_generation_prompt=False, tokenize=True, return_dict=True, return_tensors="pt")
         n = p["input_ids"].shape[1]
         labels = f["input_ids"].clone(); labels[:, :n] = -100
+        if r.get("segments"):   # multi-task page JSON: mask spans whose label is missing (value placeholders), train the rest
+            mask = []
+            for t, tr in r["segments"]: mask += [bool(tr)] * len(t)
+            tok = proc.tokenizer(r["target"], add_special_tokens=False, return_offsets_mapping=True)
+            tid = tok["input_ids"]; fid = f["input_ids"][0].tolist(); idx = None
+            for c in range(max(0, n - 12), n + 3):   # generation prompt can be longer than the real answer start (template adds extra tokens)
+                if fid[c:c + len(tid)] == tid: idx = c; break
+            if idx is not None:
+                labels[0, :idx] = -100; labels[0, idx:n] = f["input_ids"][0, idx:n]
+                for j, (a, b) in enumerate(tok["offset_mapping"]):
+                    if not mask[min(a, len(mask) - 1)]: labels[0, idx + j] = -100
+            else: seg_bad[0] += 1
         f["labels"] = labels
         return f
 
@@ -89,7 +102,7 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
                 sched.step(); opt.zero_grad(set_to_none=True); step += 1
                 if step % 100 == 0 and save: model.save_pretrained(f"{VOL_PATH}/adapters/{out}-step"); vol.commit()
                 if step % print_every == 0:
-                    print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped} nan_skips {nan_skips}", flush=True); run_loss = 0.0; run_n = 0
+                    print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped} nan_skips {nan_skips} seg_bad {seg_bad[0]}", flush=True); run_loss = 0.0; run_n = 0
     if not save: return dict(examples=len(rows), steps=step, wall_s=time.time() - t0, tokens=tok, tok_s=tok / (time.time() - t0), skipped=skipped, peak_gb=torch.cuda.max_memory_allocated() / 1e9)
     model.save_pretrained(f"{VOL_PATH}/adapters/{out}")
     # merge into a full model dir that vLLM can load

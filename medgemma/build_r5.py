@@ -56,10 +56,14 @@ for r in J(R + "/run-ehbr/link-altius/identity_all.jsonl"):
 def to_identity(d):
     if not d: return None
     s = (d.get("age_sex") or ""); m = re.search(r"(\d{1,3})", s); sex = "M" if re.search(r"\b(male|m)\b", s, re.I) and not re.search(r"female", s, re.I) else ("F" if re.search(r"female|\bf\b", s, re.I) else None)
-    h = (d.get("hospital") or "").lower(); issuer = "even" if "even" in h else (None if "altius" in h or not h else "other")
+    h = (d.get("hospital") or "").lower(); issuer = "even" if ("even" in h or "altius" in h) else (None if not h else "other")
     o = {"patient_name": d.get("patient_name") or None, "uhid": d.get("uhid") or None, "ip_no": d.get("ip_number") or d.get("ip_no") or None,
          "age_years": int(m.group(1)) if m and int(m.group(1)) < 120 else None, "sex": sex, "dates": [d["document_date"]] if d.get("document_date") else None, "issuer": issuer}
     return o if any(v for v in o.values()) else None
+rel = {}
+for r in J(R + "/adj/issuer.jsonl"):
+    for p in r.get("pages", []):
+        if p.get("page") is not None and "is_relative_or_attender_name" in p: rel[pid(r["sha256"], int(p["page"]) - 1)] = bool(p["is_relative_or_attender_name"])
 # ---- exclusions
 keys = json.load(open(R + "/medgemma/r4/blind_keys_r5.json")); excl = {sha(i) for i in keys["ehrc_key2"] + keys["ehbr_key"]}
 excl |= {sha(i) for i in open(R + "/key_ids.txt").read().split()} | set(json.load(open(R + "/medgemma/r4/holdout_kn.json"))["files"])
@@ -79,13 +83,16 @@ for i in sel_pool:
     if i in fields: L["fields"] = fields[i][1]; L["fields_cls"] = fields[i][0]
     idn = to_identity(ident.get(i)) or to_identity(ehbr_pages.get(i)) or (to_identity(fid.get(sha(i))) if i.endswith("_0000") else None)
     if idn: L["identity"] = idn
+    if i in rel: L.setdefault("identity", {})["relationship_marker"] = rel[i]
     labels[i] = L
 have_t = [i for i in labels if "transcription" in labels[i]]; blanks = [i for i in labels if labels[i].get("blank")]
-rnd = random.Random(5); CAP = 500; by = collections.defaultdict(list)
+HT = set(have_t); rnd = random.Random(5); CAP = 150; by = collections.defaultdict(list)
 for i in labels: by[labels[i]["form_code"]].append(i)
-chosen = set(have_t) | set(blanks)
+chosen = {i for i in labels if "fields" in labels[i]} | set(blanks) | {i for i in labels if labels[i]["form_code"] == "UNSURE"}
 for c, v in by.items():
-    rnd.shuffle(v); cur = [i for i in v if i in chosen]; need = max(0, CAP - len(cur))
+    rnd.shuffle(v)
+    for i in [x for x in v if x in HT and x not in chosen][:60]: chosen.add(i)
+    cur = [i for i in v if i in chosen]; need = max(0, CAP - len(cur))
     for i in [x for x in v if x not in chosen][:need]: chosen.add(i)
 files = sorted({sha(i) for i in chosen}); rnd.shuffle(files); val_files = set(files[:150])
 with open(OUT + "/labels.jsonl", "w") as f:
@@ -94,5 +101,5 @@ open(OUT + "/render_list.txt", "w").write("\n".join(sorted(chosen)) + "\n")
 n = lambda k: sum(k in labels[i] for i in chosen)
 S = dict(pages=len(chosen), val_files=len(val_files), ehrc=sum(src.get(i) == "ehrc" for i in chosen), ehbr=sum(src.get(i) == "ehbr" for i in chosen), form_code=n("form_code"), unsure=sum(labels[i]["form_code"] == "UNSURE" for i in chosen),
          blank_labelled=n("blank"), blank_true=sum(bool(labels[i].get("blank")) for i in chosen), title_text=n("title_text"), transcription=n("transcription"), fields=n("fields"), identity=n("identity"),
-         relationship_marker=0, files=len(files), excluded_files=len(excl), form_codes=len({labels[i]["form_code"] for i in chosen}))
+         relationship_marker=sum("relationship_marker" in labels[i].get("identity", {}) for i in chosen), files=len(files), excluded_files=len(excl), form_codes=len({labels[i]["form_code"] for i in chosen}))
 json.dump(S, open(OUT + "/summary.json", "w"), indent=1); print(json.dumps(S))

@@ -56,3 +56,57 @@ def assemble(n_replay: int = 3500, n_syn: int = 8000, n_moz_pages: int = 3000, n
 @app.local_entrypoint()
 def build():
     print(assemble.remote())
+
+
+# ---- round 5: multi-task page JSON set /data/r5 (labels from t4 /data/r5/sel.jsonl, page images already rendered to /data/r5/imgs)
+R5_SYSTEM = ("You are the page model for scanned hospital records. Return ONE JSON object with keys form_code (catalogue code or UNSURE), blank (bool), title_text, "
+             "identity {patient_name, uhid, ip_no, age_years, sex, dates, issuer, relationship_marker}, fields (per-form extraction), transcription (all text in reading order, tables one row per line with ' | ').")
+IDK = ["patient_name", "uhid", "ip_no", "age_years", "sex", "dates", "issuer", "relationship_marker"]
+
+def segs_for(L):
+    import json
+    d = lambda v: json.dumps(v, ensure_ascii=False)
+    S = []
+    def put(txt, tr=True): S.append((txt, 1 if tr else 0))
+    put('{"form_code":'); (put(d(L["form_code"])) if "form_code" in L else put("null", False))
+    put(',"blank":'); (put(d(L["blank"])) if "blank" in L else put("null", False))
+    put(',"title_text":'); (put(d(L["title_text"])) if "title_text" in L else put("null", False))
+    put(',"identity":{'); idn = L.get("identity") or {}
+    for k, key in enumerate(IDK):
+        put(("," if k else "") + d(key) + ":"); (put(d(idn[key])) if key in idn else put("null", False))
+    put('},"fields":'); (put(d(L["fields"])) if "fields" in L else put("null", False))
+    put(',"transcription":'); (put(d(L["transcription"])) if "transcription" in L else put("null", False)); put("}")
+    return S
+
+@app.function(image=img, volumes={"/data": vol}, cpu=4, memory=16384, timeout=3000)
+def assemble_r5(n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 800, out: str = "r5"):
+    import json, random, shutil, os
+    rnd = random.Random(55); o = f"/data/{out}"; os.makedirs(o + "/imgs", exist_ok=True)
+    tr, va = [], []
+    for l in open(f"{o}/sel.jsonl"):
+        r = json.loads(l); i = r["id"]
+        if not os.path.exists(f"{o}/imgs/{i}.jpg"): continue
+        S = segs_for(r["labels"])
+        row = dict(id=i, image=f"{i}.jpg", system=R5_SYSTEM, user="Process this page.", target="".join(t for t, _ in S), segments=S, stratum=r["labels"]["form_code"], file=i.rsplit("_", 1)[0], source=r.get("source"))
+        (va if r["split"] == "val" else tr).append(row)
+    v4 = [json.loads(x) for x in open("/data/v4/train.jsonl")]
+    v4 = [r for r in v4 if r["task"] == "read"]
+    real = [r for r in v4 if r.get("stratum") == "kannada"]; syn = [r for r in v4 if r["id"].startswith("syn")]
+    mp = [r for r in v4 if r.get("stratum") == "kannada_moz"]; mc = [r for r in v4 if r.get("stratum") == "kannada_moz_crop"]
+    for g in (syn, mp, mc): rnd.shuffle(g)
+    kn = real + syn[:n_syn] + mp[:n_moz_pages] + mc[:n_moz_crops]
+    for r in kn:
+        dst = f"{o}/imgs/{r['image']}"
+        if not os.path.exists(dst): shutil.copy(f"/data/v4/imgs/{r['image']}", dst)
+        S = segs_for({"transcription": r["target"]})
+        tr.append(dict(id=r["id"], image=r["image"], system=R5_SYSTEM, user="Process this page.", target="".join(t for t, _ in S), segments=S, stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
+    rnd.shuffle(tr)
+    for name, rows in (("train", tr), ("val", va)):
+        with open(f"{o}/{name}.jsonl", "w") as f:
+            for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    vol.commit()
+    return dict(train=len(tr), val=len(va), kannada=len(kn), page_rows=len(tr) - len(kn))
+
+@app.local_entrypoint()
+def build_r5():
+    print(assemble_r5.remote())
