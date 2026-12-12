@@ -78,7 +78,7 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 10) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / max(1, total)))))
     for _ in range(step0): sched.step()   # advance the cosine schedule to where the interrupted run stopped
     ck_state = [ckpt]
-    model.train(); t0 = time.time(); seen = 0; tok = 0; run_loss = 0.0; run_n = 0; skipped = 0; nan_skips = 0
+    model.train(); t0 = time.time(); wcount = 0; seen = 0; tok = 0; run_loss = 0.0; run_n = 0; skipped = 0; nan_skips = 0
     for ep in range(epochs):
         if not (ep == 0 and skip): random.Random(ep).shuffle(rows)
         for k, r in enumerate(rows):
@@ -91,7 +91,7 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
                 ck_state[0] = ck_now
             b = {kk: (v.to("cuda") if hasattr(v, "to") else v) for kk, v in b.items()}
             if "pixel_values" in b: b["pixel_values"] = b["pixel_values"].to(torch.bfloat16)
-            tw = b.pop("token_weights", None)
+            tw = b.pop("token_weights", None); wcount += tw is not None
             try:
                 if tw is None: loss = model(**b).loss
                 else:   # weighted token CE, per-example normalised (sum w*ce / sum w), same scale as the HF mean loss
@@ -121,7 +121,7 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
                     model.save_pretrained(f"{VOL_PATH}/adapters/{out}-step")
                     torch.save(dict(opt=opt.state_dict(), step=step, consumed=(skip if ep == 0 else 0) + k + 1), f"{VOL_PATH}/adapters/{out}-step/opt.pt"); vol.commit()
                 if step % print_every == 0:
-                    print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped} nan_skips {nan_skips} seg_bad {seg_bad[0]}", flush=True); run_loss = 0.0; run_n = 0
+                    print(f"ep {ep} step {step}/{total} loss {run_loss / run_n:.4f} tok/s {tok / (time.time() - t0):.0f} elapsed {time.time() - t0:.0f}s skipped {skipped} nan_skips {nan_skips} seg_bad {seg_bad[0]} weighted_rows {wcount}", flush=True); run_loss = 0.0; run_n = 0
     if not save: return dict(examples=len(rows), steps=step, wall_s=time.time() - t0, tokens=tok, tok_s=tok / (time.time() - t0), skipped=skipped, peak_gb=torch.cuda.max_memory_allocated() / 1e9)
     model.save_pretrained(f"{VOL_PATH}/adapters/{out}")
     # merge into a full model dir that vLLM can load
