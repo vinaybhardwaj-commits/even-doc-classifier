@@ -24,7 +24,7 @@ def age_days(raw):
     """Age on the page in days, or None when none is written. Reads shorthand the shared parser does not ('3d/M', '7m/Male'); a bare
     'm' is months (a month is already > 28 days, so reading 'M' = male here can only make the test stricter)."""
     a = N.parse_age_sex(raw)[0]
-    if a is not None: return a * 365.25
+    if a is not None: return round(a * 365, 6)        # parse_age_sex turns days into years by /365
     m = _AGE_UNIT.search(str(raw or ""))
     return float(m.group(1)) * _UNIT_DAYS[m.group(2)[0].lower()] if m else None
 

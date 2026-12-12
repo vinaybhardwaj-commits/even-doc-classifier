@@ -27,9 +27,30 @@ def _visit(ind, ip):
     return None
 
 
-def rows_for(results, files, pages, idrows, reg):
-    """-> list of row lists (PAGES_HDR order) and a stats Counter."""
+def doc_counts(docs):
+    """doclevel results_docs rows -> {files, files_linked, files_partial, documents, documents_linked}. A file is linked when every one of
+    its documents is linked to one patient, partial when only some are."""
+    by = collections.defaultdict(list)
+    for d in docs: by[d["file"]].append(d)
+    full = sum(all(x["status"] == "linked" for x in ds) and len({x["individual_id"] for x in ds}) == 1 for ds in by.values())
+    part = sum(any(x["status"] == "linked" for x in ds) for ds in by.values()) - full
+    return {"files": len(by), "files_linked": full, "files_partial": part, "documents": len(docs), "documents_linked": sum(d["status"] == "linked" for d in docs)}
+
+
+def _doc_for(docs_of_file, page):
+    """the document record whose page range holds `page` (1-based); a record without a range is the whole file."""
+    for d in docs_of_file or ():
+        rg = d.get("doc") or {}
+        if rg.get("start") is None or rg["start"] <= page <= rg["end"]: return d
+    return None
+
+
+def rows_for(results, files, pages, idrows, reg, docs=None):
+    """-> list of row lists (PAGES_HDR order) and a stats Counter. docs (doclevel results_docs rows): a page takes ITS DOCUMENT's link
+    (a page outside every document range, e.g. a skipped blank document, takes no link); without docs a page takes its file's link."""
     res = {r["file"]: r for r in results}
+    doc_by = collections.defaultdict(list)
+    for d in docs or (): doc_by[d["file"]].append(d)
     byfile = {}
     for f in files:
         byfile[f.get("sha256") or f["file"]] = f
@@ -41,14 +62,15 @@ def rows_for(results, files, pages, idrows, reg):
         r = res.get(f["file"])
         idr = idrows.get(sha) or {}
         first = (idr.get("pages") or [idr or {}])[0] if idr else {}
-        linked = bool(r and r["status"] == "linked")
-        u = r["patient_uhid"] if linked else ""
-        ind = reg.inds.get(r["individual_id"]) if linked else None
-        name = (ind["names"][0] if ind and ind["names"] else "") if linked else (idr.get("patient_name") or first.get("patient_name") or "")
-        why = "" if linked or not r else "; ".join(r.get("reasons") or [])
-        if not r: why = "no_resolver_result"
-        adm = _visit(ind, r.get("admission_ip")) if linked else None
         for p in sorted(plist, key=lambda x: x["page"]):
+            if docs is not None and f["file"] in doc_by: r = _doc_for(doc_by[f["file"]], p["page"])
+            linked = bool(r and r["status"] == "linked")
+            u = r["patient_uhid"] if linked else ""
+            ind = reg.inds.get(r["individual_id"]) if linked else None
+            name = (ind["names"][0] if ind and ind["names"] else "") if linked else (idr.get("patient_name") or first.get("patient_name") or "")
+            why = "" if linked or not r else "; ".join(r.get("reasons") or [])
+            if not r: why = "no_resolver_result"
+            adm = _visit(ind, r.get("admission_ip")) if linked else None
             rows.append([hospital_label(idr.get("hospital") or first.get("hospital"), bool(u)), u or "", "linked" if linked else "unlinked",
                          BASIS.get(r["rung"], r["rung"]) if linked else "", why, name, first.get("patient_name") or idr.get("patient_name") or "",
                          first.get("age_sex") or idr.get("age_sex") or "", first.get("ip_number") or idr.get("ip_number") or "",
@@ -62,8 +84,9 @@ def rows_for(results, files, pages, idrows, reg):
     return rows, stat
 
 
-def method_notes(stat, rungs, n_files, n_pages):
-    return [["Patient-link sheet built by classifier.resolver (python -m classifier.resolver sheet / run-batch)"],
+def method_notes(stat, rungs, n_files, n_pages, dc=None):
+    return ([[f"Files: {dc['files_linked']} linked (every document linked to one patient), {dc['files_partial']} partly linked, {dc['files'] - dc['files_linked'] - dc['files_partial']} unlinked. "
+              f"Documents: {dc['documents_linked']} linked of {dc['documents']}. A page takes its document's link."]] if dc else []) + [["Patient-link sheet built by classifier.resolver (python -m classifier.resolver sheet / run-batch)"],
             [f"Rows: one per page, {n_pages} pages from {n_files} files."],
             ["Link ladder: R1 floor rule (Even-printed UHID in registry, one individual, name agrees, admission consistent); R2 scored match (Fellegi-Sunter weights, T_link and T_margin, anchor + name gate); R3 issuer-aware re-read (Sonnet: who issued each number); R4 adjudication on page images (Opus) with R5 independent confirmation (Gemini), both must name the same candidate; FAMILY folder family; R6 unresolved."],
             ["Only numbers printed by Even count as UHID / IP evidence. Numbers from other hospitals or labs never anchor a link."],
@@ -74,9 +97,9 @@ def method_notes(stat, rungs, n_files, n_pages):
             ["Read-only: nothing is written to Pulse or any production system."]]
 
 
-def build(results, files, pages, idrows, reg, out):
+def build(results, files, pages, idrows, reg, out, docs=None):
     from openpyxl import Workbook
-    rows, stat = rows_for(results, files, pages, idrows, reg)
+    rows, stat = rows_for(results, files, pages, idrows, reg, docs)
     wb = Workbook(write_only=True)
     def sheet(title, hdr, data):
         ws = wb.create_sheet(title); ws.append(hdr)
@@ -93,6 +116,6 @@ def build(results, files, pages, idrows, reg, out):
             "; ".join(f"{k} ({n})" for k, n in v["forms"].most_common())] for u, v in sorted(pat.items())])
     sheet("Unlinked", PAGES_HDR, [x for x in rows if x[2] == "unlinked"])
     rungs = collections.Counter(r["rung"] for r in results if r["status"] == "linked")
-    sheet("Method", ["Notes"], method_notes(stat, rungs, len({x[12] for x in rows}), len(rows)))
+    sheet("Method", ["Notes"], method_notes(stat, rungs, len({x[12] for x in rows}), len(rows), doc_counts(docs) if docs else None))
     wb.save(out)
-    return {"pages": len(rows), "files": len({x[12] for x in rows}), "patients": len(pat), **dict(stat)}
+    return {"pages": len(rows), "files": len({x[12] for x in rows}), "patients": len(pat), **dict(stat), **({"documents": doc_counts(docs)} if docs else {})}
