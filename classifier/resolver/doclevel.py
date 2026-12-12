@@ -9,7 +9,7 @@ Outputs: results_docs.jsonl, results_files.jsonl, baseline_files.jsonl, summary.
 import argparse, hashlib, json, os, sys
 from collections import Counter, defaultdict
 from ..identity import match as M
-from . import config as C, ladder as L, evidence as E, folder_anchor as FA, documents as DOC
+from . import config as C, ladder as L, evidence as E, folder_anchor as FA, documents as DOC, newborn as NB
 from .registry import Registry
 
 NO_EVIDENCE = {"no_uhid", "no_evidence", "nameless_no_verified_sibling"}      # NOT uhid_not_found: a printed number the registry lacks stays unlinked
@@ -112,6 +112,16 @@ def main(argv=None):
             if not audit(b, row, reg, cfg, strict=True):
                 r.update(status="linked", patient_uhid=b["patient_uhid"], individual_id=b["individual_id"], rung=b.get("rung"), reasons=[], paths=b.get("paths", "A") + "+file")
                 r["flags"] = sorted(set(r.get("flags", [])) | {"inherited_file_link"})
+        if r["status"] == "linked" and NB.is_baby_record(reg.inds[r["individual_id"]]):
+            # clinical ruling: during the mother's delivery admission the baby's pages belong to the MOTHER's chart; after discharge to the baby's
+            ds = sorted(E.build(row, cfg["unknown_issuer_is_even"])["dates"])
+            verdict, mom = NB.ruling(ds, reg.inds[r["individual_id"]], reg, cfg)
+            if verdict == "mother":
+                r.update(individual_id=mom["individual_id"], patient_uhid=mom.get("uhid") or mom["individual_id"], flags=sorted(set(r.get("flags", [])) | {"newborn_in_mother_chart"}))
+                audits["newborn_to_mother"] += 1
+            elif verdict == "review":
+                r.update(status="unresolved", patient_uhid=None, individual_id=None, reasons=["newborn_review_no_date_or_outside_window"])
+                audits["newborn_review"] += 1
         if r["status"] == "linked":
             soft = []; bad = audit(r, row, reg, cfg, soft_out=soft)
             if bad:
@@ -155,7 +165,7 @@ def main(argv=None):
          "files_linked_all_documents": sum(x["status"] == "linked" for x in files_out), "files_partially_linked": sum(x["status"] == "partial" for x in files_out),
          "files_with_any_document_linked": sum(x["status"] != "unresolved" for x in files_out),
          "documents_linked": sum(r["status"] == "linked" for r in out_docs), "documents_inherited_file_link": sum("inherited_file_link" in r.get("flags", []) for r in out_docs), "documents_file_context_link": sum("file_context_link" in r.get("flags", []) for r in out_docs),
-         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "unlinked_folder_only_name_disagrees": audits["folder_only_name_disagrees"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
+         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "unlinked_folder_only_name_disagrees": audits["folder_only_name_disagrees"], "newborn_relinked_to_mother": audits["newborn_to_mother"], "newborn_unlinked_for_review": audits["newborn_review"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
          "top20_unlinked_reasons_documents": reasons.most_common(20), "baseline_unlinked_reasons_files": breasons.most_common(10)}
     json.dump(S, open(os.path.join(a.out_dir, "summary.json"), "w"), indent=1)
     print(json.dumps(S, indent=1))
