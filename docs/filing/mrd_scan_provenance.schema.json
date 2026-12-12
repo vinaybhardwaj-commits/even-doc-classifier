@@ -45,7 +45,7 @@
         "string",
         "null"
       ],
-      "pattern": "^filing-staging/[A-Z]{4}/.+\\.pdf$",
+      "pattern": "^filing-staging/.+\\.pdf$",
       "description": "where the split PDF is staged"
     },
     "hospital": {

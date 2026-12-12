@@ -40,3 +40,6 @@ Under `filing-staging/<HOSP>/`:
 6. **document.name** = canonical name `<HOSP>_<UHID-safe>_<YYYYMMDD>_<FORM>_<seq>.pdf` (contract suggests `<form_code>_<pages>`; the form is in `group_name`, the page range in provenance).
 7. **The trigger-written B starts `digital_values_extracted=false`**, so Even's extraction will queue every scan (cost): confirm before a bulk load. Chart visibility of scans is unverified.
 8. `discharge_summary_documents` is set only when an event is created; existing events get the ArrayUnion of `misc_document_uids` only.
+
+## Run folder, shards, resume (EHRC full run, 12 Dec)
+`--filing-prefix filing-staging/ehrc/run-YYYYMMDDx` stages into a run folder instead of `filing-staging/<HOSP>/`. `--shard i/n` works only the files with `int(sha256[:8],16) % n == i` (names, duplicates and cohort are still computed over all documents) and writes `manifest.shard-<i>of<n>.jsonl` + `summary.shard-...json`; `--shard merge` then writes `manifest.jsonl`, the C events, summary, `index.csv`, cohort files from all shards. `--skip-staged` (resume of the same inputs and code only) does not fetch, split or upload a file whose documents are all in the prefix listing; only the small A / sidecar json is read, for its `created_at`. GCS source objects are `objects/<sha256>.pdf`.

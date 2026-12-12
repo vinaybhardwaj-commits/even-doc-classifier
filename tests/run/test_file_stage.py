@@ -1,6 +1,6 @@
 """Stage `file` against the Even contract: A/B/C documents, app-data layout, type map, unlinked/unmapped routing, idempotency, moves, schema, sinks.
 Synthetic 3-file fixture, no GCS, no models."""
-import csv, hashlib, json, os
+import csv, glob, hashlib, json, os
 import pytest
 from classifier.run import file_stage as FS, filing_even as FE, filing_types as FT
 from classifier.run.config import Ctx, write_jsonl_atomic
@@ -415,3 +415,43 @@ def test_missing_jsonschema_fails_loudly(run_dir, monkeypatch):
     with pytest.raises(RuntimeError, match="jsonschema"): FS.run(c)
     with pytest.raises(RuntimeError, match="jsonschema"): FE.validators()
     assert not os.path.exists(c.filing_dir)                                                              # nothing was staged unvalidated
+
+
+def _rows(root):
+    return [json.loads(l) for l in open(os.path.join(root, "filing-staging", H, "manifest.jsonl"))]
+
+
+def test_shards_merge_equals_unsharded_and_skip_staged_does_not_fetch(run_dir):
+    import copy, shutil
+    c, sha, rel, tp = run_dir
+    FS.run(c); base = _rows(c.filing_dir)
+    keyed = lambda rows: {r["doc_id"]: {k: v for k, v in r.items() if k != "created_at"} for r in rows}
+    shutil.rmtree(c.filing_dir)
+    # every file belongs to exactly one shard, deterministically
+    assert [sum(FS.in_shard(s, (i, 2)) for i in range(2)) for s in sha.values()] == [1, 1, 1] and FS.parse_shard("1/3") == (1, 3) and FS.parse_shard("merge") == "merge"
+    for bad in ("2/2", "x", "-1/2", "1/0"):
+        with pytest.raises(SystemExit): FS.parse_shard(bad)
+    for i in range(2):
+        c.filing_shard = f"{i}/2"; out = FS.run(c); assert out["shard"] == f"{i}of2"
+        assert not os.path.exists(os.path.join(c.filing_dir, "filing-staging", H, "manifest.jsonl"))          # a shard never writes the shared manifest / events
+    assert not glob.glob(os.path.join(c.filing_dir, "filing-staging", H, "firestore", "C", "*"))
+    c.filing_shard = "merge"; m = FS.run(c); assert m["merged_shards"] == 2 and m["documents"] == len(base); first = _rows(c.filing_dir)
+    assert keyed(_rows(c.filing_dir)).keys() == keyed(base).keys() and {r["doc_id"]: (r["status"], r["canonical_name"], r["uid"], r["files"], r["event"]) for r in _rows(c.filing_dir)} == {r["doc_id"]: (r["status"], r["canonical_name"], r["uid"], r["files"], r["event"]) for r in base}
+    assert len(glob.glob(os.path.join(c.filing_dir, "filing-staging", H, "firestore", "C", "*"))) == 1       # the ip_event exists after merge
+    # resume: everything staged -> no object is fetched, nothing is rewritten, the manifest rows are complete (same created_at as staged)
+    before = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(c.filing_dir, "**", "*.*"), recursive=True) if any(x in p for x in ("/gcs/", "/firestore/", "/_unlinked/", "/_unmapped/"))}
+    assert before
+    calls = []
+    for i in range(2):
+        c.filing_shard = f"{i}/2"; c.filing_skip_staged = True
+        out = FS.run(c, fetch=lambda s, r: calls.append(s)); assert out["written"] == 0 and out["skipped_staged"] >= 1
+    assert calls == []
+    c.filing_shard = "merge"; FS.run(c)
+    assert _rows(c.filing_dir) == first                                              # byte-identical manifest rows, created_at read back from the staged json
+    assert all(os.path.getmtime(p) == t for p, t in before.items() if os.path.exists(p))
+    # a half-staged file is processed normally
+    victim = next(p for p in glob.glob(os.path.join(c.filing_dir, "filing-staging", H, "gcs", "**", "*.pdf"), recursive=True)); os.remove(victim)
+    n = 0
+    for i in range(2):
+        c.filing_shard = f"{i}/2"; calls.clear(); FS.run(c, fetch=lambda s, r, calls=calls: calls.append(s) or None); n += len(calls)
+    assert n == 1                                                                       # only the file with the missing PDF is fetched again

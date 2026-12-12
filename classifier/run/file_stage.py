@@ -67,30 +67,80 @@ class LocalSink:
         try: os.remove(self._p(key)); return True
         except OSError: return False
 
+    def has(self, key): return os.path.isfile(self._p(key))
+
+    def list(self, prefix):
+        base = self._p(prefix.rstrip("/")); out = []
+        for dp, _, fs in os.walk(base):
+            for f in fs: out.append(os.path.relpath(os.path.join(dp, f), self.root).replace(os.sep, "/"))
+        return sorted(out)
+
+    def get_many(self, keys): return {k: self.get(k) for k in keys}
+
 
 class GcsSink:
-    def __init__(self, bucket=BUCKET, client=None):
+    """GCS sink. With `prefix` the existing keys under it are listed once (a key not in the listing is absent: no per-key existence call); with `threads` uploads run in a pool
+    (`flush()` waits for them and raises the first failure; the stage flushes before it writes the manifest)."""
+    def __init__(self, bucket=BUCKET, client=None, prefix=None, threads=0):
         if client is None:
             from google.cloud import storage
             client = storage.Client(project="clinical-infra")
-        self.b = client.bucket(bucket)
+        self.b = client.bucket(bucket); self.pending, self.known, self.pool, self.errors = {}, None, None, []
+        if prefix:
+            self._chk(prefix.rstrip("/") + "/x")
+            self.known = {bl.name for bl in client.list_blobs(bucket, prefix=prefix.rstrip("/") + "/")}
+        if threads:
+            import concurrent.futures as cf
+            self.pool = cf.ThreadPoolExecutor(threads)
 
     @staticmethod
     def _chk(key):
         if not key.startswith(ROOT + "/") or ".." in key.split("/"): raise ValueError(f"refusing key outside {ROOT}/: {key!r}")
 
+    def _wait(self, key):
+        f = self.pending.pop(key, None)
+        if f is not None: f.result()
+
     def get(self, key):
-        self._chk(key); bl = self.b.blob(key)
+        self._chk(key); self._wait(key)
+        if self.known is not None and key not in self.known: return None
+        bl = self.b.blob(key)
         return bl.download_as_bytes() if bl.exists() else None
 
+    def _up(self, key, data): self.b.blob(key).upload_from_string(data)
+
     def put(self, key, data):
+        self._chk(key)
         if self.get(key) == data: return False
-        self.b.blob(key).upload_from_string(data); return True
+        if self.pool:
+            while len(self.pending) > 64: self._wait(next(iter(self.pending)))
+            self.pending[key] = self.pool.submit(self._up, key, data)
+        else: self._up(key, data)
+        if self.known is not None: self.known.add(key)
+        return True
 
     def delete(self, key):
-        self._chk(key); bl = self.b.blob(key)
-        if bl.exists(): bl.delete(); return True
+        self._chk(key); self._wait(key)
+        if self.known is not None and key not in self.known: return False
+        bl = self.b.blob(key)
+        if bl.exists():
+            bl.delete()
+            if self.known is not None: self.known.discard(key)
+            return True
         return False
+
+    def flush(self):
+        for k in list(self.pending): self._wait(k)
+
+    def has(self, key): return self.known is not None and key in self.known and key not in self.pending
+
+    def list(self, prefix): return sorted(k for k in (self.known or ()) if k.startswith(prefix))
+
+    def get_many(self, keys):
+        """Small blobs (A / sidecar json), read in parallel; never used for PDFs."""
+        import concurrent.futures as cf
+        keys = list(keys)
+        with cf.ThreadPoolExecutor(32) as ex: return dict(zip(keys, ex.map(self.get, keys)))
 
 
 def fetch_object(ctx, sha, row=None, gcs_client=None, allow_gcs=True):
@@ -108,8 +158,11 @@ def fetch_object(ctx, sha, row=None, gcs_client=None, allow_gcs=True):
         if gcs_client is None:
             from google.cloud import storage
             gcs_client = storage.Client(project="clinical-infra")
-        bl = gcs_client.bucket(BUCKET).blob(f"objects/{sha}")
-        return bl.download_as_bytes() if bl.exists() else None
+        ext = os.path.splitext(o)[1] if o else ""      # the mirror keeps the extension: objects/<sha256>.pdf
+        for name in dict.fromkeys([f"objects/{sha}{ext}", f"objects/{sha}"] if ext else [f"objects/{sha}", f"objects/{sha}.pdf"]):
+            bl = gcs_client.bucket(BUCKET).blob(name)
+            if bl.exists(): return bl.download_as_bytes()
+        return None
     except Exception:
         return None
 
@@ -237,6 +290,18 @@ def admission_block(res, kx_uhid, visits):
     ad = date8(v.get("visit_date")) and v["visit_date"][:10]
     dd = date8(v.get("discharge_date")) and v["discharge_date"][:10]
     return {"encounter_id": enc or None, "admission_date": ad or None, "discharge_date": dd or None, "match_by": by if enc else "none", "key": safe(enc) if enc else "_no_admission"}
+
+
+def plan_keys(prov, got, uids, inp, H, app_bucket, hospital):
+    """-> (status, [pdf key, json key(s)..., text key]) of one document, without its PDF (same decisions as the stage loop)."""
+    kx = prov["kx_uhid"]; ids = uids.resolve(kx, prov["individual_id"])[0] if prov["link"]["status"] == "linked" else None
+    status = "unlinked" if prov["link"]["status"] != "linked" else ("filed" if ids else "unmapped")
+    A = B = obj = None
+    if status == "filed":
+        ip_uid, has_ev, ad, dd = FE.ip_of(prov["admission"], inp.visits.get((kx.upper(), str(prov["admission"]["encounter_id"] or ""))))
+        A, B, _, obj = FE.build(prov, ids, ip_uid, has_ev, ad, dd, b"", go_ts("2000-01-01T00:00:00Z"), app_bucket, hospital)
+    pdf_key, other = keys_for(H, status, prov, kx, obj, A, B)
+    return status, [pdf_key] + other + ([f"{H}/text/{(A or {}).get('uid') or prov['doc_id']}.text.json"] if got else [])
 
 
 def build_docs(inp):
@@ -373,14 +438,58 @@ def keys_for(H, status, prov, kx, obj=None, A=None, B=None):
 
 
 # ---------------------------------------------------------------- run
+def parse_shard(v):
+    """'i/n' -> (i, n); 'merge' -> 'merge'; None -> None."""
+    if not v: return None
+    if v == "merge": return "merge"
+    try: i, n = (int(x) for x in str(v).split("/"))
+    except ValueError: raise SystemExit(f"file: --shard must be i/n or merge, got {v!r}")
+    if not (n >= 1 and 0 <= i < n): raise SystemExit(f"file: --shard {v}: need 0 <= i < n")
+    return i, n
+
+
+def in_shard(sha, shard): return shard is None or int(sha[:8], 16) % shard[1] == shard[0]      # deterministic by sha256
+
+
+def merge_shards(ctx, sink=None, validate=None):
+    """Combine the manifest.shard-*of*.jsonl of a sharded run into manifest.jsonl / summary.json / index.csv / the C events / cohort files. Needs every shard 0..n-1 of one n."""
+    local_dir = getattr(ctx, "filing_dir", None)
+    H = (getattr(ctx, "filing_prefix", None) or f"{ROOT}/{ctx.hospital}").strip("/")
+    sink = sink or (LocalSink(local_dir) if local_dir else GcsSink(prefix=H, threads=16))
+    V = {} if validate is False else validate if validate is not None else {**FE.validators(), "prov": prov_validator()}
+    pat = re.compile(re.escape(H) + r"/manifest\.shard-(\d+)of(\d+)\.jsonl$")
+    found = [(int(m[1]), int(m[2]), k) for k in sink.list(H + "/") for m in [pat.match(k)] if m]
+    ns = {n for _, n, _ in found}
+    if len(ns) != 1 or {i for i, _, _ in found} != set(range(next(iter(ns), 0))): raise SystemExit(f"file: shard manifests incomplete or mixed: {sorted((i, n) for i, n, _ in found)}")
+    rows, info, skipped, bo = {}, collections.Counter(), collections.Counter(), 0
+    for i, n, k in sorted(found):
+        for l in sink.get(k).decode("utf-8", "replace").splitlines():
+            r = json.loads(l); rows[r["doc_id"]] = r
+        sm = json.loads(sink.get(f"{H}/summary.shard-{i}of{n}.json") or b"{}")
+        info.update(sm.get("info") or {}); sk = dict(sm.get("skipped") or {}); bo = max(bo, sk.pop("blank_only", 0)); skipped.update(sk)      # blank_only is counted over ALL documents by every shard: not summed
+    if bo: skipped["blank_only"] = bo
+    ordered = [rows[k] for k in sorted(rows)]
+    nev = write_events(sink, H, ordered, set(), V, info, skipped)
+    if hasattr(sink, "flush"): sink.flush()
+    sink.put(f"{H}/manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in ordered).encode("utf-8"))
+    summ = summarize(ordered, ctx, skipped, info); sink.put(f"{H}/summary.json", jbytes(summ)); sink.put(f"{H}/index.csv", index_csv(ordered))
+    sink.put(f"{H}/cohort_index.csv", CO.index_csv(ordered)); sink.put(f"{H}/cohort_coverage.json", jbytes(CO.coverage(ordered, CO.Sources(getattr(ctx, "cohort_dir", None)))))
+    if hasattr(sink, "flush"): sink.flush()
+    out = {"merged_shards": len(found), "documents": len(ordered), "events": nev, "by_status": dict(collections.Counter(r["status"] for r in ordered)), "skipped": dict(skipped), "linked_pct": summ["linked_pct"]}
+    ctx.log(f"file merge: {out}"); return out
+
+
 def run(ctx, sink=None, fetch=None, validate=None):
+    shard = parse_shard(getattr(ctx, "filing_shard", None))
+    if shard == "merge": return merge_shards(ctx, sink, validate)
+    skip_staged = bool(getattr(ctx, "filing_skip_staged", False))
     inp = Inputs(ctx)
     local_dir = getattr(ctx, "filing_dir", None)
     synth = bool(getattr(ctx, "filing_synthetic_uids", False))
     if synth and not local_dir: raise SystemExit("file: --filing-synthetic-uids is for a local dry run (--filing-dir) only; a GCS run needs a real --filing-uid-map")
     uids = FE.UidMap.load(getattr(ctx, "filing_uid_map", None), synthetic=synth)
     app_bucket, placeholder = FE.resolve_bucket(getattr(ctx, "filing_app_bucket", None), getattr(ctx, "filing_target", None), local_dir)      # before any read or write
-    sink = sink or (LocalSink(local_dir) if local_dir else GcsSink())
+    sink = sink or (LocalSink(local_dir) if local_dir else GcsSink(prefix=(getattr(ctx, "filing_prefix", None) or f"{ROOT}/{ctx.hospital}"), threads=16))
     fetch = fetch or (lambda sha, row: fetch_object(ctx, sha, row, allow_gcs=not local_dir))     # a local (dry-run) sink never touches GCS, not even to read
     V = {} if validate is False else validate if validate is not None else {**FE.validators(), "prov": prov_validator()}
     docs = build_docs(inp)
@@ -391,9 +500,11 @@ def run(ctx, sink=None, fetch=None, validate=None):
         shas = shas[:lim]
     keep = set(shas); docs = [d for d in docs if d["sha256"] in keep]
     cat_label = next((p.get("catalogue_version") for p in inp.pages if p.get("catalogue_version")), None)
-    H = f"{ROOT}/{ctx.hospital}"
+    H = (getattr(ctx, "filing_prefix", None) or f"{ROOT}/{ctx.hospital}").strip("/")      # --filing-prefix: a run folder instead of <HOSP>
+    if not H.startswith(ROOT + "/") or ".." in H.split("/"): raise SystemExit(f"file: --filing-prefix must be under {ROOT}/")
     prev_rows = {}
-    for l in (sink.get(f"{H}/manifest.jsonl") or b"").decode("utf-8", "replace").splitlines():
+    MAN = f"{H}/manifest.jsonl" if shard is None else f"{H}/manifest.shard-{shard[0]}of{shard[1]}.jsonl"
+    for l in (sink.get(MAN) or b"").decode("utf-8", "replace").splitlines():
         try: r = json.loads(l); prev_rows[r["doc_id"]] = r
         except (ValueError, KeyError): pass
     info = collections.Counter(written=0, unchanged=0, moved=0, removed_stale=0); rows, skipped = {}, collections.Counter()
@@ -410,20 +521,44 @@ def run(ctx, sink=None, fetch=None, validate=None):
     for b in built:
         if all(b[0]["cls_of"][p["id"]] == "BLANK" for p in b[0]["pages"]): skipped["blank_only"] += 1; continue      # a standalone blank/struck-through document is not a patient record
         by_sha[b[0]["sha256"]].append(b)
-    for sha in shas:
-        group = by_sha[sha]
+    my_shas = [x for x in shas if in_shard(x, shard)]                 # a shard works only its own files; names / duplicates / cohort above were computed over ALL documents
+    staged_sha, stored_at = set(), {}
+    if skip_staged and hasattr(sink, "has"):
+        # files whose every document is already staged (pdf + json (+ text) keys all present in the prefix listing) are not fetched, split or re-uploaded; only the small A / sidecar json is read
+        # (for its created_at) so the manifest row is complete. Valid only for a resume of the SAME inputs and code: a changed provenance with the same keys would be kept stale.
+        probe, cand = {}, set()
+        for x in my_shas:
+            grp = by_sha[x]; ok = bool(grp); ks = {}
+            for d, prov, got in grp:
+                status, keys = plan_keys(prov, got, uids, inp, H, app_bucket, ctx.hospital)
+                if not all(sink.has(k) for k in keys): ok = False; break
+                ks[prov["doc_id"]] = (status, keys[1])
+            if ok: cand.add(x); probe.update(ks)
+        blobs = sink.get_many(sorted({k for _, k in probe.values()}))
+        for did, (status, k) in probe.items():
+            try:
+                j = json.loads(blobs[k]); pv = json.loads(j["data"]["additional_metadata"][FE.PROV_KEY]) if status == "filed" else j
+                stored_at[did] = pv["created_at"]
+            except (TypeError, ValueError, KeyError): pass
+        staged_sha = {x for x in cand if all(prov["doc_id"] in stored_at for _, prov, _ in by_sha[x])}
+        ctx.log(f"file: {len(staged_sha)} of {len(my_shas)} files already fully staged, skipped")
+    for sha in my_shas:
+        group = by_sha[sha]; staged = sha in staged_sha
         cur = {m["doc_id"] for _, m, _ in group}
         for did, p in list(prev_rows.items()):       # the file was re-segmented / a document became blank: what it no longer has is removed, never left beside the new ones
             if p.get("sha256") == sha and did not in cur: drop(p); prev_rows.pop(did); info["removed_stale"] += 1
         if not group: continue
-        data = fetch(sha, inp.ingest.get(sha))
-        if data is None: skipped["object_missing"] += len(group); continue
-        try: pdfs, npages = split_pdf(data, [(d["first"], d["last"]) for d, *_ in group])
-        except Exception as e: skipped["unreadable_object"] += len(group); ctx.log(f"file: {sha[:12]} unreadable ({type(e).__name__})"); continue
+        if staged: pdfs = [b""] * len(group)
+        else:
+            data = fetch(sha, inp.ingest.get(sha))
+            if data is None: skipped["object_missing"] += len(group); continue
+            try: pdfs, npages = split_pdf(data, [(d["first"], d["last"]) for d, *_ in group])
+            except Exception as e: skipped["unreadable_object"] += len(group); ctx.log(f"file: {sha[:12]} unreadable ({type(e).__name__})"); continue
+        put = (lambda k, v: False) if staged else sink.put
         for (d, prov, got), pdf in zip(group, pdfs):
             if pdf is None: skipped["range_beyond_file"] += 1; continue
             old = prev_rows.get(prov["doc_id"])
-            iso = (old or {}).get("created_at") or iso_now(); ts = go_ts(iso)      # the first-run timestamp is kept, so a rerun is byte-identical
+            iso = stored_at[prov["doc_id"]] if staged else (old or {}).get("created_at") or iso_now(); ts = go_ts(iso)      # the first-run timestamp is kept, so a rerun is byte-identical
             prov["created_at"] = iso
             kx = prov["kx_uhid"]; ids, why = uids.resolve(kx, prov["individual_id"]) if prov["link"]["status"] == "linked" else (None, None)
             if why and why not in ("ok", "synthetic"): info["unmapped_" + why] += 1
@@ -442,17 +577,17 @@ def run(ctx, sink=None, fetch=None, validate=None):
                 A["additional_metadata"][FE.PROV_KEY] = FE.provenance_string(prov)       # rebuilt now that staging_path / text_ref are known
             errs = (V["prov"](prov) if V.get("prov") else []) + (V["A"](A) + V["B"](B) if status == "filed" and V.get("A") else [])
             if errs: skipped["schema_invalid"] += 1; ctx.log(f"file: schema errors for {sha[:12]}: {errs[:2]}"); continue
-            changed = sink.put(pdf_key, pdf)
+            changed = put(pdf_key, pdf)
             if status == "filed":
-                changed |= sink.put(other[0], jbytes(FE.wrap_A(ids["account_uid"], ids["member_uid"], A)))
-                changed |= sink.put(other[1], jbytes(FE.wrap_B_preview(B)))
+                changed |= put(other[0], jbytes(FE.wrap_A(ids["account_uid"], ids["member_uid"], A)))
+                changed |= put(other[1], jbytes(FE.wrap_B_preview(B)))
             else:
-                changed |= sink.put(other[0], jbytes(prov))
+                changed |= put(other[0], jbytes(prov))
             files = [pdf_key] + other
             if got:
                 tx = {"doc_id": prov["doc_id"], "pages": [{"n": int(r["id"].rsplit("_", 1)[-1]) + 1 if r["id"].rsplit("_", 1)[-1].isdigit() else None, "id": r["id"], "engine": r.get("engine"), "confidence": r.get("confidence"), "text": r.get("text")} for r in got]}
-                changed |= sink.put(tkey, jbytes(tx)); files.append(tkey)
-            if old:
+                changed |= put(tkey, jbytes(tx)); files.append(tkey)
+            if old and not staged:
                 for k in set(old.get("files") or []) - set(files): sink.delete(k)           # moved (unlinked -> linked, new admission ...): the old staged copy goes
                 if {k for k in old.get("files") or [] if not k.endswith(".text.json")} != {k for k in files if not k.endswith(".text.json")}: info["moved"] += 1
                 oc = (old.get("event") or {}).get("c_key")
@@ -460,10 +595,18 @@ def run(ctx, sink=None, fetch=None, validate=None):
             event = None
             if ev:
                 event = {**ev, "c_key": f"{H}/firestore/C/{ev['c_id']}.json"}; touched_c.add(event["c_key"])
-            info["written" if changed else "unchanged"] += 1
+            info["written" if changed else "unchanged"] += 1; info["skipped_staged"] += staged
             rows[prov["doc_id"]] = manifest_row(prov, status, A, B, ids, files, event, obj)
     merged = {**prev_rows, **rows}
     ordered = [merged[k] for k in sorted(merged)]
+    if hasattr(sink, "flush"): sink.flush()
+    if shard is not None:        # a shard writes only its own manifest + counters; `--shard merge` builds events, manifest.jsonl, summary, indexes from all shards
+        tag = f"{shard[0]}of{shard[1]}"
+        sink.put(f"{H}/manifest.shard-{tag}.jsonl", "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in ordered).encode("utf-8"))
+        sink.put(f"{H}/summary.shard-{tag}.json", jbytes({"shard": tag, "info": dict(info), "skipped": dict(skipped), "documents": len(ordered)}))
+        if hasattr(sink, "flush"): sink.flush()
+        out = {"shard": tag, "documents": len(rows), "manifest_rows": len(ordered), "files": len(my_shas), **dict(info), "skipped": dict(skipped)}
+        ctx.log(f"file shard: {out}"); return out
     nev = write_events(sink, H, ordered, touched_c, V, info, skipped)
     sink.put(f"{H}/manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in ordered).encode("utf-8"))
     summ = summarize(ordered, ctx, skipped, info)
@@ -471,7 +614,8 @@ def run(ctx, sink=None, fetch=None, validate=None):
     sink.put(f"{H}/index.csv", index_csv(ordered))
     sink.put(f"{H}/cohort_index.csv", CO.index_csv(ordered))
     sink.put(f"{H}/cohort_coverage.json", jbytes(CO.coverage(ordered, CO.Sources(getattr(ctx, "cohort_dir", None)))))
-    out = {"documents": len(rows), "manifest_rows": len(ordered), "files": len(shas), **dict(info), "events": nev, "by_status": dict(collections.Counter(r["status"] for r in rows.values())),
+    if hasattr(sink, "flush"): sink.flush()
+    out = {"documents": len(rows), "manifest_rows": len(ordered), "files": len(my_shas), **dict(info), "events": nev, "by_status": dict(collections.Counter(r["status"] for r in rows.values())),
            "skipped": dict(skipped), "linked_pct": summ["linked_pct"], "sink": "local:" + local_dir if local_dir else "gcs:" + BUCKET, "synthetic_uids": synth, "app_bucket": app_bucket, "upload_uri_placeholder": placeholder}
     ctx.log(f"file: {out}")
     return out
