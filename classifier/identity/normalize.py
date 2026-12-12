@@ -223,3 +223,19 @@ def parse_date(raw):
         return datetime.fromisoformat(s.replace("Z", "+00:00")).date()
     except ValueError:
         return None
+
+
+# ---------- mobile numbers ----------
+def parse_mobile(raw):
+    """A printed / registered phone -> the 10-digit Indian mobile (leading 6-9), else None. Strips +91 / 91 / 0 and separators."""
+    d = re.sub(r"\D", "", str(raw or ""))
+    if len(d) == 12 and d.startswith("91"): d = d[2:]
+    elif len(d) == 11 and d.startswith("0"): d = d[1:]
+    return d if len(d) == 10 and d[0] in "6789" and len(set(d)) > 2 else None
+
+
+def parse_mobiles(raw):
+    """A list, a postgres array '{+91..,+91..}', JSON text or a plain string -> sorted unique 10-digit mobiles."""
+    if raw is None: return []
+    items = raw if isinstance(raw, (list, tuple, set)) else re.findall(r"\+?\d[\d \-]{8,}\d", str(raw))
+    return sorted({m for m in (parse_mobile(x) for x in items) if m})

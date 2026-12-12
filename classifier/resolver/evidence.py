@@ -5,7 +5,7 @@ from ..identity import normalize as N
 from . import uhid as U, names as NM
 
 _AH_WELL_FORMED = re.compile(r"AH\d{4}/\d{6}")
-FIELDS = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date")
+FIELDS = ("uhid", "ip_number", "patient_name", "age_sex", "hospital", "document_date", "dob", "mobile")
 
 
 ISSUERS = ("even", "other_institution", "unknown")
@@ -33,6 +33,7 @@ def build(row, unknown_issuer_is_even=False):
     if "even" in issuers.values() or unknown_issuer_is_even:
         issuers = {i: ("even" if v == "unknown" else v) for i, v in issuers.items()}
     uhids, raws, ext, ips, dates = Counter(), [], [], set(), set()
+    dobs, mobiles = set(), set()
     hu = next((N.normalize_hospital(p.get("hospital"))[0] for i, p in enumerate(pages) if issuers[i] == "even" and N.normalize_hospital(p.get("hospital"))[0]), "")
     hl = next((N.normalize_hospital(p.get("hospital"))[1] for p in pages if N.normalize_hospital(p.get("hospital"))[1]), "")
     for i, p in enumerate(pages):
@@ -50,6 +51,10 @@ def build(row, unknown_issuer_is_even=False):
             if ip: ips.add(ip)
         d = N.parse_date(p.get("document_date"))
         if d: dates.add(d)
+        bd = N.parse_date(p.get("dob"))
+        if bd and bd.year > 1900: dobs.add(bd)
+        mb = N.parse_mobile(p.get("mobile"))
+        if mb: mobiles.add(mb)
     names = [p.get("patient_name") for p in pages if N.name_tokens(p.get("patient_name"))]
     name = row.get("patient_name") if N.name_tokens(row.get("patient_name")) else (names[0] if names else "")
     age, sex = None, None
@@ -57,7 +62,7 @@ def build(row, unknown_issuer_is_even=False):
         a, s = N.parse_age_sex(p.get("age_sex"))
         age = a if age is None else age; sex = sex or s
     has_even = "even" in issuers.values()
-    return {"pages": pages, "row_ident": {k: row.get(k, "") for k in FIELDS}, "uhid_raw": raws, "uhids": sorted(uhids), "ips": sorted(ips), "dates": sorted(dates),
+    return {"pages": pages, "row_ident": {k: row.get(k, "") for k in FIELDS}, "uhid_raw": raws, "uhids": sorted(uhids), "ips": sorted(ips), "dates": sorted(dates), "dobs": sorted(dobs), "mobiles": sorted(mobiles),
             "external_ids": ext, "page_issuer": issuers, "has_even_page": has_even,
             "name": name or "", "names": [str(n) for n in names], "age": age, "sex": sex,
             "hospital_uid": hu, "hospital_label": hl, "outside": (not has_even) and "other_institution" in issuers.values(),

@@ -63,7 +63,7 @@ class Resolver:
         f["cands"] = S.rank(ev, self.reg, self.cfg)
         if dec:         # Altius people have a dob (age at the document date) the R1 floor rule cannot see: their hard blocks apply here too
             c = next((c for c in f["cands"] if c["individual_id"] == dec.individual_id), None)
-            if c and any(b.startswith("ah_") for b in c["blocks"]):
+            if c and any(b.startswith(("ah_", "contact_")) for b in c["blocks"]):
                 v1, dec = {"linked": False, "reason": "name_mismatch", "detail": c["blocks"][0]}, None
         f["verdicts"]["R1"] = v1
         f["dec"] = dec
@@ -81,7 +81,7 @@ class Resolver:
         for c in f["cands"]:
             if c["individual_id"] == dec.individual_id: return c
         ind = self.reg.inds[dec.individual_id]
-        return S.score_candidate(f["ev"], ind, {"uhid_exact"}, self.cfg)
+        return S.score_candidate(f["ev"], ind, {"uhid_exact"}, self.cfg, reg=self.reg)
 
     def _flags_for(self, f, cand):
         flags = []
@@ -257,7 +257,7 @@ class Resolver:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "outside_document"}; return
         if fb["uhids_seen"] - {ind["kx_uhid"], *ind["uhids"]}:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "folder_holds_other_uhid"}; return
-        cand = S.score_candidate(f["ev"], ind, {"sibling"}, self.cfg, sibling_agree=True)
+        cand = S.score_candidate(f["ev"], ind, {"sibling"}, self.cfg, sibling_agree=True, reg=self.reg)
         if cand["blocks"]:
             f["verdicts"]["FAMILY"] = {"linked": False, "reason": "blocked:" + cand["blocks"][0]}; return
         bad = None
