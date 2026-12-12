@@ -15,7 +15,7 @@ REGION = "ap-south-1"
 
 def converse_kwargs(model, system, jpeg):
     """No temperature: Opus 5.5 on Bedrock rejects it."""
-    return dict(modelId=model, system=system, inferenceConfig={"maxTokens": 500},
+    return dict(modelId=model, system=system, inferenceConfig={"maxTokens": 600},
                 messages=[{"role": "user", "content": [{"image": {"format": "jpeg", "source": {"bytes": jpeg}}},
                                                         {"text": "Classify this page. Reply with only the JSON object, no other words."}]}])
 
@@ -33,7 +33,7 @@ def _session():
 
 def _caller(model, prompt):
     rt = _session().client("bedrock-runtime", region_name=REGION)
-    system = [{"text": prompt}]
+    system = [{"text": prompt}, {"cachePoint": {"type": "default"}}]   # catalogue prompt is ~6k tokens: bill it cached
 
     def call(jpeg):
         r = rt.converse(**converse_kwargs(model, system, jpeg))
