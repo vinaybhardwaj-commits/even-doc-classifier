@@ -9,11 +9,12 @@ A baby page outside that window (e.g. a 7-month-old) is untouched: it still bloc
 `view(ev, ind, cfg)` returns the evidence as seen for that candidate: the passing newborn pages no longer make the file a 'baby' file,
 their age/sex are not the patient's, and their 'Baby of X' name counts as the mother's name (X)."""
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from ..identity import normalize as N
 from . import names as NM
 
 MAX_DAYS = 28.5
+FAR_DAYS = 366      # a page dated more than a year from the delivery admission goes to review, never to the baby
 
 
 _AGE_UNIT = re.compile(r"(\d+(?:\.\d+)?)\s*(d|days?|w|wks?|weeks?|m|mos?|mths?|months?|y|yrs?|years?)(?![a-z])", re.I)
@@ -29,7 +30,7 @@ def age_days(raw):
     return float(m.group(1)) * _UNIT_DAYS[m.group(2)[0].lower()] if m else None
 
 
-def _is_baby_record(ind): return any(NM.is_baby(n) for n in ind["names"])
+def is_baby_record(ind): return any(NM.is_baby(n) for n in ind["names"])
 
 
 def _is_child(ev, ind):
@@ -61,7 +62,7 @@ def _window_ok(page, other_dates, ind, cfg):
 def pages(ev, ind, cfg):
     """-> set of 0-based page indexes (into ev['pages']) that are newborn pages of THIS candidate mother; the pseudo index -1 is the
     row-level identity when it is such a page. Empty when the rule is off."""
-    if not cfg.get("newborn_in_mother_chart") or _is_baby_record(ind) or _is_child(ev, ind): return set()
+    if not cfg.get("newborn_in_mother_chart") or is_baby_record(ind) or _is_child(ev, ind): return set()
     pg = ev["pages"]
     others = [d for p in pg if not NM.is_baby(p.get("patient_name")) for d in [N.parse_date(p.get("document_date"))] if d]
     out = set()
@@ -91,3 +92,39 @@ def view(ev, ind, cfg):
     name = ev["name"] if ev["name"] not in baby_names else (parents[0] if parents else "")
     still_baby = any(NM.is_baby(p.get("patient_name")) for p in keep) or (-1 not in nb and NM.is_baby(r.get("patient_name")))
     return {**ev, "age": age, "sex": sex, "names": names, "name": name, "baby": still_baby, "newborn_pages": sorted(nb)}
+
+
+# ---- a link that landed on the BABY's own registry record: apply the ruling by the page date ----
+def mother_of(baby, reg, cache={}):
+    """The registered mother of a baby record named 'Baby of <name>': a non-baby, non-child adult whose registry name agrees with <name>
+    (>= 2 tokens each side) and who has an admission overlapping the baby's first admission. -> (individual, her delivery visit) | None.
+    Several such mothers -> None (not decidable)."""
+    key = baby["individual_id"]
+    if key in cache: return cache[key]
+    parent = next((NM.baby_parent_name(n) for n in baby["names"] if NM.is_baby(n) and NM.baby_parent_name(n)), "")
+    bv = [v for v in baby["visits"] if v["start"]]
+    found = []
+    if len([t for t in N.name_tokens(parent) if len(t) > 1]) >= 2 and bv:
+        b0 = min(bv, key=lambda v: v["start"]); b1 = b0["end"] or b0["start"]
+        for ind in reg.inds.values():
+            if ind is baby or is_baby_record(ind) or (ind.get("age") is not None and ind["age"] < 14): continue
+            if not any(len(N.name_tokens(rn)) >= 2 and N.name_agrees(parent, rn) for rn in ind["names"]): continue
+            for v in ind["visits"]:
+                if v["start"] and v["start"] <= b1 and (v["end"] or v["start"]) >= b0["start"]: found.append((ind, v)); break
+    cache[key] = found[0] if len(found) == 1 else None
+    return cache[key]
+
+
+def ruling(dates, baby, reg, cfg):
+    """-> (verdict, mother individual | None): 'mother' (page dated inside the mother's delivery admission), 'baby' (dated after her discharge),
+    'review' (no date, or a date before the admission), 'keep' (no identifiable mother: the baby's own record stands)."""
+    m = mother_of(baby, reg)
+    if not m: return "keep", None
+    mom, v = m
+    if not dates: return "review", mom
+    slack = timedelta(days=cfg.get("ip_date_slack_days", 1)); end = v["end"] or v["start"]
+    if any(d > date.today() or d < v["start"] - timedelta(days=FAR_DAYS) or d > end + timedelta(days=FAR_DAYS) for d in dates):
+        return "review", mom                      # a future / impossible or far-off date is a misread, not care after the admission
+    if all(v["start"] - slack <= d <= end + slack for d in dates): return "mother", mom
+    if all(d > end + slack for d in dates): return "baby", mom
+    return "review", mom

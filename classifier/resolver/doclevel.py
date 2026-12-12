@@ -9,7 +9,7 @@ Outputs: results_docs.jsonl, results_files.jsonl, baseline_files.jsonl, summary.
 import argparse, hashlib, json, os, sys
 from collections import Counter, defaultdict
 from ..identity import match as M
-from . import config as C, ladder as L, evidence as E, folder_anchor as FA, documents as DOC
+from . import config as C, ladder as L, evidence as E, folder_anchor as FA, documents as DOC, newborn as NB, restore as RS
 from .registry import Registry
 
 NO_EVIDENCE = {"no_uhid", "no_evidence", "nameless_no_verified_sibling"}      # NOT uhid_not_found: a printed number the registry lacks stays unlinked
@@ -70,11 +70,62 @@ def audit(rec, row, reg, cfg, strict=False, soft_out=None):
     return bad
 
 
+def online_for(offline_hooks, a):
+    """R4 / R5 may call the models (shared USD cap, fresh cost file) for the units listed in --online-docs only; everything else is cache-only.
+    Images: the unit's own pages (a split document's page range), fetched from the local object dir or the bucket."""
+    from .adjudicate_bedrock import make_page_adjudicator
+    from .crosscheck_vertex import make_page_confirmer
+    from .stagecache import StageCache
+    from .meter import Meter
+    from .pageimages import _jpeg
+    only = {l.strip() for l in open(a.online_docs) if l.strip()}
+    objs = json.load(open(a.objects)); box = {}
+    meter = Meter(a.cap_usd, os.path.join(a.state_dir, "cost_r4.json"))
+    def fetch(sha):
+        loc = os.path.expanduser(f"~/rcr/objects/{sha}")
+        if os.path.exists(loc): return open(loc, "rb").read()
+        if "b" not in box:
+            from google.cloud import storage
+            box["b"] = storage.Client(project=a.project).bucket(a.bucket)
+        return box["b"].blob(objs[sha]).download_as_bytes()
+    def images(unit, n=6):
+        import fitz
+        sha, _, rng = unit.partition("#")
+        lo, hi = (int(x) for x in rng.split("-")) if rng else (1, n)
+        cdir = os.path.join(a.state_dir, "img_units"); os.makedirs(cdir, exist_ok=True)
+        c = os.path.join(cdir, unit.replace("#", "_") + "_{}.jpg"); out = []
+        for i in range(min(n, hi - lo + 1)):
+            if os.path.exists(c.format(i)): out.append(open(c.format(i), "rb").read()); continue
+            break
+        else: return out
+        out = []
+        try:
+            d = fitz.open(stream=fetch(sha), filetype="pdf")
+            for i in range(lo - 1, min(hi, d.page_count, lo - 1 + n)): out.append(_jpeg(d[i].get_pixmap(dpi=110), fitz))
+        except Exception:
+            try: out = [_jpeg(fitz.Pixmap(fetch(sha)), fitz)]
+            except Exception: return []
+        for i, b in enumerate(out): open(c.format(i), "wb").write(b)
+        return out
+    st = a.state_dir
+    adj = make_page_adjudicator(images, meter, StageCache(os.path.join(st, "opus.jsonl")), profile=a.aws_profile)
+    conf = make_page_confirmer(images, meter, StageCache(os.path.join(st, "gemini.jsonl")), project=a.project)
+    def pick(on, off):
+        def hook(evidence, candidates, ctx=None):
+            return (on if ((ctx or {}).get("sha256") or (ctx or {}).get("file")) in only else off)(evidence, candidates, ctx=ctx)
+        hook.wants_ctx = True
+        return hook
+    return (offline_hooks[0], pick(adj, offline_hooks[1]), pick(conf, offline_hooks[2]))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m classifier.resolver.doclevel")
     for k in ("files", "identity", "registry", "out-dir"): ap.add_argument("--" + k, required=True)
     ap.add_argument("--pages", action="append", required=True); ap.add_argument("--visits"); ap.add_argument("--profile", default="batch", choices=sorted(C.PROFILES))
     ap.add_argument("--top-folder", action="store_true"); ap.add_argument("--shards", type=int, default=1); ap.add_argument("--state-dir"); ap.add_argument("--hospital", default="")
+    ap.add_argument("--online-docs", help="file of unit sha256s (one per line) whose R4 / R5 may call the models; every other unit stays cache-only")
+    ap.add_argument("--objects", help="json {file sha256: bucket object}"); ap.add_argument("--bucket"); ap.add_argument("--project", default="clinical-infra")
+    ap.add_argument("--aws-profile", default="page-classifier"); ap.add_argument("--cap-usd", type=float, default=0.0, help="hard cap over Bedrock + Vertex for the --online-docs calls")
     a = ap.parse_args(argv)
     ehbr = a.profile == "ehbr"
     os.makedirs(a.out_dir, exist_ok=True)
@@ -88,6 +139,7 @@ def main(argv=None):
         from .meter import Meter
         ns = argparse.Namespace(offline=True)
         hooks = build_hooks(ns, a.state_dir, Meter(0, None))
+        if a.online_docs: hooks = online_for(hooks, a)
     pages = DOC.load_pages(*a.pages)
     # shards of whole folders (a folder is the unit of folder context), run one after the other to bound memory; same result as one run
     key = (lambda f: _top(f)) if a.top_folder else (lambda f: f.get("batch") or f.get("folder") or "")
@@ -112,15 +164,38 @@ def main(argv=None):
             if not audit(b, row, reg, cfg, strict=True):
                 r.update(status="linked", patient_uhid=b["patient_uhid"], individual_id=b["individual_id"], rung=b.get("rung"), reasons=[], paths=b.get("paths", "A") + "+file")
                 r["flags"] = sorted(set(r.get("flags", [])) | {"inherited_file_link"})
+        if r["status"] == "linked" and NB.is_baby_record(reg.inds[r["individual_id"]]):
+            # clinical ruling: during the mother's delivery admission the baby's pages belong to the MOTHER's chart; after discharge to the baby's
+            ds = sorted(E.build(row, cfg["unknown_issuer_is_even"])["dates"])
+            verdict, mom = NB.ruling(ds, reg.inds[r["individual_id"]], reg, cfg)
+            if verdict == "mother":
+                r.update(individual_id=mom["individual_id"], patient_uhid=mom.get("kx_uhid") or mom["individual_id"], flags=sorted(set(r.get("flags", [])) | {"newborn_in_mother_chart"}))
+                audits["newborn_to_mother"] += 1
+            elif verdict == "review":
+                r.update(status="unresolved", patient_uhid=None, individual_id=None, reasons=["newborn_review_no_date_or_outside_window"])
+                audits["newborn_review"] += 1
         if r["status"] == "linked":
             soft = []; bad = audit(r, row, reg, cfg, soft_out=soft)
             if bad:
                 audits["contradicted_then_unlinked"] += 1
                 if bad[0] == "folder_only_name_disagrees": audits["folder_only_name_disagrees"] += 1
+                r["unlinked_from"] = r["individual_id"]
                 r.update(status="unresolved", patient_uhid=None, individual_id=None, reasons=[bad[0] if bad[0] == "folder_only_name_disagrees" else "audit:" + bad[0]])
             else: r["soft_flags"] = sorted(set(soft))
             audits["linked_docs_audited"] += 1
         out_docs.append(r)
+    restored = Counter()
+    if cfg.get("restore_rules"):
+        # documents the resolver left unlinked that the Opus drop-audit showed to be the folder's patient: see restore.py (each rule's conditions)
+        for r in out_docs:
+            if r["status"] == "linked": continue
+            reason = first_reason(r).replace("audit:", "")
+            ind = RS.folder_individual(r["file"], reg)
+            if not ind or reason not in RS.RULES or (r.get("unlinked_from") and r["unlinked_from"] != ind["individual_id"]): continue
+            rule = RS.decide(reason, E.build(uids.get(r["unit_sha256"]) or {"pages": []}, cfg["unknown_issuer_is_even"]), ind, reg)
+            if not rule: continue
+            r.update(status="linked", individual_id=ind["individual_id"], patient_uhid=ind["kx_uhid"], rung="RESTORE", reasons=[], restored_from=reason)
+            r["flags"] = sorted(set(r.get("flags", [])) | {"restored_" + rule}); restored[rule] += 1
     by_file = defaultdict(list)
     for r in out_docs: by_file[r["file"]].append(r)
     # file as context: a document that is unlinked for want of evidence of its own (no readable UHID / name) joins the file's other
@@ -144,9 +219,10 @@ def main(argv=None):
     w = lambda name, rows: open(os.path.join(a.out_dir, name), "w").write("".join(json.dumps(r, default=str) + "\n" for r in rows))
     w("results_docs.jsonl", out_docs); w("results_files.jsonl", files_out); w("baseline_files.jsonl", base)
     # final contradiction audit over everything still linked (must be 0)
-    final_bad = 0; SOFT_SEEN.clear()      # counted once per linked document below
+    final_bad = restored_audited = 0; SOFT_SEEN.clear()      # counted once per linked document below
     for r in out_docs:
-        if r["status"] == "linked" and audit(r, uids.get(r["unit_sha256"]) or {"pages": []}, reg, cfg): final_bad += 1
+        if r["status"] == "linked" and r.get("rung") == "RESTORE": restored_audited += bool(audit(r, uids.get(r["unit_sha256"]) or {"pages": []}, reg, cfg))
+        elif r["status"] == "linked" and audit(r, uids.get(r["unit_sha256"]) or {"pages": []}, reg, cfg): final_bad += 1
     reasons = Counter(first_reason(r) for r in out_docs if r["status"] != "linked")
     breasons = Counter(first_reason(r) for r in base if r["status"] != "linked")
     split_files = len({v["file"] for v in umap.values() if v["n_docs"] > 1})
@@ -155,7 +231,7 @@ def main(argv=None):
          "files_linked_all_documents": sum(x["status"] == "linked" for x in files_out), "files_partially_linked": sum(x["status"] == "partial" for x in files_out),
          "files_with_any_document_linked": sum(x["status"] != "unresolved" for x in files_out),
          "documents_linked": sum(r["status"] == "linked" for r in out_docs), "documents_inherited_file_link": sum("inherited_file_link" in r.get("flags", []) for r in out_docs), "documents_file_context_link": sum("file_context_link" in r.get("flags", []) for r in out_docs),
-         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "unlinked_folder_only_name_disagrees": audits["folder_only_name_disagrees"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
+         "doc_counts": dict(dcnt), "audit_unlinked_on_contradiction": audits["contradicted_then_unlinked"], "unlinked_folder_only_name_disagrees": audits["folder_only_name_disagrees"], "restored_by_rule": dict(restored), "restored_still_flagged_by_audit": restored_audited, "newborn_relinked_to_mother": audits["newborn_to_mother"], "newborn_unlinked_for_review": audits["newborn_review"], "soft_sex_age_disagreements_kept_linked": dict(SOFT_SEEN), "documents_linked_but_contradicted": final_bad,
          "top20_unlinked_reasons_documents": reasons.most_common(20), "baseline_unlinked_reasons_files": breasons.most_common(10)}
     json.dump(S, open(os.path.join(a.out_dir, "summary.json"), "w"), indent=1)
     print(json.dumps(S, indent=1))

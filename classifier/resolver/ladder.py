@@ -31,10 +31,11 @@ def _record(file, ev, reg, cfg, rung, cand, verdicts, flags, reasons, margin=Non
     return rec
 
 
-def r1(ev_row, reg, ev, relaxed=False):
+def r1(ev_row, reg, ev, relaxed=False, fuzzy_names=False):
     """Floor rule: identity.match.decide on the file's page identity. -> (verdict dict, Decision|None).
-    relaxed (EHBR profile): the page-mix check is evidence.page_conflicts(relaxed) done by the caller, not identity.family.flag_pages."""
-    d = M.decide(ev_row, reg.src, pages=[] if relaxed else None)
+    relaxed (EHBR profile): the page-mix check is evidence.page_conflicts(relaxed) done by the caller, not identity.family.flag_pages.
+    fuzzy_names: the v5 name rule (1 edit per 4+ letter token)."""
+    d = M.decide(ev_row, reg.src, pages=[] if relaxed else None, fuzzy_names=fuzzy_names)
     return ({"linked": d.status == "linked", "reason": d.reason, "detail": d.detail}, d if d.status == "linked" else None)
 
 
@@ -101,7 +102,7 @@ class Resolver:
             f["conflict"] = FM.other_patient_read(list(f["row"]["reads"]) + [p for i, p in enumerate(ev["pages"][1:], 1)], own, self.reg) if own else False
         if self.cfg.get("relaxed_conflicts"):          # audit: would the strict rule have blocked this file?
             f["strict_conflict"] = bool(E.page_conflicts(ev["pages"], self.cfg["near_miss_max_ops"], self.reg, ev["page_issuer"]))
-        v1, dec = r1(row, self.reg, ev, bool(self.cfg.get("relaxed_conflicts"))) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
+        v1, dec = r1(row, self.reg, ev, bool(self.cfg.get("relaxed_conflicts")), bool(self.cfg.get("name_fuzzy_v5"))) if not f["conflict"] else ({"linked": False, "reason": "mixed_identity"}, None)
         if dec and dec.uhid not in ev["uhids"]:
             v1, dec = {"linked": False, "reason": "external_issuer", "detail": "UHID not printed by Even"}, None
         f["cands"] = S.rank(ev, self.reg, self.cfg)
@@ -294,6 +295,7 @@ class Resolver:
         r4, r5 = v.get("R4") or {}, v.get("R5") or {}
         positive_elsewhere = (r4.get("verdict") == "same" and r4.get("chosen_individual") != fiid) or \
                              (r5.get("verdict") == "same" and str(r5.get("candidate") or "") not in fuhids | {fiid})
+        v5 = bool(self.cfg.get("family_v5"))      # v5 folder-family rule has no sex check; every other reviewed gate here stays (each has its own test)
         bad_model = any(x.get("verdict") == "different" or str(x.get("reason", "")).startswith(("hook_error", "cap_reached")) or "no cached answer" in str(x.get("reason", "")) for x in (r4, r5))
         if f.get("cap") or positive_elsewhere or bad_model:
             v["FAMILY"] = {"linked": False, "reason": "model_said_different_or_unavailable"}; return
@@ -311,7 +313,7 @@ class Resolver:
         bad = None
         evv = NB.view(f["ev"], ind, self.cfg)
         if evv["age"] is not None and ind["age"] is not None and not cand["age_ok"]: bad = "age_mismatch"
-        if evv["sex"] and ind["gender"] in ("M", "F") and evv["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
+        if not v5 and evv["sex"] and ind["gender"] in ("M", "F") and evv["sex"] != ind["gender"]: bad = bad or "sex_mismatch"
         bad = bad or FM.check(f, ind, self.reg, fb["dates"], self.cfg)
         f["verdicts"]["FAMILY"] = {"linked": bad is None, "reason": bad or ""}
         if bad is None: f["link"] = ("FAMILY", cand)

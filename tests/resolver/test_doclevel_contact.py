@@ -124,7 +124,7 @@ def test_sheet_page_takes_its_documents_link_and_counts_both():
     from classifier.resolver import sheet as SH
     docs = [{"file": "x", "status": "linked", "individual_id": "i1", "patient_uhid": "UHID-100001", "rung": "R1", "doc": {"start": 1, "end": 2}},
             {"file": "x", "status": "unresolved", "individual_id": None, "reasons": ["no_uhid"], "doc": {"start": 3, "end": 3}}]
-    pages = [{"sha256": "s", "page": n, "form_code": "LAB_REPORT"} for n in (1, 2, 3)]
+    pages = [{"sha256": "s", "page": n, "form_code": "LAB_REPORT"} for n in (0, 1, 2)]      # pages.jsonl is 0-based
     rows, stat = SH.rows_for([], [{"file": "x", "sha256": "s"}], pages, {}, reg(), docs)
     assert [r[2] for r in rows] == ["linked", "linked", "unlinked"] and stat["linked"] == 2
     assert SH.doc_counts(docs) == {"files": 1, "files_linked": 0, "files_partial": 1, "documents": 2, "documents_linked": 1}
@@ -144,3 +144,8 @@ def test_no_number_link_whose_name_and_age_both_disagree_is_vetoed():
     row_ = row([page(1, patient_name="Anil Shetty", age_sex="12/M")], "c" * 8)     # i1 is Ramesh Kumar, 45
     assert DL.audit({"individual_id": "i1", "rung": "R4+R5", "flags": ["no_readable_uhid"]}, row_, rg, cfg) == ["no_uhid_name_and_age_disagree"]
     assert DL.audit({"individual_id": "i1", "rung": "R4+R5", "flags": []}, row_, rg, cfg) == []
+
+
+def test_unregistered_mobile_or_dob_on_a_page_is_not_a_crash():
+    p = page(1, uhid="UHID-100001", patient_name="Ramesh Kumar", mobile="9000000001", dob="1990-09-09")
+    assert CT.veto(E.build(row([p])), reg().inds["i1"], reg()) is None

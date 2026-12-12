@@ -6,11 +6,12 @@ import collections
 from ..identity import normalize as N
 
 BASIS = {"R1": "page identity (UHID + name + admission)", "R2": "page identity (scored)", "R3": "page re-read (issuer-aware)",
-         "R4+R5": "adjudicated (Opus + Gemini)", "FAMILY": "folder family"}
+         "R4+R5": "adjudicated (Opus + Gemini)", "FAMILY": "folder family", "RESTORE": "restored (v5 drop-audit rule)"}
 OTHER_EVEN = ("indiranagar", "hsr", "whitefield", "ehin", "ehbr", "brookefield")
 PAGES_HDR = ["Hospital", "UHID", "Link status", "Linked by", "Why unlinked", "Patient name (registry if linked)", "Name as read on page 1", "Age/sex",
              "IP number", "Document date", "Source", "Drive path", "File id", "Page", "Form code", "Form name", "Family", "Pulse class", "Decided by",
              "Blank", "Admission (IP no.)", "Admitted", "Discharged", "Admission matched by", "Flags"]
+DOC_HDR = ["Document pages", "Document link", "Document UHID", "File link status", "Soft flags"]      # appended when the sheet is built from doclevel results
 
 
 def hospital_label(h, has_uhid):
@@ -57,13 +58,17 @@ def rows_for(results, files, pages, idrows, reg, docs=None):
     pg_by = collections.defaultdict(list)
     for p in pages: pg_by[p["sha256"]].append(p)
     rows, stat = [], collections.Counter()
+    fstat = {}
+    for fn, ds in doc_by.items():
+        nl = sum(d["status"] == "linked" for d in ds)
+        fstat[fn] = "linked" if nl == len(ds) and len({d["individual_id"] for d in ds}) == 1 else ("partial" if nl else "unlinked")
     for sha, plist in pg_by.items():
         f = byfile.get(sha) or {"file": sha}
         r = res.get(f["file"])
         idr = idrows.get(sha) or {}
         first = (idr.get("pages") or [idr or {}])[0] if idr else {}
         for p in sorted(plist, key=lambda x: x["page"]):
-            if docs is not None and f["file"] in doc_by: r = _doc_for(doc_by[f["file"]], p["page"])
+            if docs is not None and f["file"] in doc_by: r = _doc_for(doc_by[f["file"]], p["page"] + 1)      # pages.jsonl numbers pages from 0; document ranges are 1-based
             linked = bool(r and r["status"] == "linked")
             u = r["patient_uhid"] if linked else ""
             ind = reg.inds.get(r["individual_id"]) if linked else None
@@ -78,7 +83,10 @@ def rows_for(results, files, pages, idrows, reg, docs=None):
                          p.get("form_code", ""), p.get("form_name", ""), p.get("family", ""), p.get("pulse_class", ""), p.get("decided_by", ""),
                          "blank" if p.get("blank") else "", (r.get("admission_ip") or "") if linked else "", str(adm["start"] or "") if adm else "",
                          str(adm["end"] or "") if adm else "", r.get("admission_match_by", "") if linked and r.get("admission_ip") else (r.get("admission_match_by", "") if linked else ""),
-                         "; ".join(r.get("flags") or []) if r else ""])
+                         "; ".join(r.get("flags") or []) if r else ""] + ([
+                (lambda g: f"{g['start']}-{g['end']}" if g.get("start") is not None else "whole file")((r or {}).get("doc") or {}),
+                ("linked: " + (r.get("rung") or "") if linked else "unlinked") if r else "no document", u or "", fstat.get(f["file"], ""),
+                "; ".join(r.get("soft_flags") or []) if r else ""] if docs is not None else []))
             stat["linked" if linked else "unlinked"] += 1
     rows.sort(key=lambda x: (x[0], x[1] or "~", x[5] or "~", x[20] or "~", x[9] or "", x[12], x[13]))
     return rows, stat
@@ -104,7 +112,8 @@ def build(results, files, pages, idrows, reg, out, docs=None):
     def sheet(title, hdr, data):
         ws = wb.create_sheet(title); ws.append(hdr)
         for x in data: ws.append(x)
-    sheet("Pages", PAGES_HDR, rows)
+    hdr = PAGES_HDR + (DOC_HDR if docs is not None else [])
+    sheet("Pages", hdr, rows)
     pat = collections.OrderedDict()
     for x in rows:
         if not x[1]: continue
@@ -114,7 +123,7 @@ def build(results, files, pages, idrows, reg, out, docs=None):
     sheet("Patients", ["Hospital", "UHID", "Patient name", "Files", "Pages", "First date", "Last date", "Forms present (pages)"],
           [[v["hosp"], u, v["name"], len(v["files"]), v["pages"], min(v["dates"]) if v["dates"] else "", max(v["dates"]) if v["dates"] else "",
             "; ".join(f"{k} ({n})" for k, n in v["forms"].most_common())] for u, v in sorted(pat.items())])
-    sheet("Unlinked", PAGES_HDR, [x for x in rows if x[2] == "unlinked"])
+    sheet("Unlinked", hdr, [x for x in rows if x[2] == "unlinked"])
     rungs = collections.Counter(r["rung"] for r in results if r["status"] == "linked")
     sheet("Method", ["Notes"], method_notes(stat, rungs, len({x[12] for x in rows}), len(rows), doc_counts(docs) if docs else None))
     wb.save(out)

@@ -3,7 +3,7 @@ import re
 from datetime import date, datetime
 
 # ---------- UHID ----------
-_UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D)(?:NUMBER|NO)?)?[\-:#./]*", re.I)
+_UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D|UHD)(?:NUMBER|NO)?)?[\-:#./]*", re.I)
 
 
 # Altius / EHBR convention: db13 kx_uhid is AHYYYY/NNNNNN (YYYY = two consecutive Indian-FY years, e.g. 2122;
@@ -45,6 +45,7 @@ def normalize_uhid(raw):
         if len(body) > 2 and re.fullmatch(r"AH[A-Z0-9\-/]+", body):
             return body
         return None
+    if re.fullmatch(r"\d{1,3}-\d{3}", body): body = body.replace("-", "")      # thousands written with a hyphen: '24-933' -> 24933
     if not body or not re.fullmatch(r"[0-9O]+", body) or not re.search(r"[0-9]", body):
         return None
     return "UHID-" + body.replace("O", "0")
@@ -135,6 +136,35 @@ def name_tokens(raw):
     s = str(raw).lower().replace(".", " ")
     s = re.sub(r"[^a-z\s]", " ", s)
     return [t for t in s.split() if t not in HONORIFICS]
+
+
+_V5_HON = re.compile(r"^(MR|MRS|MS|MISS|MASTER|DR|SMT|SHRI|KUM)\.?\s+")
+
+
+def _v5_tokens(raw):
+    return {t for t in re.findall(r"[A-Z]{2,}", _V5_HON.sub("", str(raw or "").upper()))}
+
+
+def _v5_close(x, y):
+    if x == y: return True
+    if len(x) >= 4 and len(y) >= 4 and abs(len(x) - len(y)) <= 1:
+        d = [list(range(len(y) + 1))] + [[i + 1] + [0] * len(y) for i in range(len(x))]
+        for i in range(len(x)):
+            for j in range(len(y)): d[i + 1][j + 1] = min(d[i][j + 1] + 1, d[i + 1][j] + 1, d[i][j] + (x[i] != y[j]))
+        return d[-1][-1] <= 1
+    return False
+
+
+def name_agrees_v5(a, b):
+    """The name rule of the 11 Dec v5 linking run (build_xlsx5.link), behind the resolver's `name_fuzzy_v5` profile key.
+    Tokens are upper-case words of 2+ letters after one leading honorific; a token agrees when equal or, for tokens of
+    4+ letters differing in length by at most 1, one edit apart. Needs 2 agreeing tokens (1 when either name has one
+    token). Relationship markers (this module's stricter list) still fail."""
+    if has_relationship(a) or has_relationship(b): return False
+    ta, tb = _v5_tokens(a), _v5_tokens(b)
+    if not ta or not tb: return False
+    hits = sum(1 for x in ta if any(_v5_close(x, y) for y in tb))
+    return hits >= (1 if min(len(ta), len(tb)) == 1 else 2)
 
 
 def normalize_name(raw):
