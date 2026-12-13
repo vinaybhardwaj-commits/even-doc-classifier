@@ -12,6 +12,8 @@ from classifier.readextract import schemas as rs
 from classifier.readextract.extract import parse_obj
 R5_SYSTEM = ("You are the page model for scanned hospital records. Return ONE JSON object with keys form_code (catalogue code or UNSURE), blank (bool), title_text, "
              "identity {patient_name, uhid, ip_no, age_years, sex, dates, issuer, relationship_marker}, fields (per-form extraction), transcription (all text in reading order, tables one row per line with ' | ').")
+if os.environ.get("MG_R7") == "1":   # round-7 models were trained with the valid form codes in the system prompt (same text as mrd_synth.r7_system)
+    R5_SYSTEM = R5_SYSTEM + " Valid form_code values (use exactly one, or UNSURE): " + ",".join(json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema/page_v1.json")))["properties"]["form_code"]["enum"]) + "."
 RUNS = B.RUNS
 MAXTOK = int(os.environ.get("MG_MAXTOK", "5000"))
 

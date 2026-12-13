@@ -167,3 +167,73 @@ def assemble_r6(n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 8
 @app.local_entrypoint()
 def build_r6():
     print(assemble_r6.remote())
+
+
+# ---- round 7: page_v1 rows with the code list in the system prompt, transcription x3 on Opus-teacher pages only, `fields` never trained/shown as null, plain extraction rows kept
+def r7_system(codes_csv):
+    return R5_SYSTEM + " Valid form_code values (use exactly one, or UNSURE): " + codes_csv + "."
+
+def segs_for7(L, tw=3.0):
+    import json
+    d = lambda v: json.dumps(v, ensure_ascii=False)
+    S = []
+    def put(txt, w=1.0): S.append((txt, float(w)))
+    put('{"form_code":'); (put(d(L["form_code"])) if "form_code" in L else put("null", 0))
+    put(',"blank":'); (put(d(L["blank"])) if "blank" in L else put("null", 0))
+    put(',"title_text":'); (put(d(L["title_text"])) if "title_text" in L else put("null", 0))
+    put(',"identity":{'); idn = L.get("identity") or {}
+    for k, key in enumerate(IDK):
+        put(("," if k else "") + d(key) + ":"); (put(d(idn[key])) if key in idn else put("null", 0))
+    put('},"fields":'); (put(d(L["fields"])) if "fields" in L else put("{}", 0))        # unknown field set: an object (masked), never null
+    put(',"transcription":'); (put(d(L["transcription"]), tw if L.get("label_rank", 0) >= 3 else 1.0) if "transcription" in L else put("null", 0)); put("}")
+    return S
+
+@app.function(image=img, volumes={"/data": vol}, cpu=4, memory=16384, timeout=3000)
+def assemble_r7(codes_csv: str, n_ext: int = 2000, n_syn: int = 600, n_moz_pages: int = 400, n_moz_crops: int = 300, plain_frac: float = 0.15, tw: float = 3.0, out: str = "r7"):
+    import json, random, shutil, os, collections
+    rnd = random.Random(77); o = f"/data/{out}"; os.makedirs(o + "/imgs", exist_ok=True); SYS7 = r7_system(codes_csv)
+    tr, va, missing = [], [], []
+    v4 = [json.loads(x) for x in open("/data/v4/train.jsonl")]; v4 = [r for r in v4 if r["task"] == "read"]
+    sys0, user0 = v4[0]["system"], v4[0]["user"]
+    for l in open(f"{o}/sel.jsonl"):
+        r = json.loads(l); i = r["id"]; src = f"/data/r6/imgs/{i}.jpg"
+        if not os.path.exists(src): missing.append(i); continue
+        if not os.path.exists(f"{o}/imgs/{i}.jpg"): shutil.copy(src, f"{o}/imgs/{i}.jpg")
+        S = segs_for7(r["labels"], tw)
+        base = dict(image=f"{i}.jpg", stratum=r["labels"]["form_code"], file=i.rsplit("_", 1)[0], source=r.get("source"))
+        rows = [dict(base, id=i, system=SYS7, user="Process this page.", target="".join(t for t, _ in S), segments=S)]
+        if "transcription" in r["labels"] and rnd.random() < plain_frac: rows.append(dict(base, id=i + "_plain", system=sys0, user=user0, target=r["labels"]["transcription"]))
+        (va if r["split"] == "val" else tr).extend(rows)
+    if missing: raise RuntimeError(f"{len(missing)} selected pages have no rendered image, e.g. {missing[:3]}")
+    # plain extraction rows (the prompt docs-api / readextract use), from the v3 set: discharge summaries all, lab + prescription + others sampled
+    v3 = [json.loads(x) for x in open("/data/v3/train.jsonl")]; ex = [r for r in v3 if r.get("task") == "extract"]; by = collections.defaultdict(list)
+    for r in ex: by[r["cls"]].append(r)
+    take = by["DISCHARGE_SUMMARY"][:700]
+    for c, q in (("LAB_REPORT", 0.28), ("PRESCRIPTION", 0.28)): rnd.shuffle(by[c]); take += by[c][:int(n_ext * q)]
+    rest = [r for c, v in by.items() if c not in ("DISCHARGE_SUMMARY", "LAB_REPORT", "PRESCRIPTION") for r in v]; rnd.shuffle(rest); take += rest[:max(0, n_ext - len(take))]
+    for r in take:
+        dst = f"{o}/imgs/{r['image']}"
+        if not os.path.exists(dst): shutil.copy(f"/data/v3/imgs/{r['image']}", dst)
+        tr.append(dict(id=r["id"], image=r["image"], system=r["system"], user=r["user"], target=r["target"], stratum="extract_" + r["cls"], file=r.get("file") or "v3", source="v3x"))
+    real = [r for r in v4 if r.get("stratum") == "kannada"]; syn = [r for r in v4 if r["id"].startswith("syn")]
+    mp = [r for r in v4 if r.get("stratum") == "kannada_moz"]; mc = [r for r in v4 if r.get("stratum") == "kannada_moz_crop"]
+    for g in (syn, mp, mc): rnd.shuffle(g)
+    kn = real + syn[:n_syn] + mp[:n_moz_pages] + mc[:n_moz_crops]
+    for r in kn:
+        dst = f"{o}/imgs/{r['image']}"
+        if not os.path.exists(dst): shutil.copy(f"/data/v4/imgs/{r['image']}", dst)
+        S = segs_for7({"transcription": r["target"], "label_rank": 3}, tw)
+        tr.append(dict(id=r["id"], image=r["image"], system=SYS7, user="Process this page.", target="".join(t for t, _ in S), segments=S, stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
+        if rnd.random() < 0.5: tr.append(dict(id=r["id"] + "_plain", image=r["image"], system=sys0, user=user0, target=r["target"], stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
+    rnd.shuffle(tr)
+    for name, rows in (("train", tr), ("val", va)):
+        with open(f"{o}/{name}.jsonl", "w") as f:
+            for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    vol.commit()
+    return dict(train=len(tr), val=len(va), kannada=len(kn), ext_rows=len(take), plain_rows=sum(r["id"].endswith("_plain") for r in tr), page_rows=sum(r["system"] == SYS7 and r["source"] != "kn" for r in tr), missing=0)
+
+@app.local_entrypoint()
+def build_r7():
+    import json
+    codes = ",".join(json.load(open(os.path.join(here, "schema/page_v1.json")))["properties"]["form_code"]["enum"])
+    print(assemble_r7.remote(codes))
