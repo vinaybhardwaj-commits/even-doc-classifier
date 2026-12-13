@@ -50,7 +50,7 @@ class _Base:
                        limit_mm_per_prompt={"image": 4}, max_num_seqs=48, trust_remote_code=False)
         self.t_load = time.time() - self.t_load
 
-    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None):
+    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
         """items: [{id, system, user, jpegs:[bytes]}] -> {results:[{id,text,in_tok,out_tok,finish}], wall_s, n}"""
         import base64
         from vllm import SamplingParams
@@ -60,7 +60,7 @@ class _Base:
             content.append({"type": "text", "text": it.get("user") or "Process this page."})
             m = ([{"role": "system", "content": it["system"]}] if it.get("system") else []) + [{"role": "user", "content": content}]
             msgs.append(m)
-        sp = SamplingParams(temperature=temperature, max_tokens=max_tokens, repetition_penalty=repetition_penalty)
+        sp = SamplingParams(temperature=temperature, max_tokens=max_tokens, repetition_penalty=repetition_penalty, logprobs=(logprobs or None))
         if guided_json:  # round-7 fix: decode against a JSON schema (form_code enum); vLLM API differs by version
             try:
                 from vllm.sampling_params import StructuredOutputsParams
@@ -72,6 +72,9 @@ class _Base:
         outs = self.llm.chat(msgs, sp, use_tqdm=False)
         res = [{"id": it["id"], "text": o.outputs[0].text, "in_tok": len(o.prompt_token_ids), "out_tok": len(o.outputs[0].token_ids),
                 "finish": o.outputs[0].finish_reason, "loop": False, "retried": False} for it, o in zip(items, outs)]
+        if logprobs:  # calibration (cycle/calibrate.py): every generated token with its logprob and the top-k alternatives (classification replies are ~40 tokens)
+            for r, o in zip(res, outs):
+                co = o.outputs[0]; r["tok_lps"] = [[(lp[t].decoded_token if t in lp else None), (lp[t].logprob if t in lp else None), {v.decoded_token: v.logprob for v in lp.values()}] for t, lp in zip(co.token_ids, co.logprobs or [])]
         if loop_guard:
             import loopguard
             bad = [k for k, r in enumerate(res) if loopguard.detect(r["text"], r["finish"])]
@@ -96,8 +99,8 @@ class ReaderL40S(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs)
 
 
 @app.cls(gpu="A10G", **_common)
@@ -106,8 +109,8 @@ class ReaderA10G(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs)
 
 
 @app.cls(gpu="A100-80GB", **_common)
@@ -116,8 +119,8 @@ class ReaderA100(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs)
 
 
 def _infer(self, system, user, jpegs, max_tokens):

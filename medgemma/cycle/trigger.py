@@ -7,6 +7,11 @@ import argparse, json, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cycle import common as C
 DAY = 86400
+def shadow_rows(path):
+    """a shadow log file, or a directory of per-batch logs (gsutil -m cp gs://clinical-infra-mrd-drive-mirror/pipeline/shadow/*.jsonl DIR)"""
+    import glob
+    if not path or not os.path.exists(path): return []
+    return [r for f in (sorted(glob.glob(os.path.join(path, '*.jsonl'))) if os.path.isdir(path) else [path]) for r in C.J(f)]
 def check(state, trusted_count, shadow_rows, vocab, hospitals=(), planned_usd=40.0, now=None, min_new=2000, dis_thresh=0.05, min_week=200, month_budget=100.0, round_budget=50.0):
     now = now or time.time(); reasons = []; new = trusted_count - state.get("trained_labels", 0)
     if new >= min_new: reasons.append(f"{new} new trusted labels (>= {min_new})")
@@ -28,5 +33,5 @@ def check(state, trusted_count, shadow_rows, vocab, hospitals=(), planned_usd=40
     return dict(action=action, reasons=reasons, new_trusted=new, planned_usd=planned if reasons else 0, spent_month_usd=state.get("spent_month_usd", 0))
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("state"); ap.add_argument("--trusted-summary", required=True); ap.add_argument("--shadow"); ap.add_argument("--planned-usd", type=float, default=40.0); ap.add_argument("--hospitals", nargs="*", default=[]); a = ap.parse_args()
-    r = check(json.load(open(a.state)), json.load(open(a.trusted_summary))["trusted"], list(C.J(a.shadow)) if a.shadow and os.path.exists(a.shadow) else [], C.codes(), a.hospitals, a.planned_usd)
+    r = check(json.load(open(a.state)), json.load(open(a.trusted_summary))["trusted"], shadow_rows(a.shadow), C.codes(), a.hospitals, a.planned_usd)
     print(json.dumps(r, indent=1)); sys.exit({"none": 0, "continuation": 10, "full_retrain": 11, "blocked_budget": 12}[r["action"]])

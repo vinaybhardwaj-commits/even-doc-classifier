@@ -28,29 +28,10 @@ def parse_cls(text, vocab=None):
     if vocab is not None and j["form_code"] not in vocab: return None
     return {"form_code": j["form_code"], "blank": j.get("blank"), "title_text": j.get("title_text")}
 def blind_ids(rcr=RCR):
-    """every page id that must never be trained on: blind EHRC 200 + EHBR 200 (identity keys), the blind classification sets (manifest blind_*), kn100, OCR/docs-api benches"""
-    out = set()
-    p = f"{rcr}/medgemma/r4/blind_keys_r5.json"
-    if os.path.exists(p):
-        k = json.load(open(p)); out |= set(k.get("ehrc_key2", [])) | set(k.get("ehbr_key", []))
-    p = f"{rcr}/student/data/manifest.jsonl"
-    if os.path.exists(p): out |= {d["key"] for d in J(p) if d.get("blind")}
-    p = f"{rcr}/kn100/reference.json"
-    if os.path.exists(p): out |= set(json.load(open(p)))
-    for fn in ("ocr_bakeoff/sample.json", "bench/sample.json"):
-        p = f"{rcr}/{fn}"
-        if os.path.exists(p):
-            def walk(o):
-                if isinstance(o, str) and len(o) > 64 and o[64:65] == "_": out.add(o)
-                elif isinstance(o, dict): [walk(v) for v in o.values()]; [walk(k) for k in o]
-                elif isinstance(o, list): [walk(v) for v in o]
-            walk(json.load(open(p)))
-    return out
+    """every blind/eval page id (single list: cycle/exclusion.py)"""
+    from cycle import exclusion as X
+    return set(X.load(rcr).pages)
 def excluded_files(extra_files=(), rcr=RCR):
-    """file-level (sha) exclusion set: all pages of any file that holds a blind/kn100/bench page, plus ids/shas listed (one per line) in extra_files (e.g. the 200-page blind sample of a new hospital)"""
-    ex = {sha(i) for i in blind_ids(rcr)}
-    for f in extra_files:
-        for l in open(f):
-            l = l.strip()
-            if l: ex.add(sha(l) if "_" in l and len(l) > 64 else l)
-    return ex
+    """file-level (sha) exclusion set from the single exclusion list, plus ids/shas listed (one per line) in extra_files (e.g. the 200-page blind sample of a new hospital)"""
+    from cycle import exclusion as X
+    return set(X.load(rcr, extra=tuple(extra_files)).files)

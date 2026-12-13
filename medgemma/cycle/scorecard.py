@@ -1,14 +1,15 @@
 """(c2) Classifier eval scorecard + promotion gate (TRAINING-CYCLE.md): per slice (all / hospital / page family / title-rule vs untitled) accuracy-when-answered, UNSURE rate, accuracy with UNSURE as wrong,
 blank recall/precision, against the blind Opus truth. Promotion of a candidate over `previous` (and the panel): per slice, acc-when-answered >= panel, UNSURE <= 20%, and no drop of more than 1 point vs previous.
 Truth = student/data/manifest.jsonl blind_truth (only pages a model was run on are scored). Slices with fewer than --min-n pages are reported but cannot promote or block (too noisy).
-usage: python -m cycle.scorecard <candidate_out.jsonl> [--previous prev_out.jsonl] [--panel] [--min-n 20]    (out files: {id, form_code, blank})"""
+Slices also include script:<english|kannada|bilingual> when the truth row carries `script` (e.g. the clean EHBR v2 key). --thresholds t.json applies calibrated UNSURE (cycle.calibrate) before scoring.
+usage: python -m cycle.scorecard <candidate_out.jsonl> [--thresholds t.json] [--previous prev_out.jsonl] [--panel] [--min-n 20]    (out files: {id, form_code, blank})"""
 import argparse, collections, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cycle import common as C
 def load_truth(rcr=C.RCR):
     return {d["key"]: d for d in C.J(f"{rcr}/student/data/manifest.jsonl") if d.get("blind") and d.get("blind_truth")}
 def slices(d):
-    s = ["all", "hospital:" + str(d.get("src")), "family:" + str(d.get("family"))]; s.append("title_rule" if str(d.get("decided_by")).startswith("title_rule") else "untitled")
+    s = ["all", "hospital:" + str(d.get("src")), "family:" + str(d.get("family"))]; (s.append("script:" + str(d["script"])) if d.get("script") else None); s.append("title_rule" if str(d.get("decided_by")).startswith("title_rule") else "untitled")
     return s
 def score(pred, truth, ids=None):
     """-> {slice: stats}; pred {id: {form_code, blank}}"""
@@ -34,8 +35,11 @@ def promote(cand, prev, panel, min_n=20, unsure_max=0.20, drop_pt=0.01):
         lines.append(f"{s}: n={c['n']} acc|ans {c['acc_answered']:.1%} UNSURE {c['unsure']:.1%} -> " + ("; ".join(bad) if bad else "ok")); ok &= not bad
     return ok, lines
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cand"); ap.add_argument("--previous"); ap.add_argument("--panel", action="store_true"); ap.add_argument("--min-n", type=int, default=20); a = ap.parse_args()
-    T = load_truth(); P = lambda p: {r["id"]: r for r in C.J(p)}; cand = P(a.cand); ids = [i for i in T if i in cand]
+    ap = argparse.ArgumentParser(); ap.add_argument("cand"); ap.add_argument("--previous"); ap.add_argument("--panel", action="store_true"); ap.add_argument("--min-n", type=int, default=20); ap.add_argument("--thresholds"); a = ap.parse_args()
+    T = load_truth(); P = lambda p: {r["id"]: r for r in C.J(p)}; cand = P(a.cand)
+    if a.thresholds:
+        from cycle import calibrate as CAL; fam = CAL.family_map(); cand = CAL.apply(cand, json.load(open(a.thresholds)), lambda fc: fam.get(fc, 'OTHER'))
+    ids = [i for i in T if i in cand]
     sc = score(cand, T, ids); prev = score(P(a.previous), T, ids) if a.previous else None; panel = score({k: dict(form_code=d["form_code"]) for k, d in T.items()}, T, ids) if a.panel else None
     for s, c in sorted(sc.items()): print(f"{s:28s} n={c['n']:3d} acc|answered {c['acc_answered']:.1%} UNSURE {c['unsure']:.1%} acc(all) {c['acc_all']:.1%} blank R {c['blank_recall'][0]}/{c['blank_recall'][1]} P {c['blank_precision'][0]}/{c['blank_precision'][1]}")
     ok, lines = promote(sc, prev, panel, a.min_n); print("\n".join(lines)); print("PROMOTE" if ok else "KEEP PREVIOUS")

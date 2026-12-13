@@ -81,7 +81,9 @@ def _walk(o):
     elif isinstance(o, dict): [_walk(v) for v in o.values()]; [_walk(k) for k in o]
     elif isinstance(o, list): [_walk(v) for v in o]
 for fn in ["ocr_bakeoff/sample.json", "bench/sample.json"]: _walk(json.load(open(R + "/" + fn)))
-sel_pool = [i for i in form if sha(i) not in excl]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from cycle import exclusion as XL
+XLIST = XL.load(R); excl |= XLIST.files   # single exclusion list (cycle/exclusion.py): every blind/eval page + its file
+sel_pool = [i for i in form if sha(i) not in excl and not XLIST.hit(i)]
 # ---- build records
 # ---- identity abstention (round 6): a field is trained as an explicit null when the page's independent reads disagree or the value is malformed.
 # page 0 also compares against the linker's file-level identity. Sources: every teacher read of the page (IDREADS), the EHBR page-level identity, fid (page 0).
@@ -157,6 +159,7 @@ for c, parts in bycode.items():
         chosen |= set(v[:max(1, round(t * len(v) / n))] if t < n else v)      # each source keeps its share of the code's quota
 mx = [i for v in by.values() for i in v if i not in chosen and mixed(i)]; rnd.shuffle(mx); chosen |= set(mx[:900])      # mixed Latin/Kannada form pages
 assert not [i for i in chosen if sha(i) in excl], "selected a page from an excluded (bench / blind-key / kn100) file"
+XL.assert_clean(chosen, XLIST, "round 7 training set")
 files = sorted({sha(i) for i in chosen}); rnd.shuffle(files); val_files = set(files[:150])
 with open(OUT + "/labels.jsonl", "w") as f:
     for i in sorted(chosen): f.write(json.dumps(dict(id=i, split="val" if sha(i) in val_files else "train", source=src.get(i), labels=labels[i]), ensure_ascii=False) + "\n")
