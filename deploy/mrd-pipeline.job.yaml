@@ -1,0 +1,39 @@
+# Cloud Run job mrd-pipeline (clinical-infra, asia-south1). Source of truth for the job; deploy/deploy_pipeline.sh fills IMAGE_PLACEHOLDER / GIT_SHA_PLACEHOLDER and runs `gcloud run jobs replace`.
+# One execution = one upload batch: the trigger (or `gcloud run jobs execute --args=--batch=<id>`) overrides args.
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: mrd-pipeline
+  labels:
+    cloud.googleapis.com/location: asia-south1
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    spec:
+      parallelism: 1
+      taskCount: 1
+      template:
+        spec:
+          serviceAccountName: mrd-pipeline@clinical-infra.iam.gserviceaccount.com
+          maxRetries: 2                  # the runner resumes from its GCS stage markers, so a retry never repeats a finished stage
+          timeoutSeconds: "21600"        # 6 h per task
+          containers:
+            - image: IMAGE_PLACEHOLDER
+              args: ["--batch", "OVERRIDE_PER_EXECUTION"]
+              resources:
+                limits:
+                  cpu: "4"
+                  memory: 16Gi           # Cloud Run's /tmp is memory: the work dir (page images) counts against this
+              env:
+                - {name: INBOX_BUCKET, value: clinical-infra-mrd-inbox}
+                - {name: MIRROR_BUCKET, value: clinical-infra-mrd-drive-mirror}
+                - {name: PIPELINE_MAX_USD, value: "25"}        # paid-model cap per batch
+                - {name: PIPELINE_HOSPITALS, value: EHRC}
+                - {name: STAGE_ATTEMPTS, value: "3"}
+                - {name: AWS_DEFAULT_REGION, value: ap-south-1}
+                - {name: GIT_SHA, value: GIT_SHA_PLACEHOLDER}
+                - name: AWS_ACCESS_KEY_ID          # Bedrock (profile page-classifier is written from these at start-up); Gemini uses the service account
+                  valueFrom: {secretKeyRef: {name: mrd-pipeline-aws-access-key-id, key: latest}}
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom: {secretKeyRef: {name: mrd-pipeline-aws-secret-access-key, key: latest}}

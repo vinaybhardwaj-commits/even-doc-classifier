@@ -1,0 +1,10 @@
+.git
+.bc
+tests
+results
+batch
+sql
+**/__pycache__
+*.jsonl
+*.pdf
+*.log

@@ -30,9 +30,11 @@ def build(a):
     only = set(a.only.split(",")) if a.only else None
     cfg = C.load_profile(a.resolver_profile)
     recs = R.build_records(results, files, pages, idrows, reg, a.hospital, a.batch_id, cfg, uid, dm, ov, only=only)
+    if getattr(a, "post_records", None): recs = a.post_records(recs)      # batch runner: add / amend records (pipeline_error) before they are written
     if a.limit: recs = recs[: a.limit]
     sink = _sink(a.sink)
     n = R.write_all(sink, recs, a.hospital, a.batch_id)
+    if getattr(a, "records_out", None) is not None: a.records_out.extend(recs)
     rendered = 0
     if a.render:
         from google.cloud import storage

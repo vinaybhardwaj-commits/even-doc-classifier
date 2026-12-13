@@ -1,0 +1,26 @@
+# Receives the Eventarc GCS "object finalized" event for filed/summaries/<batch_id>.json and runs the Cloud Run job mrd-pipeline for that batch.
+main:
+  params: [event]
+  steps:
+    - parse:
+        assign:
+          - project: "clinical-infra"
+          - region: "asia-south1"
+          - job: "mrd-pipeline"
+          - object: ${event.data.name}
+          - batch_id: ${text.replace_all(text.replace_all(object, "filed/summaries/", ""), ".json", "")}
+    - check_name:
+        switch:
+          - condition: ${not(text.match_regex(batch_id, "^B[0-9]{8}-[A-Z2-7]{6}$"))}
+            return: ${"ignored object " + object}
+    - run_job:
+        call: googleapis.run.v2.projects.locations.jobs.run
+        args:
+          name: ${"projects/" + project + "/locations/" + region + "/jobs/" + job}
+          body:
+            overrides:
+              containerOverrides:
+                - args: ["--batch", "${batch_id}"]
+        result: execution
+    - done:
+        return: ${"started " + execution.name + " for batch " + batch_id}
