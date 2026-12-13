@@ -36,3 +36,15 @@ Fix
 | Full eval of round 7 (blind 600, OCR 200, docs-api 79, kn100) | A100 ~2.4 h | ~12 |
 | Total (alternative: retrain from v4, 3,334 steps, +USD 36) | | ~41 (77) |
 Decide after step 0 and the harness-only re-scores: if constrained decoding + fallback recover EHBR form >=70% and discharge fields, round 7 may be unnecessary for those; training is still needed for the data fixes in items 1b, 2 and 3.
+
+## Step A results (13 Dec 2026, no training; ft/26b-r6, redeployed mrd-medgemma with an optional `guided_json` argument, backward compatible)
+| check | before (r6) | with harness fixes | rule |
+|---|---|---|---|
+| EHBR form agreement vs our labels | 50.8% | 76.8% (enum-constrained form_code, 7 snapped; unparsed 0) | >=70% PASS |
+| EHRC form agreement / blank recall | 90.8% / 18 of 24 | 94.5% / 23 of 24 | |
+| EHBR / EHRC identity (guided run) | UHID right 44/90, wrong-rate 29%/6% | guided run abstains much more (UHID right 28 / 54, empty 40 / 57): use the UNGUIDED read for identity, guided only for form_code (two calls) | |
+| DISCHARGE admission_date / discharge_date (plain extraction prompt as a second call, name ft_26b_r6e) | 0.00 / 0.00 | 0.54 / 0.58 (v4: 0.54 / 0.83) | >=0.85 FAIL |
+| kn100 median CER (all 100) | 36.3% | 33.3% with plain-prompt fallback on empties (Kannada-char CER median 6.9%) | |
+Corrections to the diagnosis: the plan said v4 with the extraction prompt gets 0.91 on discharge dates; that was wrong (v4 admission_date is 0.54, discharge_date 0.83). The kn100 empties are the model answering blank=true (6) or an empty/null transcription (8) or loops at the cap (2) on real pages; the plain-prompt fallback recovers all 16.
+Lab report extraction with the plain prompt is worse than page_v1 for r6 (test_name+value 0.54 vs 0.50 page_v1, v4 0.91), prescription date 0.23 (v4 1.00): the plain extraction rows were diluted in r6 (8.4k plain read rows but no extraction-prompt rows). Round 7 therefore keeps/adds the plain extraction rows.
+Rule outcome: discharge dates miss 0.85 -> launch round 7 (B). A step-A GPU spend of about USD 1.3 (A100, 1,860 s).

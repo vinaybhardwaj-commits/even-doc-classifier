@@ -46,6 +46,7 @@ def main(names):
     for n in REF_ENGINES + names:
         rows = [r for r in oc.read_jsonl(os.path.join(oc.WORK, "out", f"{n}.text.jsonl")) if "error" not in r and r["id"] in ref]
         cs = [metrics.cer(r["text"], ref[r["id"]]) for r in rows]
+        if not cs: continue  # extraction-only engine
         cap = sum(r.get("finish") == "length" for r in rows) if n in names else "-"
         L.append(f"| {n} | {cap} / {len(rows)} | {sum(min(c, 1.0) for c in cs) / len(cs) * 100:.1f}% | {sorted(cs)[len(cs) // 2] * 100:.1f}% |")
     ex = ext_scores_for(names + ["sonnet"])
