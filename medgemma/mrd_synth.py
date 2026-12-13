@@ -235,3 +235,19 @@ def build_r7():
     import json
     codes = ",".join(json.load(open(os.path.join(here, "schema/page_v1.json")))["properties"]["form_code"]["enum"])
     print(assemble_r7.remote(codes))
+
+# ---- classifier-only cycle (TRAINING-CYCLE.md): verify a build_cls_set output uploaded to /data/<out>/{train,val}.jsonl (images referenced as ../../<dir>/<id>.jpg) before training
+@app.function(image=img, volumes={"/data": vol}, cpu=2, memory=4096, timeout=1800)
+def check_cls(out: str = "cls8"):
+    import json, os
+    o = f"/data/{out}"; os.makedirs(o + "/imgs", exist_ok=True); miss = []; n = 0
+    for name in ("train", "val"):
+        for l in open(f"{o}/{name}.jsonl"):
+            r = json.loads(l); n += 1
+            if not os.path.exists(os.path.normpath(f"{o}/imgs/{r['image']}")): miss.append(r["id"])
+    if miss: raise RuntimeError(f"{len(miss)} of {n} rows have no image, e.g. {miss[:3]}; render them first")
+    return dict(rows=n, missing=0)
+
+@app.local_entrypoint()
+def check_cls_set(out: str = "cls8"):
+    print(check_cls.remote(out))
