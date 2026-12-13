@@ -27,8 +27,8 @@ def drive(rd, items, max_tokens, tag, guided):
         out += [dict(x, latency_s=r["wall_s"] / r["n"]) for x in r["results"]]; gpu_s += r["wall_s"]; print(tag, len(out), "/", len(items), f"wall {r['wall_s']:.0f}s", flush=True)
     return out, gpu_s
 def blind(name, rd, gpu, key, guided):
-    D = os.path.expanduser("~/rcr/medgemma/r5eval_imgs/imgs")
-    ids = [l.strip() for l in open(os.path.expanduser("~/rcr/medgemma/r5/eval_list.txt")) if l.strip()]
+    D = os.path.expanduser(os.environ.get("MG_BLIND_DIR", "~/rcr/medgemma/r5eval_imgs/imgs"))   # MG_BLIND_DIR/MG_BLIND_LIST: another page set (r7 clean blind_x subset)
+    ids = [l.strip() for l in open(os.path.expanduser(os.environ.get("MG_BLIND_LIST", "~/rcr/medgemma/r5/eval_list.txt"))) if l.strip()]
     def img(i):
         for e in (".jpg", ".jpeg", ".png", ""):
             if os.path.exists(f"{D}/{i}{e}"): return open(f"{D}/{i}{e}", "rb").read()
