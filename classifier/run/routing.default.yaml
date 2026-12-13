@@ -1,0 +1,30 @@
+# Per-stage model routing (versioned). DEFAULT = today's behaviour exactly; nothing here changes a stage unless you edit it.
+# Override without a code change: put a file named routing.yaml in the reference-data prefix (gs://.../ref/<date>/routing.yaml); it replaces this file as a whole.
+# Backend names: title_rule, panel, sonnet, opus, gemini            (existing code paths; chains for these only document / order what the stage does today)
+#                medgemma_c:<version>, medgemma_r:<version>         (stubs behind the Modal endpoint; disabled unless enabled: true below)
+version: 1
+medgemma:
+  enabled: false                 # master switch; false = a medgemma backend can never be called, not even in shadow
+  endpoint_env: MODAL_MEDGEMMA_URL
+  adapters: {medgemma_c: classify, medgemma_r: read}      # one Modal base, adapter chosen by backend name
+stages:
+  classify:
+    chain: [title_rule, panel]                     # today: catalogue title rule, then the model panel
+    fallback_on: [UNSURE, UNKNOWN, UNRESOLVED]     # a backend answer in this set (or none) passes the page to the next backend
+    shadow: []                                     # e.g. [medgemma_c:v1]: run alongside, log disagreements, never used
+  read:
+    chain: [sonnet, opus]
+    page_types:
+      handwritten: [opus]                          # today: handwriting / Kannada go to opus
+      kannada: [opus]
+    min_confidence: 0.0                            # "below bar" for a backend that reports confidence (0 = never falls back on confidence)
+    shadow: []                                     # e.g. [medgemma_r:v1]
+  extract:
+    chain: [sonnet, opus]
+    page_types: {handwritten: [opus], kannada: [opus]}
+    min_confidence: 0.0
+    shadow: []
+  identity:
+    chain: [gemini]
+    min_confidence: 0.0
+    shadow: []

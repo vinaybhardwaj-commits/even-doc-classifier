@@ -15,7 +15,7 @@ import argparse, json, os, re, sys, time, traceback, uuid
 from argparse import Namespace
 from .batch_store import LocalStore, GcsStore, StageMarkers, sync_up, sync_down
 from .config import HOSPITALS, read_jsonl, STAGES
-from . import orchestrator, ledger as LG
+from . import orchestrator, ledger as LG, routing as RT
 
 PIPELINE_STAGES = ["ingest", "route", "classify", "read", "identity", "resolve", "doclevel", "report", "file", "review"]
 MODEL_STAGES = {"classify", "read", "identity", "resolve"}      # stages that call models: retried with backoff (resumable per page: finished pages are kept)
@@ -230,7 +230,10 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
         os.makedirs(os.path.join(work, "source"), exist_ok=True); src = os.path.join(work, "source", "manifest.jsonl")
         with open(src, "w") as f:
             for r in rows: f.write(json.dumps(r) + "\n")
-        ctx = build_ctx(a, out, hosp, src, objects_dir, ref_dir, filing_dir, prefix, a.max_usd, log); ctx.mirror_store = mirror
+        routing = RT.load(a.routing, ref_dir); summary["routing"] = routing.describe()
+        for st in ("classify", "read", "extract", "identity"):
+            if routing.stage(st) and routing.primary_uses_medgemma(st): raise BatchError(f"routing: {st} chain {routing.chain(st)} puts a MedGemma backend in the primary path; only shadow mode is wired (MedGemma is a stub)")
+        ctx = build_ctx(a, out, hosp, src, objects_dir, ref_dir, filing_dir, prefix, a.max_usd, log); ctx.mirror_store = mirror; ctx.routing = routing
         if not rows: log(f"batch {batch_id}: no processable files")
         skip_sync = lambda rel: False
         for name in PIPELINE_STAGES:
@@ -248,6 +251,7 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
                     log(f"== {name} attempt {k + 1}/{attempts} failed: {type(e).__name__}: {str(e)[:200]}")
                     if k + 1 < attempts: sleep(a.backoff * (3 ** k))
                     else: raise
+            if name in ("classify", "read") and isinstance(info, dict): info["shadow"] = shadow_pass(ctx, name, hooks)
             if name == "file": publish_filing(mirror, filing_dir, prefix, log)
             sync_up(mirror, out, wprefix)      # everything except the fetched objects (they live outside out/)
             marks.set(name, info if isinstance(info, dict) and len(json.dumps(info, default=str)) < 20000 else {"seconds": round(time.time() - ts, 1)})
@@ -295,8 +299,28 @@ def publish_filing(mirror, filing_dir, prefix, log=print):
     log(f"published {n} files to {prefix}/")
 
 
+def shadow_pass(ctx, stage, hooks):
+    """Shadow mode: MedGemma alongside the stage, disagreements logged to out/routing/shadow_<stage>.jsonl, answers never used."""
+    be = hooks.get("shadow_backends") or {}; out = ctx.p("routing", f"shadow_{stage}.jsonl")
+    if stage == "classify": rows, ans = read_jsonl(ctx.pages_jsonl), (lambda r: r.get("form_code"))
+    else: rows, ans = [r for r in read_jsonl(ctx.read_out) if r.get("kind") == "read"], (lambda r: r.get("label"))
+    return RT.run_shadow(ctx.routing, stage, rows, ans, be, out)
+
+
+def backends_used(ctx):
+    """Backend (+ version when the routing names one) per page, by stage, for the run summary."""
+    ver = lambda st: {RT.parse_name(n)[0]: RT.parse_name(n)[1] for n in ctx.routing.chain(st) if RT.parse_name(n)[1]}
+    cls, rd, idn = {}, {}, {}
+    for p in read_jsonl(ctx.pages_jsonl): cls[p.get("decided_by")] = cls.get(p.get("decided_by"), 0) + 1
+    for r in read_jsonl(ctx.read_out):
+        if r.get("kind") == "read": rd[r.get("engine")] = rd.get(r.get("engine"), 0) + 1
+    for r in read_jsonl(ctx.identity_jsonl): idn[r.get("engine") or "gemini"] = idn.get(r.get("engine") or "gemini", 0) + 1
+    return {"classify": {"pages_by_backend": cls, "versions": ver("classify")}, "read": {"pages_by_backend": rd, "versions": ver("read")}, "identity": {"files_by_backend": idn, "versions": ver("identity")},
+            "routing_digest": ctx.routing.digest, "routing_version": ctx.routing.version}
+
+
 def counts(ctx, filing_dir, prefix):
-    c = {}
+    c = {"backends": backends_used(ctx)}
     c["pages"] = len(read_jsonl(ctx.pages_jsonl)); c["pages_by_decider"] = {}
     for p in read_jsonl(ctx.pages_jsonl): c["pages_by_decider"][p.get("decided_by")] = c["pages_by_decider"].get(p.get("decided_by"), 0) + 1
     c["read_pending"] = len(read_jsonl(ctx.read_pending))
@@ -326,6 +350,7 @@ def parser():
     p.add_argument("--force", default="", help="comma list of stages to redo (their markers and every later marker are cleared)")
     p.add_argument("--decisions", default=e("DECISIONS", "gs://clinical-infra-mrd-drive-mirror/review/decisions/"), help="human review decisions the resolver reads (dir or gs:// prefix); 'none' = without")
     p.add_argument("--local-root", help="local end-to-end: <root>/inbox and <root>/mirror stand in for the two buckets (no GCS)")
+    p.add_argument("--routing", default=e("ROUTING_CONFIG"), help="routing yaml (default: ref/<prefix>/routing.yaml if present, else classifier/run/routing.default.yaml)")
     p.add_argument("--seed-dir"); p.add_argument("--identity-cache"); p.add_argument("--max-lanes-glob")      # cached model outputs for an offline reproduction run
     return p
 
