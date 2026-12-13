@@ -93,8 +93,8 @@ def main(target=5000, val_files=60):
     XL.assert_clean(pick + [i for i in cand if fsha(i) in val_f], XLIST, 'read/extract train+val set')
     val = [i for i in cand if fsha(i) in val_f][:400]
     def emit(ids, name):
-        n_r = n_e = 0
-        with open(f"{OUT}/{name}.jsonl", "w") as f:
+        n_r = n_e = 0; out = []
+        if True:
             for i in ids:
                 src = pages[i]["path"]; dst = f"{OUT}/imgs/{hashlib.sha1(i.encode()).hexdigest()[:16]}.jpg"
                 if not os.path.exists(dst):
@@ -102,11 +102,12 @@ def main(target=5000, val_files=60):
                     if s < 1: im = im.resize((int(im.width * s), int(im.height * s)), Image.LANCZOS)
                     im.save(dst, "JPEG", quality=85)
                 r = reads[i]
-                f.write(json.dumps(dict(id=i, task="read", image=os.path.basename(dst), system=TRANSCRIBE_PROMPT, user="Process this page.", target=r["text"], stratum=stratum(i), cls=r["cls"], file=fsha(i))) + "\n"); n_r += 1
+                out.append(dict(id=i, task="read", image=os.path.basename(dst), system=TRANSCRIBE_PROMPT, user="Process this page.", target=r["text"], stratum=stratum(i), cls=r["cls"], file=fsha(i))); n_r += 1
                 e = ext.get(i)
                 if e and e["cls"] in rs.CLASS_FIELDS | {"OTHER": 0}.keys() | set(rs.CLASS_FIELDS):
                     tgt = {"identity": {k: v["value"] for k, v in e["identity"].items()}, "fields": {k: v["value"] for k, v in e["fields"].items()}}
-                    f.write(json.dumps(dict(id=i + "#x", task="extract", image=os.path.basename(dst), system=rs.system_prompt(e["cls"]), user="Extract the fields from these pages.", target=json.dumps(tgt, ensure_ascii=False), stratum=stratum(i), cls=e["cls"], file=fsha(i))) + "\n"); n_e += 1
+                    out.append(dict(id=i + "#x", task="extract", image=os.path.basename(dst), system=rs.system_prompt(e["cls"]), user="Extract the fields from these pages.", target=json.dumps(tgt, ensure_ascii=False), stratum=stratum(i), cls=e["cls"], file=fsha(i))); n_e += 1
+        XL.write_jsonl(f"{OUT}/{name}.jsonl", out, XLIST, "read/extract " + name + " set")      # final rows, guarded
         return n_r, n_e
     tr = emit(pick, "train"); va = emit(val, "val")
     print(json.dumps(dict(candidates=len(cand), excluded_bench=sum(excluded(i) for i in reads), by_stratum_available={k: len(v) for k, v in by.items()},

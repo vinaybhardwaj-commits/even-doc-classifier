@@ -15,3 +15,12 @@ Fixed: it now reads the REAL review shape (`action: form`, 1-based page, later t
 ## (d) Trigger  `python -m cycle.trigger state.json --trusted-summary trusted.jsonl.summary.json --shadow DIR_OR_FILE --hospitals ...` (exit 0 none / 10 continuation / 11 full / 12 blocked by budget); now reads a directory of per-batch shadow logs.
 ## Open
 Wire maybe_shadow into batch.py; blank-vote run; label EHBR v2; one logprobs pass to calibrate; Opus review before merge.
+
+## Fix round (B1, B2 from the Opus review of cb4f7af)
+- B1: `cycle/exclusion.py` `refs()` normalises every reference to file-sha candidates: `<sha64>_<NNNN>`, `<sha[:16]>_<n>` (batch runner), bare/short/upper-case sha, `_pN`, `_plain`, `#x`, and the row fields `sha256`/`sha`/`file`. Matching is file level (so 0/1-based pages cannot matter); short prefixes match any excluded file sharing it. `Excl.hit()` takes an id or a whole row.
+- Fail closed: an unparseable id (no hex sha, not syn*/moz*) counts as a hit; `assert_clean` raises. harvest, harvest_reader and build_cls_set now pass whole rows.
+- B2: single writer `exclusion.write_jsonl` (assert_clean on the final rows, then atomic write; nothing written on a leak). Used by build_r5/6/7 (labels), build_train (train/val), build_cls_set, harvest, harvest_reader.
+- Modal: `mrd_synth.py` has `_finalize(o, train, val, excl)`, the only train/val writer. It asserts the final mixed rows (sel + v3 + v4 replay, and val) before writing either file. `excl` is a required argument of assemble/assemble_r5/r6/r7, shipped from the local entrypoints (`_excl_json()`); exclusion.py is added to the Modal image. Any new assemble_* must call `_finalize` (a static test enforces it).
+- Check on the backed-up r7 train set: 443 of 19,352 rows now hit (373 ehrc blind_x, 39 v3x, 31 kn); the v3x/kn rows were invisible before.
+- Reviewer bypass reproduced in tests/test_cycle_fix.py (batch-runner pages.jsonl): harvest rejects them, build_cls_set raises LeakError. Suite: 286 passed, 9 xfailed, 1 xpassed.
+- Not changed: check_cls on Modal (read-only verify); missing-source warning (review note) left as is.

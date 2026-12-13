@@ -135,8 +135,7 @@ for c, v in by.items():
 assert not [i for i in chosen if sha(i) in excl], "selected a page from an excluded (bench / blind-key / kn100) file"
 XL.assert_clean(chosen, XLIST, "round 6 training set")
 files = sorted({sha(i) for i in chosen}); rnd.shuffle(files); val_files = set(files[:150])
-with open(OUT + "/labels.jsonl", "w") as f:
-    for i in sorted(chosen): f.write(json.dumps(dict(id=i, split="val" if sha(i) in val_files else "train", source=src.get(i), labels=labels[i]), ensure_ascii=False) + "\n")
+XL.write_jsonl(OUT + "/labels.jsonl", [dict(id=i, split="val" if sha(i) in val_files else "train", source=src.get(i), labels=labels[i]) for i in sorted(chosen)], XLIST, f"round {r} labels")
 open(OUT + "/render_list.txt", "w").write("\n".join(sorted(chosen)) + "\n")
 n = lambda k: sum(k in labels[i] for i in chosen)
 FUN = dict(form_labelled_pages=len(form), pages_in_excluded_files=sum(sha(i) in excl for i in form), eligible=len(sel_pool), eligible_with_transcription=len(HT), eligible_with_fields=len(fields),

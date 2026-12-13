@@ -3,7 +3,7 @@ Blind sets: EHRC blind 200, EHBR blind 200, key_ids (200), manifest blind (400),
 Every training-set builder (build_r5/r6/r7, build_train, cycle.build_cls_set, cycle.harvest) loads this list and calls assert_clean(...) on what it selected: a hit raises LeakError (hard stop, no output written).
 Build / refresh:  python -m cycle.exclusion build [--extra ids_or_shas.txt ...]   -> ~/rcr/medgemma/exclusion/exclusion_list.json (ids are file hashes, no PHI; not in git)
 Check ids:        python -m cycle.exclusion check ids.txt"""
-import hashlib, json, os, sys
+import hashlib, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RCR = os.path.expanduser("~/rcr"); DIR = "medgemma/exclusion"; NAME = "exclusion_list.json"
 sha = lambda i: i.rsplit("_", 1)[0]
@@ -47,13 +47,41 @@ def sources(rcr=RCR, extra=()):
     for f in extra:      # one id (sha_page) or bare file sha per line; e.g. the 200-page blind sample of a new hospital
         ids = [l.strip() for l in open(f) if l.strip()]; src("extra:" + os.path.basename(f), [i for i in ids if "_" in i], [i for i in ids if "_" not in i])
     return S, ab
+_HEX = re.compile(r"^[0-9a-f]{12,64}$"); _SYNTH = re.compile(r"^(syn|moz|mozc)\d")
+def refs(x):
+    """Normalise ANY page reference to its candidate FILE sha(s): a str id or a row dict. Handles `<sha64>_<NNNN>`, `<sha[:16]>_<n>` (batch runner pages.jsonl), bare full/short sha, `_pN`, `_plain`, `#x`, 0/1-based pages (file level, so the page index is irrelevant),
+    upper-case, and the row fields sha256 / sha / file. -> (list of lower-case hex candidates, synthetic?). No candidate and not synthetic = unparseable (callers fail closed)."""
+    row = x if isinstance(x, dict) else {"id": x}; c = []
+    for k in ("sha256", "sha", "file"):
+        v = row.get(k)
+        if isinstance(v, str) and _HEX.match(v.strip().lower()): c.append(v.strip().lower())
+    i = str(row.get("id") or row.get("page_id") or "").strip().lower().split("#")[0]
+    if i:
+        t = i.split("_")[0]
+        if _HEX.match(t): c.append(t)
+    syn = bool(i) and bool(_SYNTH.match(i)) and not c
+    return c, syn
 class Excl:
-    def __init__(self, pages, files, meta=None): self.pages, self.files, self.meta = set(pages), set(files), meta or {}
-    def hit(self, i): return i in self.pages or sha(i) in self.files
-    def hits(self, ids): return sorted(i for i in ids if self.hit(i))
+    def __init__(self, pages, files, meta=None):
+        self.pages, self.files, self.meta = set(pages), set(files), meta or {}; self._pre = None
+    def _file_hit(self, h):
+        if len(h) == 64: return h in self.files
+        if self._pre is None: self._pre = {f[:12] for f in self.files}
+        return h[:12] in self._pre and any(f.startswith(h) for f in self.files)     # short sha prefix: any excluded file sharing it
+    def hit(self, i):
+        """True = excluded OR not provably clean (unparseable reference: fail closed). Accepts an id string or a row dict."""
+        c, syn = refs(i)
+        if syn: return False
+        if not c: return True
+        sid = i if isinstance(i, str) else str(i.get("id") or "")
+        return sid in self.pages or any(self._file_hit(h) for h in c)
+    def hits(self, ids): return sorted((i if isinstance(i, str) else str(i.get("id"))) for i in ids if self.hit(i))
+    def to_json(self): return dict(pages=sorted(self.pages), files=sorted(self.files))
+    @classmethod
+    def from_json(cls, d): return cls(d["pages"], d["files"])
 def build(rcr=RCR, extra=(), write=True):
-    S, ab = sources(rcr, extra); pages = set().union(*[p for p, _ in S.values()]) if S else set(); files = {sha(i) for i in pages}.union(*[f for _, f in S.values()]) if S else set()
-    meta = dict(version=1, pages=len(pages), files=len(files), absent_sources=ab, by_source={k: dict(pages=len(p), files=len({sha(i) for i in p} | f)) for k, (p, f) in S.items()})
+    S, ab = sources(rcr, extra); pages = set().union(*[p for p, _ in S.values()]) if S else set(); files = {h for i in pages for h in refs(i)[0]}.union(*[f for _, f in S.values()]) if S else set()
+    meta = dict(version=1, pages=len(pages), files=len(files), absent_sources=ab, by_source={k: dict(pages=len(p), files=len({h for i in p for h in refs(i)[0]} | f)) for k, (p, f) in S.items()})
     body = dict(meta=meta, pages=sorted(pages), files=sorted(files)); meta["sha256"] = hashlib.sha256(json.dumps([body["pages"], body["files"]]).encode()).hexdigest()
     if write:
         d = f"{rcr}/{DIR}"; os.makedirs(d, exist_ok=True); json.dump(body, open(f"{d}/{NAME}", "w"), indent=0)
@@ -67,6 +95,13 @@ def assert_clean(ids, ex, what="training set"):
     bad = ex.hits(ids)
     if bad: raise LeakError(f"{len(bad)} excluded (blind/eval) pages reached the {what}, e.g. {bad[:3]}")
     return len(ex.pages), len(ex.files)
+def write_jsonl(path, rows, ex, what="training set"):
+    """THE ONLY way a train/val/eval-training jsonl is written: assert_clean on the final rows (whole rows, so sha256/file fields count), then write. Nothing is written when it raises."""
+    rows = list(rows); assert_clean(rows, ex, what + " " + os.path.basename(path))
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True); tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    os.replace(tmp, path); return len(rows)
 if __name__ == "__main__":
     if sys.argv[1] == "build":
         ex = build(extra=[a for a in sys.argv[2:] if a != "--extra"]); print(json.dumps(ex.meta, indent=1))

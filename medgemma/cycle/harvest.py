@@ -37,8 +37,8 @@ def trust_of(r, min_agreement=1.0):
 def harvest(pipeline_files, review_files=(), new_form_files=(), exclude_files=(), min_agreement=1.0, vocab=None, rcr=C.RCR, blank_run_files=(), min_blank_votes=2):
     from cycle import exclusion as XL
     vocab = set(vocab or C.codes()); XLIST = XL.load(rcr, extra=tuple(exclude_files)); ex = XLIST.files; bl = XLIST.pages; rows = {}; rej = collections.Counter()
-    def ok(i, fc):
-        if i in bl or C.sha(i) in ex: rej["excluded_file_or_blind"] += 1; return False
+    def ok(i, fc, row=None):
+        if i in bl or XLIST.hit(row if row else i): rej["excluded_file_or_blind"] += 1; return False
         if fc not in vocab or fc == "UNSURE": rej["code_not_in_catalogue"] += 1; return False
         return True
     for f in pipeline_files:
@@ -46,13 +46,13 @@ def harvest(pipeline_files, review_files=(), new_form_files=(), exclude_files=()
             i = r.get("id") or r.get("page_id"); fc = r.get("form_code"); t = trust_of(r, min_agreement)
             if not i or not fc: continue
             if not t: rej["not_trusted_" + str(r.get("decided_by"))] += 1; continue
-            if ok(i, fc): rows[i] = dict(id=i, form_code=fc, blank=(False if r.get("blank") is False else r.get("blank")), title_text=r.get("title_text"), trust=t, source=os.path.basename(f))
+            if ok(i, fc, r): rows[i] = dict(id=i, form_code=fc, blank=(False if r.get("blank") is False else r.get("blank")), title_text=r.get("title_text"), trust=t, source=os.path.basename(f))
     over = 0; nbv = 0
     for f in review_files:
         for r in review_rows(f):
             i = r["id"]; fc = r.get("form_code")
             if r["decision"] == "reject" or not fc: rej["review_rejected_or_empty"] += 1; continue
-            if ok(i, fc):
+            if ok(i, fc, r):
                 over += i in rows and rows[i]["trust"] != "review" and rows[i]["form_code"] != fc
                 rows[i] = dict(id=i, form_code=fc, blank=(fc == BLANK) or (rows.get(i, {}).get("blank") if rows.get(i, {}).get("form_code") == fc else None), title_text=rows.get(i, {}).get("title_text"), trust="review", source=os.path.basename(f))
     votes = blank_votes(blank_run_files)
@@ -63,7 +63,7 @@ def harvest(pipeline_files, review_files=(), new_form_files=(), exclude_files=()
     for f in new_form_files:
         for r in C.J(f):
             i = r.get("id"); fc = r.get("form_code")
-            if i and fc and ok(i, fc): rows[i] = dict(id=i, form_code=fc, blank=r.get("blank"), title_text=r.get("title_text"), trust="new_form", source=os.path.basename(f))
+            if i and fc and ok(i, fc, r): rows[i] = dict(id=i, form_code=fc, blank=r.get("blank"), title_text=r.get("title_text"), trust="new_form", source=os.path.basename(f))
     S = dict(trusted=len(rows), blank_true=sum(r.get("blank") is True for r in rows.values()), blank_false=sum(r.get("blank") is False for r in rows.values()), blank_votes_used=nbv, blank_voted_pages=len(votes), by_trust=dict(collections.Counter(r["trust"] for r in rows.values())), codes=len({r["form_code"] for r in rows.values()}), review_overrode_pipeline=over,
              rejected=dict(rej), excluded_files=len(ex), excluded_pages=len(bl), min_agreement=min_agreement)
     return rows, S
@@ -71,6 +71,5 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--pipeline", nargs="+", required=True); ap.add_argument("--review", nargs="*", default=[]); ap.add_argument("--new-forms", nargs="*", default=[])
     ap.add_argument("--exclude", nargs="*", default=[]); ap.add_argument("--blank-runs", nargs="*", default=[]); ap.add_argument("--min-blank-votes", type=int, default=2); ap.add_argument("--min-agreement", type=float, default=1.0); ap.add_argument("--out", required=True); a = ap.parse_args()
     rows, S = harvest(a.pipeline, a.review, a.new_forms, a.exclude, a.min_agreement, blank_run_files=a.blank_runs, min_blank_votes=a.min_blank_votes)
-    with open(a.out, "w") as f:
-        for r in rows.values(): f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    from cycle import exclusion as XL; XL.write_jsonl(a.out, rows.values(), XL.load(extra=tuple(a.exclude)), "harvested trusted set")
     json.dump(S, open(a.out + ".summary.json", "w"), indent=1); print(json.dumps(S))

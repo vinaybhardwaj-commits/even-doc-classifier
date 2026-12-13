@@ -98,8 +98,7 @@ for c, v in by.items():
     for i in [x for x in v if x not in chosen][:need]: chosen.add(i)
 XL.assert_clean(chosen, XLIST, "round 5 training set")
 files = sorted({sha(i) for i in chosen}); rnd.shuffle(files); val_files = set(files[:150])
-with open(OUT + "/labels.jsonl", "w") as f:
-    for i in sorted(chosen): f.write(json.dumps(dict(id=i, split="val" if sha(i) in val_files else "train", source=src.get(i), labels=labels[i]), ensure_ascii=False) + "\n")
+XL.write_jsonl(OUT + "/labels.jsonl", [dict(id=i, split="val" if sha(i) in val_files else "train", source=src.get(i), labels=labels[i]) for i in sorted(chosen)], XLIST, f"round {r} labels")
 open(OUT + "/render_list.txt", "w").write("\n".join(sorted(chosen)) + "\n")
 n = lambda k: sum(k in labels[i] for i in chosen)
 S = dict(pages=len(chosen), val_files=len(val_files), ehrc=sum(src.get(i) == "ehrc" for i in chosen), ehbr=sum(src.get(i) == "ehbr" for i in chosen), form_code=n("form_code"), unsure=sum(labels[i]["form_code"] == "UNSURE" for i in chosen),

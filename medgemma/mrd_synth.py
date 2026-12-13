@@ -6,7 +6,24 @@ app = modal.App("mrd-synth")
 vol = modal.Volume.from_name("mrd-medgemma-data")
 here = os.path.dirname(os.path.abspath(__file__))
 img = (modal.Image.debian_slim(python_version="3.11").apt_install("libfribidi0", "libharfbuzz0b", "libraqm0").pip_install("pillow")
-       .add_local_file(os.path.join(here, "synth_kn.py"), "/app/synth_kn.py"))
+       .add_local_file(os.path.join(here, "synth_kn.py"), "/app/synth_kn.py")
+       .add_local_file(os.path.join(here, "cycle", "exclusion.py"), "/app/exclusion.py"))
+
+# ---- THE guarded writer: every train/val jsonl this file writes goes through _finalize (assert_clean on the FINAL mixed rows, replay rows included, then write). Do not open(...,"w") a train/val file anywhere else.
+def _X():
+    try: from cycle import exclusion as X
+    except ImportError:
+        import sys; sys.path.insert(0, "/app"); import exclusion as X
+    return X
+
+def _excl_json():
+    """local side: the single exclusion list (cycle/exclusion.py), shipped to Modal as an argument"""
+    import sys; sys.path.insert(0, here); return _X().load().to_json()
+
+def _finalize(o, train, val, excl):
+    X = _X(); ex = X.Excl.from_json(excl)
+    X.assert_clean(list(train) + list(val), ex, "assembled set " + o)                     # both files checked before either is written
+    X.write_jsonl(f"{o}/train.jsonl", train, ex, "assembled set"); X.write_jsonl(f"{o}/val.jsonl", val, ex, "assembled set")
 
 @app.function(image=img, volumes={"/data": vol}, cpu=2, timeout=3000, max_containers=64)
 def render(start: int, n: int, seed: int, out: str):
@@ -27,7 +44,7 @@ def main(out: str = "v4syn", total: int = 20000, chunk: int = 250, seed: int = 1
 
 # ---- assemble round-4 set /data/v4 from v3 (replay + all Kannada), synthetic printed, Mozhi
 @app.function(image=img, volumes={"/data": vol}, cpu=4, memory=8192, timeout=3000)
-def assemble(n_replay: int = 3500, n_syn: int = 8000, n_moz_pages: int = 3000, n_moz_crops: int = 1500, out: str = "v4"):
+def assemble(excl: dict, n_replay: int = 3500, n_syn: int = 8000, n_moz_pages: int = 3000, n_moz_crops: int = 1500, out: str = "v4"):
     import json, random, shutil, os, glob
     rnd = random.Random(4); o = f"/data/{out}"; os.makedirs(o + "/imgs", exist_ok=True)
     v3 = [json.loads(l) for l in open("/data/v3/train.jsonl")]
@@ -44,10 +61,8 @@ def assemble(n_replay: int = 3500, n_syn: int = 8000, n_moz_pages: int = 3000, n
     mz = mp[:n_moz_pages] + mc[:n_moz_crops]
     for r in mz: shutil.copy(f"/data/v4moz/imgs/{r['image']}", f"{o}/imgs/{r['image']}")
     rows = kn + rep + syn + mz; rnd.shuffle(rows)
-    with open(f"{o}/train.jsonl", "w") as f:
-        for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    shutil.copy("/data/v3/val.jsonl", f"{o}/val.jsonl")
-    for r in [json.loads(l) for l in open(f"{o}/val.jsonl")]:
+    v3val = [json.loads(l) for l in open("/data/v3/val.jsonl")]; _finalize(o, rows, v3val, excl)
+    for r in v3val:
         p = f"/data/v3/imgs/{r['image']}"
         if os.path.exists(p) and not os.path.exists(f"{o}/imgs/{r['image']}"): shutil.copy(p, f"{o}/imgs/{r['image']}")
     vol.commit()
@@ -55,7 +70,7 @@ def assemble(n_replay: int = 3500, n_syn: int = 8000, n_moz_pages: int = 3000, n
 
 @app.local_entrypoint()
 def build():
-    print(assemble.remote())
+    print(assemble.remote(_excl_json()))
 
 
 # ---- round 5: multi-task page JSON set /data/r5 (labels from t4 /data/r5/sel.jsonl, page images already rendered to /data/r5/imgs)
@@ -79,7 +94,7 @@ def segs_for(L):
     return S
 
 @app.function(image=img, volumes={"/data": vol}, cpu=4, memory=16384, timeout=3000)
-def assemble_r5(n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 800, out: str = "r5"):
+def assemble_r5(excl: dict, n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 800, out: str = "r5"):
     import json, random, shutil, os
     rnd = random.Random(55); o = f"/data/{out}"; os.makedirs(o + "/imgs", exist_ok=True)
     tr, va = [], []
@@ -101,15 +116,13 @@ def assemble_r5(n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 8
         S = segs_for({"transcription": r["target"]})
         tr.append(dict(id=r["id"], image=r["image"], system=R5_SYSTEM, user="Process this page.", target="".join(t for t, _ in S), segments=S, stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
     rnd.shuffle(tr)
-    for name, rows in (("train", tr), ("val", va)):
-        with open(f"{o}/{name}.jsonl", "w") as f:
-            for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    _finalize(o, tr, va, excl)
     vol.commit()
     return dict(train=len(tr), val=len(va), kannada=len(kn), page_rows=len(tr) - len(kn))
 
 @app.local_entrypoint()
 def build_r5():
-    print(assemble_r5.remote())
+    print(assemble_r5.remote(_excl_json()))
 
 
 # ---- round 6: dual-mode set /data/r6 (page_v1 rows + plain-prompt read rows), transcription loss weight, fail-loud on missing images
@@ -130,7 +143,7 @@ def segs_for6(L, tw=3.0):
     return S
 
 @app.function(image=img, volumes={"/data": vol}, cpu=4, memory=16384, timeout=3000)
-def assemble_r6(n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 800, plain_frac: float = 0.15, tw: float = 3.0, out: str = "r6"):
+def assemble_r6(excl: dict, n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 800, plain_frac: float = 0.15, tw: float = 3.0, out: str = "r6"):
     import json, random, shutil, os
     rnd = random.Random(66); o = f"/data/{out}"
     tr, va, missing = [], [], []
@@ -158,15 +171,13 @@ def assemble_r6(n_syn: int = 3000, n_moz_pages: int = 1500, n_moz_crops: int = 8
         tr.append(dict(id=r["id"], image=r["image"], system=R5_SYSTEM, user="Process this page.", target="".join(t for t, _ in S), segments=S, stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
         tr.append(dict(id=r["id"] + "_plain", image=r["image"], system=sys0, user=user0, target=r["target"], stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn")) if rnd.random() < 0.5 else None
     rnd.shuffle(tr)
-    for name, rows in (("train", tr), ("val", va)):
-        with open(f"{o}/{name}.jsonl", "w") as f:
-            for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    _finalize(o, tr, va, excl)
     vol.commit()
     return dict(train=len(tr), val=len(va), kannada=len(kn), plain_rows=sum(r["id"].endswith("_plain") for r in tr), page_rows=sum(r["user"] == "Process this page." and r["source"] != "kn" for r in tr), missing=0)
 
 @app.local_entrypoint()
 def build_r6():
-    print(assemble_r6.remote())
+    print(assemble_r6.remote(_excl_json()))
 
 
 # ---- round 7: page_v1 rows with the code list in the system prompt, transcription x3 on Opus-teacher pages only, `fields` never trained/shown as null, plain extraction rows kept
@@ -189,7 +200,7 @@ def segs_for7(L, tw=3.0):
     return S
 
 @app.function(image=img, volumes={"/data": vol}, cpu=4, memory=16384, timeout=3000)
-def assemble_r7(codes_csv: str, n_ext: int = 2000, n_syn: int = 600, n_moz_pages: int = 400, n_moz_crops: int = 300, plain_frac: float = 0.15, tw: float = 3.0, out: str = "r7"):
+def assemble_r7(codes_csv: str, excl: dict, n_ext: int = 2000, n_syn: int = 600, n_moz_pages: int = 400, n_moz_crops: int = 300, plain_frac: float = 0.15, tw: float = 3.0, out: str = "r7"):
     import json, random, shutil, os, collections
     rnd = random.Random(77); o = f"/data/{out}"; os.makedirs(o + "/imgs", exist_ok=True); SYS7 = r7_system(codes_csv)
     tr, va, missing = [], [], []
@@ -224,9 +235,7 @@ def assemble_r7(codes_csv: str, n_ext: int = 2000, n_syn: int = 600, n_moz_pages
         if rnd.random() < 0.5: tr.append(dict(id=r["id"] + "_plain", image="../../v4/imgs/" + r["image"], system=sys0, user=user0, target=r["target"], stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
     if missing: raise RuntimeError(f"{len(missing)} images missing, e.g. {missing[:3]}")
     rnd.shuffle(tr)
-    for name, rows in (("train", tr), ("val", va)):
-        with open(f"{o}/{name}.jsonl", "w") as f:
-            for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    _finalize(o, tr, va, excl)
     vol.commit()
     return dict(train=len(tr), val=len(va), kannada=len(kn), ext_rows=len(take), plain_rows=sum(r["id"].endswith("_plain") for r in tr), page_rows=sum(r["system"] == SYS7 and r["source"] != "kn" for r in tr), missing=0)
 
@@ -234,7 +243,7 @@ def assemble_r7(codes_csv: str, n_ext: int = 2000, n_syn: int = 600, n_moz_pages
 def build_r7():
     import json
     codes = ",".join(json.load(open(os.path.join(here, "schema/page_v1.json")))["properties"]["form_code"]["enum"])
-    print(assemble_r7.remote(codes))
+    print(assemble_r7.remote(codes, _excl_json()))
 
 # ---- classifier-only cycle (TRAINING-CYCLE.md): verify a build_cls_set output uploaded to /data/<out>/{train,val}.jsonl (images referenced as ../../<dir>/<id>.jpg) before training
 @app.function(image=img, volumes={"/data": vol}, cpu=2, memory=4096, timeout=1800)

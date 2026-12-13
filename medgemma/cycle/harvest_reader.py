@@ -11,26 +11,25 @@ def script_of(text):
     kn = bool(re.search("[ಀ-೿]", text or "")); en = bool(re.search("[A-Za-z]{3}", text or "")); return "bilingual" if kn and en else ("kannada" if kn else "english")
 def harvest_reader(read_files, correction_files=(), rcr=C.RCR, exclude_files=()):
     ex = XL.load(rcr, extra=tuple(exclude_files)); rows = {}; rej = collections.Counter()
-    def ok(i):
+    def ok(i, row=None):
         if not i: rej["no_id"] += 1; return False
-        if ex.hit(i): rej["excluded_blind_page_or_file"] += 1; return False
+        if ex.hit(row if row else i): rej["excluded_blind_page_or_file"] += 1; return False
         return True
     for f in read_files:
         for r in C.J(f):
             i = r.get("id") or r.get("page_id"); eng = str(r.get("engine") or r.get("model") or ""); tx = r.get("transcription") or r.get("text")
             if not OPUS.search(eng): rej["not_opus:" + (eng.split("-")[0] or "none")[:12]] += 1; continue
             if not tx: rej["no_transcription"] += 1; continue
-            if ok(i) and rows.get(i, {}).get("trust") != "review_correction":
+            if ok(i, r) and rows.get(i, {}).get("trust") != "review_correction":
                 adj = bool(r.get("adjudicated") or r.get("second_read_agreed")); rows[i] = dict(id=i, engine=eng, trust="opus_adjudicated" if adj else "opus_single_read", has_fields=bool(r.get("fields")), has_identity=bool(r.get("identity")), script=script_of(tx), source=os.path.basename(f))
     for f in correction_files:
         for r in C.J(f):
             i = r.get("id") or r.get("page_id"); tx = r.get("transcription") or r.get("text")
-            if ok(i) and (tx or r.get("fields")): rows[i] = dict(id=i, engine="human_review", trust="review_correction", has_fields=bool(r.get("fields")), has_identity=bool(r.get("identity")), script=script_of(tx), source=os.path.basename(f))
+            if ok(i, r) and (tx or r.get("fields")): rows[i] = dict(id=i, engine="human_review", trust="review_correction", has_fields=bool(r.get("fields")), has_identity=bool(r.get("identity")), script=script_of(tx), source=os.path.basename(f))
     S = dict(pages=len(rows), by_trust=dict(collections.Counter(r["trust"] for r in rows.values())), by_script=dict(collections.Counter(r["script"] for r in rows.values())), with_fields=sum(r["has_fields"] for r in rows.values()), rejected=dict(rej), excluded_pages=len(ex.pages), excluded_files=len(ex.files))
     return rows, S
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--reads", nargs="+", required=True); ap.add_argument("--review-corrections", nargs="*", default=[]); ap.add_argument("--exclude", nargs="*", default=[]); ap.add_argument("--out", required=True); a = ap.parse_args()
     rows, S = harvest_reader(a.reads, a.review_corrections, exclude_files=a.exclude)
-    with open(a.out, "w") as f:
-        for r in rows.values(): f.write(json.dumps(r) + "\n")
+    XL.write_jsonl(a.out, rows.values(), XL.load(extra=tuple(a.exclude)), "reader harvest set")
     json.dump(S, open(a.out + ".summary.json", "w"), indent=1); print(json.dumps(S))
