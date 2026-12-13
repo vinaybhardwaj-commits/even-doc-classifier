@@ -198,9 +198,8 @@ def assemble_r7(codes_csv: str, n_ext: int = 2000, n_syn: int = 600, n_moz_pages
     for l in open(f"{o}/sel.jsonl"):
         r = json.loads(l); i = r["id"]; src = f"/data/r6/imgs/{i}.jpg"
         if not os.path.exists(src): missing.append(i); continue
-        if not os.path.exists(f"{o}/imgs/{i}.jpg"): shutil.copy(src, f"{o}/imgs/{i}.jpg")
         S = segs_for7(r["labels"], tw)
-        base = dict(image=f"{i}.jpg", stratum=r["labels"]["form_code"], file=i.rsplit("_", 1)[0], source=r.get("source"))
+        base = dict(image=f"../../r6/imgs/{i}.jpg", stratum=r["labels"]["form_code"], file=i.rsplit("_", 1)[0], source=r.get("source"))
         rows = [dict(base, id=i, system=SYS7, user="Process this page.", target="".join(t for t, _ in S), segments=S)]
         if "transcription" in r["labels"] and rnd.random() < plain_frac: rows.append(dict(base, id=i + "_plain", system=sys0, user=user0, target=r["labels"]["transcription"]))
         (va if r["split"] == "val" else tr).extend(rows)
@@ -212,19 +211,18 @@ def assemble_r7(codes_csv: str, n_ext: int = 2000, n_syn: int = 600, n_moz_pages
     for c, q in (("LAB_REPORT", 0.28), ("PRESCRIPTION", 0.28)): rnd.shuffle(by[c]); take += by[c][:int(n_ext * q)]
     rest = [r for c, v in by.items() if c not in ("DISCHARGE_SUMMARY", "LAB_REPORT", "PRESCRIPTION") for r in v]; rnd.shuffle(rest); take += rest[:max(0, n_ext - len(take))]
     for r in take:
-        dst = f"{o}/imgs/{r['image']}"
-        if not os.path.exists(dst): shutil.copy(f"/data/v3/imgs/{r['image']}", dst)
-        tr.append(dict(id=r["id"], image=r["image"], system=r["system"], user=r["user"], target=r["target"], stratum="extract_" + r["cls"], file=r.get("file") or "v3", source="v3x"))
+        if not os.path.exists(f"/data/v3/imgs/{r['image']}"): missing.append(r["id"])
+        tr.append(dict(id=r["id"], image="../../v3/imgs/" + r["image"], system=r["system"], user=r["user"], target=r["target"], stratum="extract_" + r["cls"], file=r.get("file") or "v3", source="v3x"))
     real = [r for r in v4 if r.get("stratum") == "kannada"]; syn = [r for r in v4 if r["id"].startswith("syn")]
     mp = [r for r in v4 if r.get("stratum") == "kannada_moz"]; mc = [r for r in v4 if r.get("stratum") == "kannada_moz_crop"]
     for g in (syn, mp, mc): rnd.shuffle(g)
     kn = real + syn[:n_syn] + mp[:n_moz_pages] + mc[:n_moz_crops]
     for r in kn:
-        dst = f"{o}/imgs/{r['image']}"
-        if not os.path.exists(dst): shutil.copy(f"/data/v4/imgs/{r['image']}", dst)
+        if not os.path.exists(f"/data/v4/imgs/{r['image']}"): missing.append(r["id"])
         S = segs_for7({"transcription": r["target"], "label_rank": 3}, tw)
-        tr.append(dict(id=r["id"], image=r["image"], system=SYS7, user="Process this page.", target="".join(t for t, _ in S), segments=S, stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
-        if rnd.random() < 0.5: tr.append(dict(id=r["id"] + "_plain", image=r["image"], system=sys0, user=user0, target=r["target"], stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
+        tr.append(dict(id=r["id"], image="../../v4/imgs/" + r["image"], system=SYS7, user="Process this page.", target="".join(t for t, _ in S), segments=S, stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
+        if rnd.random() < 0.5: tr.append(dict(id=r["id"] + "_plain", image="../../v4/imgs/" + r["image"], system=sys0, user=user0, target=r["target"], stratum=r.get("stratum") or "kannada_synth", file=r.get("file") or "synth", source="kn"))
+    if missing: raise RuntimeError(f"{len(missing)} images missing, e.g. {missing[:3]}")
     rnd.shuffle(tr)
     for name, rows in (("train", tr), ("val", va)):
         with open(f"{o}/{name}.jsonl", "w") as f:
