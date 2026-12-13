@@ -51,3 +51,13 @@ Rule outcome: discharge dates miss 0.85 -> launch round 7 (B). A step-A GPU spen
 
 ## Step B launched (13 Dec 2026)
 Rule outcome: discharge dates 0.54 / 0.58 < 0.85, so round 7 trains. Data: build_r7.py (cap 100 + 2*sqrt(n-100) per code instead of 300 + sqrt, because 1,200 steps = 19.2k rows; cap 300 gave 24k pages; 13,311 pages, EHBR 3,267 = frozen round-6 records because the EHBR source files were removed after round 6, 276 EHBR UHIDs restored from the page-level link read; majority vote never triggered), 19,352 train rows = 1,209 steps: 13,059 page_v1 rows (code list in system prompt, transcription x3 only on Opus-teacher pages, `fields` never null), 2,000 plain extraction rows (697 discharge summaries), 2,618 plain read rows, 1,675 Kannada pages + their plain rows. Images are referenced from the r6/v3/v4 volume directories (no copy). Init ft/26b-r6, lr 3e-5, 1 epoch, H100, 24 h timeout, out ft/26b-r7. Eval prompt: MG_R7=1 (same system text).
+
+## Classifier scorecard (re-centred 13 Dec 2026): form type vs the blind Opus truth (student/data/manifest.jsonl blind_truth), `medgemma/score_cls.py`
+Only the 200 `blind_rcr` pages have been run through MedGemma (the other 200, `blind_x`, were not in the eval list and 144 of the 400 blind pages appear in the r5/r6 training sets, all of them in `blind_x`; the 200 evaluated pages have 0 page and 0 file overlap with the r5/r6/r7 sets, so these numbers are clean). UNSURE counts as wrong in "all". Pipeline = the current label on the same pages (its decided_by gives the title-rule split).
+| engine (200 pages) | acc all | UNSURE | acc when answered | untitled pages (104, not decided by title rule): acc / UNSURE | blank recall / precision |
+|---|---|---|---|---|---|
+| current pipeline | 95.0% | 0% | 95.0% | 96.2% / 0% (panel_cheap 44, opus_vote 36, panel_full 24) | 6/11, 6/7 |
+| r5 | 75.5% | 14.0% | 87.8% | 68.3% / 23.1% (88.8% when answered) | 4/11, 4/7 |
+| r6 as served | 60.0% | 28.0% | 83.3% | 43.3% / 47.1% | 5/11, 5/8 |
+| r6 + enum-constrained form_code | 70.5% | 19.0% | 87.0% | 51.9% / 35.6% (80.6% when answered) | 6/11, 6/12 |
+Title-rule pages (96): pipeline 93.8%, r6+constrained 90.6%, r5 83.3%, r6 78.1%. On the untitled pages the pipeline's panel is at 96.2% against MedGemma's 51.9% (80.6% of the 64% it answers). Note the truth is Opus-based and 36 of the 104 untitled pipeline labels came from opus_vote, so the pipeline is not independent of the truth there.
