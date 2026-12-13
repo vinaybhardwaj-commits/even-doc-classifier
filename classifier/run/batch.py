@@ -11,7 +11,7 @@ Layout (bucket = mirror bucket, default clinical-infra-mrd-drive-mirror):
   pipeline/work/<id>/...                       work dir snapshot (everything except fetched source objects)
   pipeline/locks/<id>.json                     one runner per batch
 Reference data (never Metabase): <mirror>/<ref prefix>/ = registry.csv visits.csv uid_map.csv [nomember_map.csv no_even_record.txt dobmob.csv cohort/*.csv MANIFEST.json]; ref/LATEST names the prefix."""
-import argparse, json, os, re, sys, time, traceback, uuid
+import argparse, hashlib, json, os, re, sys, time, traceback, uuid
 from argparse import Namespace
 from .batch_store import LocalStore, GcsStore, StageMarkers, sync_up, sync_down
 from .config import HOSPITALS, read_jsonl, STAGES
@@ -39,10 +39,36 @@ def load_manifest(inbox, batch_id):
     return json.loads(raw)
 
 
-def fetch_objects(inbox, mirror, m, objects_dir, log=print):
-    """-> (rows for the ingest manifest, problems). Source objects: inbox/objects/<sha>.<ext>, else the mirror's objects/<sha>.pdf. Idempotent (existing local files are kept)."""
+def safe_name(n):
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename((n or "").replace("\\", "/"))).strip("._")[:80] or "file"
+
+
+def object_rel(m, f):
+    """Unique, stable per-object key: <hospital name>/<batch>/<sha256[:12]>_<safe upload name>. Two different files that share an upload name never collapse into one resolver file, and the
+    upload name / folder is never evidence (the operator only defines a batch). The folder is the batch folder, so folder-family stays off. An upload manifest's own `rel` is ignored (tests may opt in)."""
+    return f"{HOSPITALS[m['_hospital']]['name']}/{m['batch_id']}/{f['sha256'][:12]}_{safe_name(f.get('original_name') or f['sha256'])}"
+
+
+def fileset_digest(m):
+    return hashlib.sha256("\n".join(sorted(f["sha256"] for f in m.get("files", []) if f.get("status") in PROCESSABLE and f.get("sha256"))).encode()).hexdigest()[:16]
+
+
+def _download(store, key, dest, sleep, tries=3, backoff=2.0):
+    """-> True (downloaded) / False (not in this store). A missing object is final; any other error (transient GCS) is retried with back-off, then raised."""
+    for k in range(tries):
+        try: store.download(key, dest); return True
+        except FileNotFoundError: return False
+        except Exception as e:
+            if os.path.isfile(dest + ".part"): os.remove(dest + ".part")
+            if type(e).__name__ == "NotFound": return False
+            if k + 1 == tries: raise
+            sleep(backoff * (3 ** k))
+
+
+def fetch_objects(inbox, mirror, m, objects_dir, log=print, sleep=time.sleep, trust_rel=False):
+    """-> (rows for the ingest manifest, problems). Source objects: inbox/objects/<sha>.<ext>, else the mirror's objects/<sha>.<ext>. Idempotent (existing local files are kept)."""
     os.makedirs(objects_dir, exist_ok=True)
-    hosp = m["_hospital"]; rows, problems, seen = [], [], set()
+    rows, problems, seen = [], [], set()
     for f in m.get("files", []):
         sha, ext = f.get("sha256"), (f.get("ext") or "pdf").lower()
         if f.get("status") not in PROCESSABLE or sha in seen: continue
@@ -50,14 +76,10 @@ def fetch_objects(inbox, mirror, m, objects_dir, log=print):
         if ext not in EXT_KIND: problems.append({"sha256": sha, "stage": "fetch", "error": "unsupported_kind"}); continue
         dest = os.path.join(objects_dir, f"{sha}.{ext}")
         if not os.path.isfile(dest):
-            for store, key in ((inbox, f"inbox/objects/{sha}.{ext}"), (mirror, f"objects/{sha}.{ext}")):
-                try: store.download(key, dest); break
-                except (FileNotFoundError, Exception) as e:
-                    if os.path.isfile(dest + ".part"): os.remove(dest + ".part")
-                    if not isinstance(e, FileNotFoundError) and type(e).__name__ != "NotFound": log(f"fetch {sha[:12]}: {type(e).__name__}")
-            else: problems.append({"sha256": sha, "stage": "fetch", "error": "object_missing"}); continue
-        name = os.path.basename((f.get("original_name") or sha).replace("\\", "/")) or sha
-        rows.append({"rel": f.get("rel") or f"{HOSPITALS[hosp]['name']}/{m['batch_id']}/{name}", "size": os.path.getsize(dest), "kind": EXT_KIND[ext], "sha256": sha, "object": os.path.abspath(dest), "status": "uploaded"})
+            try: got = any(_download(st, key, dest, sleep) for st, key in ((inbox, f"inbox/objects/{sha}.{ext}"), (mirror, f"objects/{sha}.{ext}")))
+            except Exception as e: got = False; log(f"fetch {sha[:12]}: {type(e).__name__} after retries")
+            if not got: problems.append({"sha256": sha, "stage": "fetch", "error": "object_missing"}); continue
+        rows.append({"rel": (f.get("rel") if trust_rel and f.get("rel") else object_rel(m, f)), "size": os.path.getsize(dest), "kind": EXT_KIND[ext], "sha256": sha, "object": os.path.abspath(dest), "status": "uploaded"})
     return rows, problems
 
 
@@ -223,9 +245,12 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
         marks = StageMarkers(mirror, f"pipeline/markers/{batch_id}"); wprefix = f"pipeline/work/{batch_id}/"
         out, objects_dir, ref_dir, filing_dir = (os.path.join(work, x) for x in ("out", "objects", "ref", "filing"))
         for f in a.force: marks.clear_from(f, PIPELINE_STAGES)
+        fs = fileset_digest(m); mk0 = marks.get("ingest")
+        if mk0 and (mk0.get("info") or {}).get("fileset") != fs and "ingest" not in a.force:
+            log("the batch's file set changed since the last run: re-running from ingest"); marks.clear_from("ingest", PIPELINE_STAGES); a.force = ["ingest"] + a.force; summary["fileset_changed"] = True
         if mirror.list(wprefix) and not os.path.isdir(out): log(f"resuming: restoring work dir ({sync_down(mirror, wprefix, out)} files)")
         ref_prefix = fetch_reference(mirror, a.ref_prefix, ref_dir, log); summary["reference_data"] = ref_prefix
-        rows, problems = fetch_objects(inbox, mirror, m, objects_dir, log)
+        rows, problems = fetch_objects(inbox, mirror, m, objects_dir, log, sleep, a.trust_rel)
         summary["files"] = {"in_batch": len(m.get("files", [])), "to_process": len(rows), "problems": problems}
         os.makedirs(os.path.join(work, "source"), exist_ok=True); src = os.path.join(work, "source", "manifest.jsonl")
         with open(src, "w") as f:
@@ -251,6 +276,7 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
                     log(f"== {name} attempt {k + 1}/{attempts} failed: {type(e).__name__}: {str(e)[:200]}")
                     if k + 1 < attempts: sleep(a.backoff * (3 ** k))
                     else: raise
+            if name == "ingest": info = dict(info or {}, fileset=fs)
             if name in ("classify", "read") and isinstance(info, dict): info["shadow"] = shadow_pass(ctx, name, hooks)
             if name == "file": publish_filing(mirror, filing_dir, prefix, log)
             sync_up(mirror, out, wprefix)      # everything except the fetched objects (they live outside out/)
@@ -351,6 +377,7 @@ def parser():
     p.add_argument("--decisions", default=e("DECISIONS", "gs://clinical-infra-mrd-drive-mirror/review/decisions/"), help="human review decisions the resolver reads (dir or gs:// prefix); 'none' = without")
     p.add_argument("--local-root", help="local end-to-end: <root>/inbox and <root>/mirror stand in for the two buckets (no GCS)")
     p.add_argument("--routing", default=e("ROUTING_CONFIG"), help="routing yaml (default: ref/<prefix>/routing.yaml if present, else classifier/run/routing.default.yaml)")
+    p.add_argument("--trust-rel", action="store_true", help="tests only: use the manifest's own `rel` (Drive path) as the object key; production never does")
     p.add_argument("--seed-dir"); p.add_argument("--identity-cache"); p.add_argument("--max-lanes-glob")      # cached model outputs for an offline reproduction run
     return p
 

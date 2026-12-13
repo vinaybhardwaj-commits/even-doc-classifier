@@ -89,7 +89,7 @@ def test_fetch_objects_filters_status_dups_kinds_and_falls_back_to_mirror(tmp_pa
     m = {"batch_id": BID, "_hospital": "EHRC", "files": files}
     rows, problems = B.fetch_objects(inbox, mirror, m, str(tmp_path / "objs"))
     assert sorted(r["sha256"] for r in rows) == [SHA1, SHA2]
-    assert rows[0]["rel"].endswith(f"/{BID}/x.pdf") and os.path.isfile(rows[0]["object"])
+    assert rows[0]["rel"].endswith(f"/{BID}/{SHA1[:12]}_x.pdf") and os.path.isfile(rows[0]["object"])
     assert {(p["sha256"][0], p["error"]) for p in problems} == {("d", "unsupported_kind"), ("e", "object_missing")}
     assert open(os.path.join(str(tmp_path / "objs"), f"{SHA2}.pdf"), "rb").read() == b"%PDF mirror"
 
@@ -206,3 +206,38 @@ def test_aws_profiles_written_private_from_env(tmp_path):
     assert B.ensure_aws_profiles({"AWS_ACCESS_KEY_ID": "AK", "AWS_SECRET_ACCESS_KEY": "SK"}, str(tmp_path)) is True
     p = tmp_path / ".aws" / "credentials"; assert "[page-classifier]" in p.read_text() and "[bedrock]" in p.read_text()
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600 and "profile page-classifier" in (tmp_path / ".aws" / "config").read_text()
+
+
+def test_same_upload_name_gets_distinct_stable_keys_and_manifest_rel_is_ignored(tmp_path):
+    files = [{"sha256": SHA1, "original_name": "scan 001.pdf", "ext": "pdf", "status": "received", "rel": "Drive/Folder/a.pdf"}, {"sha256": SHA2, "original_name": "scan 001.pdf", "ext": "pdf", "status": "received", "rel": "Drive/Folder/a.pdf"}]
+    inbox, mirror = world(tmp_path, files=files); m = {"batch_id": BID, "_hospital": "EHRC", "files": files}
+    rows, _ = B.fetch_objects(inbox, mirror, m, str(tmp_path / "o"))
+    assert len({r["rel"] for r in rows}) == 2 and all("Drive" not in r["rel"] and "_scan_001.pdf" in r["rel"] for r in rows)
+    assert [r["rel"] for r in B.fetch_objects(inbox, mirror, m, str(tmp_path / "o"))[0]] == [r["rel"] for r in rows]       # stable
+    assert [r["rel"] for r in B.fetch_objects(inbox, mirror, m, str(tmp_path / "o"), trust_rel=True)[0]] == ["Drive/Folder/a.pdf"] * 2
+    assert B.safe_name("../../é x/y z.pdf") == "y_z.pdf"
+
+
+def test_transient_download_errors_are_retried_then_object_missing(tmp_path):
+    inbox, mirror = world(tmp_path); real = inbox.download; n = {"c": 0}; sl = []
+    def flaky(key, dest):
+        n["c"] += 1
+        if n["c"] <= 2: raise ConnectionError("503")
+        return real(key, dest)
+    inbox.download = flaky
+    m = {"batch_id": BID, "_hospital": "EHRC", "files": [{"sha256": SHA1, "original_name": "x.pdf", "ext": "pdf", "status": "received"}]}
+    rows, problems = B.fetch_objects(inbox, mirror, m, str(tmp_path / "o"), sleep=sl.append)
+    assert len(rows) == 1 and not problems and sl == [2.0, 6.0]
+    inbox.download = lambda k, d: (_ for _ in ()).throw(ConnectionError("down"))
+    rows, problems = B.fetch_objects(inbox, mirror, m, str(tmp_path / "o2"), sleep=lambda s: None)
+    assert not rows and problems[0]["error"] == "object_missing"
+
+
+def test_changed_file_set_reruns_from_ingest(tmp_path):
+    inbox, mirror = world(tmp_path); calls = Calls(); go(tmp_path, calls, inbox, mirror)
+    assert all(v == 1 for v in calls.values())
+    go(tmp_path, calls, inbox, mirror); assert all(v == 1 for v in calls.values())          # same set: skipped
+    m = json.loads(inbox.get(f"inbox/batches/{BID}/manifest.json")); m["files"].append({"sha256": "d" * 64, "original_name": "n.pdf", "ext": "pdf", "status": "received"})
+    inbox.put(f"inbox/batches/{BID}/manifest.json", json.dumps(m)); inbox.put(f"inbox/objects/{'d' * 64}.pdf", b"%PDF new")
+    rc, s = go(tmp_path, calls, inbox, mirror)
+    assert rc == 0 and s["fileset_changed"] and all(v == 2 for v in calls.values()) and s["files"]["to_process"] == 3
