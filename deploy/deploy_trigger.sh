@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start `mrd-pipeline` when mrd-intake finishes a batch. NOT run by the build agent.
-# Intake writes filed/summaries/<batch_id>.json (inbox bucket) as its LAST step, so that object is the "batch ready" marker: no change to even-mrd is needed.
+# Intake writes filed/summaries/<batch_id>.json (inbox bucket) as its LAST step, so that object is the "batch ready" marker: no change to intake is needed.
 # Eventarc cannot target a Cloud Run job directly, so: GCS object finalized -> Eventarc -> Workflows (deploy/pipeline_trigger_workflow.yaml) -> Cloud Run Admin API jobs.run.
 # A re-run of intake rewrites the summary and starts the pipeline again; the runner's lock and stage markers make that safe (done stages are skipped).
 # PRINT_ONLY=1 prints the commands.  IAM roles: docs/PIPELINE-PROD.md.

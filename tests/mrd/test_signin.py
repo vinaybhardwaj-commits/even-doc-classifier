@@ -5,11 +5,11 @@ import pytest
 from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
-from common.store import MemoryStore
+from mrdcommon.store import MemoryStore
 from upload.app import create_app
 from upload.fake_google import FakeGoogle
 from upload import auth as A
-from tests.conftest import allow, hdr
+from tests.mrd.conftest import allow, hdr
 
 STAFF, VENDOR = "staff@even.in", "vendor@gmail.test"
 J = 'test-jwt-secret-0123456789-abcdefghijklmnop'
@@ -460,7 +460,7 @@ def test_r1_jwt_secret_needs_32_bytes():                                        
 
 
 def test_g1_busy_message_flag_note_and_page_retry(env):
-    from tests.test_units import _two_batches
+    from tests.mrd.test_units import _two_batches
     c, fg, store, now, app = env
     data = b"%PDF-1.4 busy"; sha = __import__("hashlib").sha256(data).hexdigest()
     a, b = _two_batches(store, data)

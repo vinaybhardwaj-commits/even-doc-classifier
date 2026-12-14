@@ -5,15 +5,15 @@ import pytest
 from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
-from common.store import MemoryStore
+from mrdcommon.store import MemoryStore
 from upload.app import create_app, CSP
 from upload.fake_google import FakeGoogle
 from upload import auth as A
-from tests.conftest import allow
+from tests.mrd.conftest import allow
 
 STAFF, VENDOR = "staff@even.in", "vendor@gmail.test"
 ORIGIN = "https://svc.example.test"
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 USERS = [{"email": STAFF, "role": "scanner", "site": "EHRC"},
          {"email": VENDOR, "role": "scanner", "site": "EHRC", "external": True},
          {"email": "admin@even.in", "role": "admin", "site": "EHRC"}]
@@ -279,7 +279,7 @@ def test_allowlist_read_failure_fails_closed():
     e = Env(store=Broken())
     r = e.post(e.fg.token(VENDOR, nonce=e.nonce()))
     assert r.status_code >= 400 and not ok(r)
-    from tests.conftest import hdr
+    from tests.mrd.conftest import hdr
     e.c.cookies.clear(); assert e.c.get("/api/me", headers=hdr(VENDOR)).status_code >= 400
 
 
@@ -309,7 +309,7 @@ def test_no_code_flow_routes_or_client_secret(e):
     for p in ("/auth/google/start", "/auth/google/callback", "/auth/google/start?who=staff"):
         assert e.c.get(p).status_code in (404, 405)
     out = subprocess.run(["grep", "-rniE", "client_secret|GOOGLE_OAUTH_CLIENT_SECRET|oauth2/v2/token|oauth2.googleapis.com/token",
-                          "upload", "deploy", "common"], cwd=ROOT, capture_output=True, text=True).stdout
+                          "upload", "deploy", "mrdcommon"], cwd=ROOT, capture_output=True, text=True).stdout
     assert out == "", out
 
 

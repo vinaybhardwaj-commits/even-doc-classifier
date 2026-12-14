@@ -1,6 +1,6 @@
 import json
-from tests.conftest import hdr, make_pdf, H
-from common.store import MemoryStore
+from tests.mrd.conftest import hdr, make_pdf, H
+from mrdcommon.store import MemoryStore
 
 RV, SC = "rev@example.test", "scan@example.test"
 SHA = "a" * 64

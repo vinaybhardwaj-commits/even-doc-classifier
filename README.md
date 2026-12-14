@@ -1,8 +1,26 @@
 # even-doc-classifier
 
-Universal classifier for Even patient documents: every uploaded file in Firestore (`all_documents`, about 2.6M) and every scanned paper page (EHRC MRD, 43,601 pages so far) gets one class from the Even document lexicon.
+The single repo for the BioArtefact classifier and the EHRC MRD scanned-records pipeline. Every uploaded file in Firestore (`all_documents`, about 2.6M) and every scanned paper page (EHRC MRD, 43,601 pages so far) gets one class from the Even document lexicon; scanned records are mirrored from Drive, uploaded through the MRD upload tool, classified, linked to a patient and filed.
 
 Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may see documents: Vertex Gemini (clinical-infra, asia-south1) and AWS Bedrock Claude/Qwen (profile `bedrock`).
+
+**One repo since 14 Dec 2026:** `even-mrd` was merged in with its full history (its main was 597609c); `even-mrd` is archived and points here. Its files kept their paths, so `git log -- <path>` works across both histories.
+
+## Layout
+| Path | What | Runs as |
+| --- | --- | --- |
+| `classifier/` | Page classification, readers, patient-link resolver, filing, one-command pipeline (`python -m classifier.run`) | Cloud Run job `mrd-pipeline` (`Dockerfile`, `deploy/deploy_pipeline.sh`, `deploy/mrd-pipeline.job.yaml`), started by Eventarc -> Workflows (`deploy/deploy_trigger.sh`, `deploy/pipeline_trigger_workflow.yaml`) |
+| `upload/` | MRD upload tool: Google sign-in, batches, `/review` screen | Cloud Run service `mrd-upload` (`upload/Dockerfile`, `deploy/deploy.sh`) |
+| `intake/` | Intake: render, segment, classify (vendored classifier copy in `intake/vendor/`, pinned by `intake/vendor/COMMIT`), file | Cloud Run job `mrd-intake` (`intake/Dockerfile`, `deploy/deploy.sh`) |
+| `mrdcommon/` | GCS / in-memory store shared by `upload` and `intake` (was `common/` in even-mrd) | inside both images |
+| `mrd/` | Drive mirror (`mirror.py`), Drive sweeper (`drive_sweep.py`), vendor labels, baseline eval, v2 page classifier job (`mrd/job/`) | sweeper: launchd on the hospital Mac (`deploy/sweep_launchd.plist.tmpl`, `docs/DRIVE-SWEEP-RUNBOOK.md`); `classify-v2` image (`mrd/job/cloudbuild.yaml`) |
+| `taxonomy/` | Lexicon, 78-code document-type taxonomy, form catalogue v1.4, form guide, linking rubric | data |
+| `deploy/` | All deploy scripts (`deploy.sh` + `bucket.sh` for upload/intake, `deploy_pipeline.sh` + `deploy_trigger.sh` for the pipeline) | |
+| `docs/` | Pipeline, filing contract, upload-tool spec and runbook, Drive-sweep runbook, hospital notes | |
+| `tests/` | Classifier and pipeline tests; `tests/mrd/` holds the upload, intake, deploy and sweeper tests | `python -m pytest -q` |
+| `batch/`, `results/`, `sql/` | One-off batch scripts, dated results, Metabase SQL | |
+
+Redeploy from this repo (run from the repo root, `clinical-infra`, asia-south1): upload + intake `GOOGLE_OAUTH_CLIENT_ID=<id> SERVICE_ORIGINS=<url> deploy/deploy.sh`; pipeline job `deploy/deploy_pipeline.sh`; trigger `deploy/deploy_trigger.sh`; classify-v2 image `gcloud builds submit . --config mrd/job/cloudbuild.yaml --project clinical-infra --region asia-south1`.
 
 ## Lexicon
 | File | What |
@@ -27,7 +45,7 @@ Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may s
 - EHRC paper, 43,601 pages: about 95.6% right when filed automatically (title rule 97%, agreed readers 85% on untitled pages), Opus decides the 2.6% where readers disagree.
 - Uploads, 1,404 sampled files: the two readers agree on 92.8%; where they agree they are right 98% of the time; stored Firestore types are right 79% by volume.
 
-Split out of `even-mrd` (last shared commit d15623d), which keeps the Drive mirror, filing and upload-tool code.
+Split out of `even-mrd` on 9 Dec 2026 (from d15623d) and merged back with it on 14 Dec 2026. The frozen classifier copies even-mrd kept under `mrd/` were dropped in the merge; `classifier/` is the only copy.
 
 ## Patient-link resolver (`classifier/resolver`)
 `python -m classifier.resolver run-batch --files f.jsonl --identity id.jsonl --registry reg.csv --visits visits.csv --out-dir out [--pages pages.jsonl] [--labels labels.jsonl] [--cap-usd 5] [--pages-dir PNGs] [--objects objects.jsonl --bucket B] [--offline]`

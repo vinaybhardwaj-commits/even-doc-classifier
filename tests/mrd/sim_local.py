@@ -1,7 +1,7 @@
 """Start the real server with the in-memory GCS fake and drive a 3-file batch (one duplicate) over HTTP, then run intake (stubbed models).
-  .venv/bin/python -m tests.sim_local"""
+  .venv/bin/python -m tests.mrd.sim_local"""
 import json, subprocess, sys, time, urllib.request, urllib.parse, urllib.error, hashlib
-from tests.conftest import make_pdf
+from tests.mrd.conftest import make_pdf
 
 URL = "http://127.0.0.1:8099"
 COOKIES = {}

@@ -1,6 +1,6 @@
 """Cloud Run job entrypoint: python -m intake.main <batch_id> [--local-fake]"""
 import argparse, logging, os, sys
-from common.store import GcsStore
+from mrdcommon.store import GcsStore
 from .pipeline import run_batch
 from .models import GeminiReader
 from .vendor.classifier_v3 import catalogue_prompt

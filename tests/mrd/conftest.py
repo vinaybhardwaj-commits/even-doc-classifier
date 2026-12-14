@@ -1,7 +1,7 @@
 import hashlib, json, pytest
 import pymupdf as fitz
 from fastapi.testclient import TestClient
-from common.store import MemoryStore
+from mrdcommon.store import MemoryStore
 from upload.app import create_app
 from upload.fake_google import FakeGoogle
 

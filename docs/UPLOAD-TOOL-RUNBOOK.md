@@ -1,12 +1,12 @@
 # MRD upload tool: runbook
 
-Spec: `docs/UPLOAD-TOOL-SPEC.md`. Code: `upload/` (Cloud Run service `mrd-upload`), `intake/` (Cloud Run job `mrd-intake`), `common/` (storage layer shared by both; added beyond the spec's directory list), `deploy/`.
+Spec: `docs/UPLOAD-TOOL-SPEC.md`. Code: `upload/` (Cloud Run service `mrd-upload`), `intake/` (Cloud Run job `mrd-intake`), `mrdcommon/` (storage layer shared by both; added beyond the spec's directory list), `deploy/`.
 All state is GCS JSON/JSONL in `gs://clinical-infra-mrd-inbox`. No patient data is in git; `pages.jsonl` and `filed/records/` hold identifiers and stay in GCS.
 
 ## Test locally (no GCP)
     uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt -r upload/requirements.txt -r intake/requirements.txt
-    .venv/bin/python -m pytest -q
-    .venv/bin/python -m tests.sim_local        # real server + in-memory GCS fake, 3-file batch with one duplicate, stubbed intake
+    .venv/bin/python -m pytest -q tests/mrd     # upload, intake and sweeper tests (the whole repo: python -m pytest -q)
+    .venv/bin/python -m tests.mrd.sim_local        # real server + in-memory GCS fake, 3-file batch with one duplicate, stubbed intake
 
 ## Deploy (V or Arnav; needs gcloud logged in with Editor on clinical-infra)
 1. OAuth web client (Google Cloud console, APIs & Services, Credentials), type Web application, consent screen **Internal** (only even.in accounts can sign in; vendor/external accounts need the screen switched to External, the code path for them is already in place). Under **Authorised JavaScript origins** add the service URL (`https://mrd-upload-55cvpmu4jq-el.a.run.app`). No redirect URI and **no client secret is used or stored**: sign-in uses Google Identity Services ID tokens and the server verifies them with only the public client id. Note the client id.

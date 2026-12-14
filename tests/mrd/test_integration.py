@@ -1,7 +1,7 @@
 import json
 from intake.pipeline import run_batch
 from intake.vendor import classifier_v3 as V3
-from tests.conftest import hdr, make_pdf, StubReader, H
+from tests.mrd.conftest import hdr, make_pdf, StubReader, H
 
 SC, RV, OT = "scan@example.test", "rev@example.test", "other@example.test"
 
@@ -147,7 +147,7 @@ def test_r2_pages_jsonl_keeps_manifest_order(store):                  # N1
 def test_r2_origin_allowlist_and_fail_closed(store):                  # N3, 7
     from fastapi.testclient import TestClient
     from upload.app import create_app
-    from tests.conftest import FakeGoogle
+    from tests.mrd.conftest import FakeGoogle
     mk = lambda **k: TestClient(create_app(store=store, oauth=FakeGoogle().oauth(), trigger=lambda b: True, **k), base_url="https://svc.example.test", headers={"X-Requested-With": "mrd"})
     d = make_pdf(1, "o"); body = {"sha256": H(d), "name": "o.pdf", "bytes": len(d), "content_type": "application/pdf"}
     def sess(c, origin=None):

@@ -3,10 +3,10 @@ import json, os, subprocess
 import pytest
 from intake.pipeline import run_batch
 from intake.vendor import classifier_v3 as V3
-from tests.conftest import make_pdf, StubReader
-from tests.test_integration import ingest, SC
+from tests.mrd.conftest import make_pdf, StubReader
+from tests.mrd.test_integration import ingest, SC
 
-CLS = os.path.expanduser("~/repos/even-doc-classifier")
+CLS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # this repo: vendored files come from its own history
 
 
 def ex(t, **k):

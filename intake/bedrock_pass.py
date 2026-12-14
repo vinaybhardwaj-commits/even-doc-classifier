@@ -3,7 +3,7 @@ Usage: python -m intake.bedrock_pass <batch_id> [--dry-run]
 Reads work/intake/<batch>/needs_second_read.jsonl, writes work/intake/<batch>/second_read.jsonl and updates filing records
 (decided_by readers_agree | opus_adjudicator). Resumable. Uses AWS profile 'bedrock'; never logs page content."""
 import argparse, json, os, sys
-from common.store import GcsStore
+from mrdcommon.store import GcsStore
 from .parse import parse_classify
 from .vendor import classifier_v3 as V3
 

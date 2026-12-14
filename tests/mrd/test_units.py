@@ -1,11 +1,11 @@
 import re, pytest
-from common.store import MemoryStore
+from mrdcommon.store import MemoryStore
 from upload import batches as B
 from upload.auth import Allowlist, Auth
 from intake.parse import parse_json_reply, parse_extract, parse_classify, clean_uhid, clean_date
 from intake.filing import build_record, consensus
 from intake.vendor import classifier_v3 as V3
-from tests.conftest import allow, H
+from tests.mrd.conftest import allow, H
 from fastapi import HTTPException
 
 

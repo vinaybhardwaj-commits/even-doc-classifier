@@ -4,7 +4,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, Response, HTMLResponse
-from common.store import GcsStore, MemoryStore
+from mrdcommon.store import GcsStore, MemoryStore
 from . import batches as B
 from . import auth as A
 from .auth import Auth, Allowlist, GoogleOAuth

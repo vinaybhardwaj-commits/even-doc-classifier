@@ -33,7 +33,7 @@ for t, rs in by.items():
     code, k = cnt.most_common(1)[0]; share = k / sum(cnt.values())
     lx = lexical(t); src = "lexical" if lx else "modal"
     M[t] = (lx or code, len(rs), share, share < 0.8, ";".join(f"{a}:{b}" for a, b in cnt.most_common(3)), src)
-out = os.path.expanduser("~/code/even-mrd/taxonomy/title_map.csv")
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "taxonomy", "title_map.csv")
 with open(out, "w", newline="") as f:
     w = csv.writer(f); w.writerow(["normalised_title", "code", "n_pages", "modal_share", "ambiguous", "top_codes", "source"])
     for t, (code, n, sh, amb, top, src) in sorted(M.items(), key=lambda x: -x[1][1]): w.writerow([t, code, n, f"{sh:.2f}", int(amb), top, src])

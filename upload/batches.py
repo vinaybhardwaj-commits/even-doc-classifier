@@ -1,6 +1,6 @@
 """Batch and manifest logic. Pure functions over a store; no HTTP here."""
 import base64, hashlib, os, re, secrets, datetime as dt
-from common.store import update_json, PreconditionFailed
+from mrdcommon.store import update_json, PreconditionFailed
 
 MAX_BYTES = 1 << 30
 TYPES = {"application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/tiff": "tif"}

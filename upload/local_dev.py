@@ -4,7 +4,7 @@ Sign-in: GET /auth/config for a nonce, POST /__fake_token {email, hd, nonce} for
 /auth/google/idtoken like the page would (see tests/sim_local.py).
 The X-Dev-Email header path (DEV_TRUST_IAP_EMAIL) also stays on here for quick curl checks."""
 import uvicorn
-from common.store import MemoryStore
+from mrdcommon.store import MemoryStore
 from .app import create_app
 from .fake_google import FakeGoogle
 

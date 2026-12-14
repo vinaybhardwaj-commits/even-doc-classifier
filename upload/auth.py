@@ -6,7 +6,7 @@ short-lived signed cookie). Kept from the ETA/e-IRIS design: hd=even.in only for
 from env (Secret Manager on Cloud Run). Fail closed everywhere. No PyJWT: HS256 via hmac, RS256 via cryptography."""
 import base64, datetime as dt, hashlib, hmac, json, logging, os, re, secrets, threading, time
 from fastapi import HTTPException, Request
-from common.store import PreconditionFailed
+from mrdcommon.store import PreconditionFailed
 
 log = logging.getLogger("mrd.auth")
 ROLES = ("scanner", "reviewer", "admin")

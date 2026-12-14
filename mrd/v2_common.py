@@ -2,7 +2,7 @@
 import json, csv, io, os, collections, random
 H = os.path.expanduser("~/mrd")
 TAXONOMY = os.environ.get("MRD_TAXONOMY", f"{H}/kit/doc_type_taxonomy.csv")
-GUIDE_PATH = os.environ.get("MRD_GUIDE", os.path.expanduser("~/code/even-mrd/taxonomy/form_guide.json"))
+GUIDE_PATH = os.environ.get("MRD_GUIDE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "taxonomy", "form_guide.json"))
 EXCLUDE = {"MRD_SCANNED_PAGE", "NON_PATIENT_ARTIFACT", "OTHER", "MISCELLANEOUS_RECORD", "BLANK_TEMPLATE", "UNMATCHED"}
 # group = patient UHID (label.py); "?" = no UHID in path, not a patient
 BUCKET_GROUPS = {"?"}

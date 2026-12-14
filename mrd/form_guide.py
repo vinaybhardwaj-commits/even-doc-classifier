@@ -5,7 +5,7 @@ from google.genai import types
 import v2_common as c
 MODEL = "gemini-3.5-flash"
 BUNDLES = {"CLINICAL_NOTES", "ADMINISTRATIVE_RECORD", "PERSONAL_INFO"}
-OUT = os.path.expanduser("~/code/even-mrd/taxonomy/form_guide.json")
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "taxonomy", "form_guide.json")
 bucket, client = c.clients()
 disp = {t["canonical_code"]: t["display_name"] for t in c.taxonomy()}
 SAFE = "Never output any patient name, number, date of birth, UHID, phone number, address or other identifier; describe only the generic form."

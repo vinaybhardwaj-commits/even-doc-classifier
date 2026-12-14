@@ -2,7 +2,7 @@
 Logs: sha256 prefixes, batch ids and counts only."""
 import json, logging, collections
 from concurrent.futures import ThreadPoolExecutor
-from common.store import update_json
+from mrdcommon.store import update_json
 from .vendor import classifier_v3 as V3
 from .render import render_pages
 from .parse import parse_extract, parse_classify
