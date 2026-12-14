@@ -9,3 +9,5 @@ venv/
 *.json.key
 __pycache__/
 .bc/
+.venv/
+.pytest_cache/

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Even records review</title>
+<style>
+body{font:14px/1.4 system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f4f5f7;color:#1c2330}
+header{background:#14365d;color:#fff;padding:10px 20px;display:flex;justify-content:space-between;align-items:center}
+main{padding:12px 20px}button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid #14365d;background:#14365d;color:#fff;cursor:pointer}
+button.sec{background:#fff;color:#14365d}button.bad{background:#fff;color:#a4262c;border-color:#a4262c}button:disabled{opacity:.5}
+select,input{font:inherit;padding:5px;border:1px solid #9aa6b8;border-radius:5px}
+table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px 8px;border-bottom:1px solid #e3e7ee;text-align:left;vertical-align:top}
+tr.row{cursor:pointer}tr.row:hover{background:#eaf1fb}.chip{font-size:12px;padding:1px 8px;border-radius:10px;background:#e3e7ee;display:inline-block;margin:1px}
+.done{background:#c9efd9}.warn{background:#ffe8b0}.hide{display:none}#msg{color:#b00020;min-height:1.3em}
+#view{display:grid;grid-template-columns:minmax(320px,46%) 1fr;gap:14px}.pages{max-height:86vh;overflow:auto;background:#fff;padding:8px;border-radius:6px}
+.pg{margin-bottom:10px;border:2px solid transparent}.pg.sel{border-color:#14365d}.pg img{width:100%;display:block;border:1px solid #ccd}.pg .cap{font-size:12px;color:#445}
+.card{background:#fff;border-radius:6px;padding:10px;margin:8px 0;border-left:5px solid #8a97ab}.card.rej{opacity:.5;border-left-color:#a4262c}.card.lnk{border-left-color:#2a8f5b}
+.for{color:#14683a}.against{color:#a4262c}ul{margin:2px 0 6px 18px;padding:0}
+.up{color:#cfe}.nump{width:60px}</style></head><body>
+<header><b>Even Hospitals: records review</b><span><a href="/" class="up">Upload</a> &nbsp; <span id="who"></span></span></header>
+<main>
+<div id="signin"><p>Please <a href="/">sign in on the upload page</a> with your Even Google account, then come back here.</p></div>
+<div id="app" class="hide"><div id="msg"></div>
+<div id="listv">
+ <p>Hospital <select id="fh"></select> Reason <select id="fr"><option value="">all</option></select> Batch <select id="fb"><option value="">all</option></select>
+ <input id="fq" placeholder="file or folder"> <label><input type="checkbox" id="fd"> show settled</label> <span id="count"></span></p>
+ <table><thead><tr><th>Reason</th><th>File</th><th>Folder</th><th>Pages</th><th>Best candidate</th><th>Batch</th></tr></thead><tbody id="rows"></tbody></table>
+ <p><button class="sec" id="prev">Previous</button> <button class="sec" id="next">Next</button></p></div>
+<div id="filev" class="hide"><p><button class="sec" id="back">Back to list</button> <span id="title"></span> <span id="state"></span></p>
+ <div id="view"><div class="pages" id="pages"></div><div><div id="reads"></div><div id="cands"></div><div id="acts"></div></div></div></div>
+</div></main>
+<script src="/static/review.js"></script></body></html>

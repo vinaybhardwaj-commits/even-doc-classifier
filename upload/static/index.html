@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Even records upload</title>
+<style>
+body{font:15px/1.4 system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f4f5f7;color:#1c2330}
+header{background:#14365d;color:#fff;padding:10px 20px;display:flex;justify-content:space-between;align-items:center}
+main{max-width:1100px;margin:0 auto;padding:14px 20px}
+#drop{border:3px dashed #8a97ab;border-radius:10px;background:#fff;padding:26px;text-align:center;margin:10px 0}
+#drop.over{border-color:#14365d;background:#eaf1fb}
+button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid #14365d;background:#14365d;color:#fff;cursor:pointer}
+a.btn{display:inline-block;padding:8px 16px;border-radius:6px;border:1px solid #14365d;background:#14365d;color:#fff;text-decoration:none;margin-right:6px}
+a.btn.sec{background:#fff;color:#14365d}
+button.sec{background:#fff;color:#14365d} button:disabled{opacity:.5;cursor:default}
+.file{background:#fff;border-radius:6px;padding:7px 10px;margin:5px 0;display:grid;grid-template-columns:1fr 200px 130px;gap:10px;align-items:center}
+.bar{height:10px;background:#dde2ea;border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#2a8f5b}
+.badge{font-size:12px;padding:2px 8px;border-radius:10px;background:#e3e7ee}.dup{background:#ffe8b0}.err{background:#f8c9c9}.ok{background:#c9efd9}
+table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px 8px;border-bottom:1px solid #e3e7ee;text-align:left}
+h2{margin:18px 0 6px;font-size:17px}#msg{color:#b00020;min-height:1.3em}.hide{display:none}
+</style>
+<script src="https://accounts.google.com/gsi/client" async defer></script></head><body>
+<header><b>Even Hospitals: records upload</b><span id="who"></span></header>
+<main>
+<div id="signin"><p>Please sign in with your Google account to upload scanned records.</p>
+<p id="sierr" style="color:#b00020"></p>
+<div id="sibtns"></div>
+<p id="sioff" class="hide"><b>Sign-in is not switched on yet.</b></p></div>
+<div id="app" class="hide">
+<div id="msg"></div>
+<div id="nobatch"><button id="start">Start a new batch</button> <span>A batch is one sitting at the scanner.</span></div>
+<div id="batch" class="hide">
+<div id="drop"><p><b>Drop your scanned files here</b><br>PDF, JPEG, PNG or TIFF, up to 1 GB each</p>
+<button class="sec" id="add">Add files</button><input id="pick" type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff" class="hide"></div>
+<div id="files"></div>
+<p><button id="finish">Finish batch</button></p></div>
+<h2>Your last 20 batches</h2>
+<table><thead><tr><th>Started</th><th>Files</th><th>Received</th><th>Processed</th><th>Needs attention</th><th>Already had</th></tr></thead><tbody id="mine"></tbody></table>
+<div id="review" class="hide"><h2>All batches (reviewer)</h2><table><thead><tr><th>Batch</th><th>Operator</th><th>Files</th><th>Processed</th><th>Needs attention</th><th></th></tr></thead><tbody id="all"></tbody></table><div id="docs"></div></div>
+</div></main>
+<script src="/static/app.js"></script></body></html>
