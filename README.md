@@ -4,7 +4,7 @@ The single repo for the BioArtefact classifier and the EHRC MRD scanned-records 
 
 Owner: Dr Vinay Bhardwaj. Patient data never enters this repo. Models that may see documents: Vertex Gemini (clinical-infra, asia-south1) and AWS Bedrock Claude/Qwen (profile `bedrock`).
 
-**One repo since 14 Dec 2026:** `even-mrd` was merged in with its full history (its main was 597609c); `even-mrd` is archived and points here. Its files kept their paths, so `git log -- <path>` works across both histories.
+**One repo since 14 Dec 2026:** `even-mrd` was merged in with its full history (its main was 597609c); `even-mrd` is archived and points here. Most of its files kept their paths, so `git log -- <path>` shows both histories; for the moved ones (`common/` is now `mrdcommon/`, its tests are in `tests/mrd/`) add `--follow`.
 
 ## Layout
 | Path | What | Runs as |

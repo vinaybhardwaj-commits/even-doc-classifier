@@ -18,7 +18,8 @@ def _rows(store, bid, name):
 
 
 # ---- vendoring fidelity -------------------------------------------------------------------------------
-@pytest.mark.skipif(not os.path.isdir(CLS), reason="classifier repo not on this host")
+@pytest.mark.skipif(subprocess.run(["git", "-C", CLS, "cat-file", "-e", open(os.path.join(os.path.dirname(V3.__file__), "COMMIT")).read().strip() + "^{commit}"], capture_output=True).returncode != 0,
+                    reason="vendored commit not in this checkout (shallow clone)")
 @pytest.mark.parametrize("src,dst", [("taxonomy/form_catalogue.csv", "form_catalogue.csv"), ("classifier/title_map.py", "title_map.py")])
 def test_vendored_files_byte_identical_to_recorded_commit(src, dst):
     commit = open(os.path.join(V3.HERE, "COMMIT")).read().strip()

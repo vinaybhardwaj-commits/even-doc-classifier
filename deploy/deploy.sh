@@ -11,8 +11,8 @@ cd "$(dirname "$0")/.."
 SERVICE_ENV="^@^GOOGLE_OAUTH_CLIENT_ID=$GOOGLE_OAUTH_CLIENT_ID@SERVICE_ORIGINS=${SERVICE_ORIGINS:-}@INBOX_BUCKET=clinical-infra-mrd-inbox@GCP_PROJECT=$PROJECT@REGION=$REGION@INTAKE_JOB=mrd-intake"
 # Secrets come from Secret Manager (never from this script or the shell): V creates them first, see docs/UPLOAD-TOOL-RUNBOOK.md.
 SERVICE_SECRETS="MRD_JWT_SECRET=mrd-jwt-secret:latest"       # sign-in uses Google ID tokens: no OAuth client secret exists
-if [ "${PRINT_SECRETS_ONLY:-}" = 1 ]; then echo "$SERVICE_SECRETS"; exit 0; fi   # used by tests/test_deploy.py
-if [ "${PRINT_ENV_ONLY:-}" = 1 ]; then echo "$SERVICE_ENV"; exit 0; fi   # used by tests/test_deploy.py
+if [ "${PRINT_SECRETS_ONLY:-}" = 1 ]; then echo "$SERVICE_SECRETS"; exit 0; fi   # used by tests/mrd/test_deploy.py
+if [ "${PRINT_ENV_ONLY:-}" = 1 ]; then echo "$SERVICE_ENV"; exit 0; fi   # used by tests/mrd/test_deploy.py
 gcloud artifacts repositories describe "$REPO" --location "$REGION" --project "$PROJECT" >/dev/null 2>&1 || \
   gcloud artifacts repositories create "$REPO" --repository-format docker --location "$REGION" --project "$PROJECT"
 build() {  # $1 = dockerfile dir, $2 = image name

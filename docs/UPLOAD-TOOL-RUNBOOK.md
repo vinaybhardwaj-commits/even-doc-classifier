@@ -4,7 +4,7 @@ Spec: `docs/UPLOAD-TOOL-SPEC.md`. Code: `upload/` (Cloud Run service `mrd-upload
 All state is GCS JSON/JSONL in `gs://clinical-infra-mrd-inbox`. No patient data is in git; `pages.jsonl` and `filed/records/` hold identifiers and stay in GCS.
 
 ## Test locally (no GCP)
-    uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt -r upload/requirements.txt -r intake/requirements.txt
+    uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt -r upload/requirements.txt -r intake/requirements.txt   # add -r requirements.txt for the whole-repo suite
     .venv/bin/python -m pytest -q tests/mrd     # upload, intake and sweeper tests (the whole repo: python -m pytest -q)
     .venv/bin/python -m tests.mrd.sim_local        # real server + in-memory GCS fake, 3-file batch with one duplicate, stubbed intake
 
