@@ -249,6 +249,19 @@ def _terms(fields, keys):
             out.append(x.get("name") or x.get("drug") or x.get("test") if isinstance(x, dict) else x)
     return [x for x in out if x]
 MED_KEYS = ("medicines", "medications", "drugs", "discharge_medications"); LAB_KEYS = ("labs", "lab_results", "investigations", "lab_values")
+def norm_read_identity(idn):
+    """teach-lane reads use patient_name / bare-digit uhid / age_sex; map them to the keys verify_identity expects (no value is invented)"""
+    idn = dict(idn or {})
+    if idn.get("patient_name") and not idn.get("name"): idn["name"] = idn["patient_name"]
+    u = str(idn.get("uhid") or "").strip()
+    if re.fullmatch(r"\d{3,8}", u): idn["uhid"] = "UHID" + u
+    a = str(idn.get("age_sex") or "")
+    if a and not idn.get("sex"):
+        m = re.search(r"\b(male|female|m|f)\b", a, re.I)
+        if m: idn["sex"] = "Female" if m.group(1).lower().startswith("f") else "Male"
+    for k in ("patient_name", "age_sex", "hospital", "document_date"): idn.pop(k, None)
+    return idn
+
 def verify_reads(read_files, kx, ddi=None, labs=None, correction_files=(), rcr=C.RCR, exclude_files=()):
     """reads {id, engine|model, transcription|text, fields, identity} (Opus and/or Sonnet per page) -> per page verified identity fields, terms and text"""
     X = XL.load(rcr, extra=tuple(exclude_files)); by = collections.defaultdict(dict); rej = collections.Counter()
@@ -270,10 +283,10 @@ def verify_reads(read_files, kx, ddi=None, labs=None, correction_files=(), rcr=C
         o, s = by[i].get("opus"), by[i].get("sonnet"); row = dict(id=i, identity={}, medicines=[], labs=[], text=None, text_verified_by=None)
         ident = {}
         for t, r in (("opus", o), ("sonnet", s)):
-            for k, v in ((r or {}).get("identity") or {}).items():
+            ri = norm_read_identity((r or {}).get("identity"))
+            for k, v in ri.items():
                 if v in (None, ""): continue
-                vv = verify_identity({k: v, "uhid": (r.get("identity") or {}).get("uhid"), "name": (r.get("identity") or {}).get("name"),
-                                      "ip_number": (r.get("identity") or {}).get("ip_number")}, kx).get(k, {})
+                vv = verify_identity({k: v, "uhid": ri.get("uhid"), "name": ri.get("name"), "ip_number": ri.get("ip_number")}, kx).get(k, {})
                 cur = ident.get(k)
                 if vv.get("verified_by") and not (cur and cur.get("verified_by")): ident[k] = dict(vv, read_by=t)
                 elif cur is None: ident[k] = dict(vv, read_by=t)

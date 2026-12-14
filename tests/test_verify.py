@@ -81,3 +81,10 @@ def test_cls_set_masked_rows_follow_the_file_split_and_never_leak(tmp_path):
 def test_compare_to_key_counts_disagreements():
     S, ex = VF.compare_to_key({pid(1): dict(form_code="A", verified_by="title_rule"), pid(2): dict(form_code="B", verified_by="continuation"), pid(3): dict(form_code="C", verified_by="review")}, {pid(1): "A", pid(2): "X"})
     assert S["pages"] == 2 and S["disagree"] == 1 and ex[0]["verified_by"] == "continuation"
+
+
+def test_norm_read_identity_teach_format():
+    from cycle import verify as V
+    r = V.norm_read_identity({"uhid": "97866", "patient_name": "A B", "age_sex": "58 Y Female", "hospital": "x", "document_date": "2025-10-02"})
+    assert r == {"uhid": "UHID97866", "name": "A B", "sex": "Female"}
+    assert V.norm_read_identity({"uhid": "AH2122/000447"})["uhid"] == "AH2122/000447"
