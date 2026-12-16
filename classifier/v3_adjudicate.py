@@ -4,6 +4,8 @@ No human review queue: per Dr Vinay (9 Dec 2026) a small residual error is accep
 import json, os, sys, csv, time, random, argparse
 from concurrent.futures import ThreadPoolExecutor
 import boto3
+try: from classifier.aws_federation import session as _bsess
+except ImportError: from aws_federation import session as _bsess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from v3_readers import catalogue_prompt, shrink
 MERGE = {"ADVICE_ON_DISCHARGE": "DISCHARGE_SUMMARY"}
@@ -17,7 +19,7 @@ def main():
     done = {json.loads(l)["id"] for l in open(a.out) if "error" not in l} if os.path.exists(a.out) else set()
     todo = [i for i in todo if i not in done]
     prompt, codes = catalogue_prompt()
-    rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
+    rt = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
     system = [{"text": prompt + "\nTwo readers disagreed on this page. Their candidates are given; choose one of them or a better code from the catalogue."}, {"cachePoint": {"type": "default"}}]
     print(f"adjudicate: {len(todo)} pages ({len(done)} already done)", flush=True)
     def one(i):

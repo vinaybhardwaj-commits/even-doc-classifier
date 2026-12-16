@@ -34,7 +34,10 @@ def build(names, workers=6, rt=None, loader=page_jpeg):
     json.dump({"engines": [n1, n2], "consensus_cer": score, "pair_cer": dis}, open(os.path.join(WORK, "reference_meta.json"), "w"))
     open(os.path.join(WORK, "spotcheck_40.txt"), "w").write("\n".join(sorted(ids, key=lambda i: -dis[i])[:40]) + "\n")
     if rt is None:
-        import boto3; rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
+        import boto3
+        try: from classifier.aws_federation import session as _bsess
+        except ImportError: from aws_federation import session as _bsess
+        rt = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
     out = os.path.join(WORK, "out", "reference.jsonl"); done = {r["id"] for r in read_jsonl(out)}
     def one(i):
         for k in range(3):

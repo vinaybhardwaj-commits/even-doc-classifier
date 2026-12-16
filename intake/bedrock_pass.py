@@ -22,6 +22,10 @@ def converse_kwargs(model, system, jpeg):
 
 def _session():
     import boto3, botocore.session
+    if os.environ.get("MRD_BEDROCK_AUTH", "profile").lower() == "oidc":   # Cloud Run: GCP service account -> OIDC -> STS, no AWS keys (classifier/aws_federation.py)
+        try: from classifier.aws_federation import get_bedrock_session
+        except ImportError: from aws_federation import get_bedrock_session
+        return get_bedrock_session(session_name=SESSION_NAME)
     bs = botocore.session.get_session()
     bs.set_config_variable("profile", "bedrock")
     try:

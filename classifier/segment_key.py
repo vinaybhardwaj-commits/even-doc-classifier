@@ -29,13 +29,15 @@ def shrink(path, max_side=1400):
 
 def multiple(a):
     import boto3
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
     rows = [json.loads(l) for l in open(f"{DATA}/multiple_labels.jsonl")]
     docs = collections.defaultdict(list)
     for r in rows: docs[r["doc"]].append(r)
     ids = sorted(d for d, v in docs.items() if len(v) >= 2)
     random.Random(7).shuffle(ids); ids = ids[:a.n]
     if a.limit: ids = ids[:a.limit]
-    rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
+    rt = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
     system = [{"text": SYSTEM}, {"cachePoint": {"type": "default"}}]
     done = {json.loads(l)["doc"] for l in open(a.out)} if os.path.exists(a.out) else set()
     for d in ids:

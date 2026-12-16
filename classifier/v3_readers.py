@@ -48,7 +48,9 @@ def make_caller(backend, vocab="forms"):
             return r.text
     else:
         import boto3
-        rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name=REGION[backend])
+        try: from classifier.aws_federation import session as _bsess
+        except ImportError: from aws_federation import session as _bsess
+        rt = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name=REGION[backend])
         system = [{"text": prompt}] + ([{"cachePoint": {"type": "default"}}] if backend == "sonnet" else [])
         def call(png, fmt="png"):
             r = rt.converse(modelId=MODELS[backend], system=system,

@@ -142,7 +142,9 @@ def render_jpeg(pdf_bytes, page=1, dpi=100):
 # ---------------------------------------------------------------- stage 2: model
 def make_client():
     import boto3
-    return boto3.Session(profile_name=PROFILE, region_name=REGION).client("bedrock-runtime")
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
+    return _bsess(profile_name=PROFILE, region_name=REGION).client("bedrock-runtime")
 
 
 def parse_answer(text):

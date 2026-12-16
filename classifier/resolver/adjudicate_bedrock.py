@@ -34,7 +34,9 @@ def make_adjudicator(profile=DEFAULT_PROFILE, region=DEFAULT_REGION, model_id=MO
     """-> callable(evidence: dict, candidates: list[dict]) -> {verdict, candidate, reason}. `client` is injectable for tests."""
     if client is None:
         import boto3
-        client = boto3.Session(profile_name=profile).client("bedrock-runtime", region_name=region)
+        try: from classifier.aws_federation import session as _bsess
+        except ImportError: from aws_federation import session as _bsess
+        client = _bsess(profile_name=profile).client("bedrock-runtime", region_name=region)
     system = [{"text": SYSTEM_PROMPT}, {"cachePoint": {"type": "default"}}]
 
     def adjudicate(evidence, candidates):

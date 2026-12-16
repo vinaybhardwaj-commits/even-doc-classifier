@@ -3,11 +3,13 @@ Blind: sees the image and two candidate classes in random order. Also returns a 
 import json, os, sys, random, time, argparse
 from concurrent.futures import ThreadPoolExecutor
 import boto3
+try: from classifier.aws_federation import session as _bsess
+except ImportError: from aws_federation import session as _bsess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from v3_readers import l1_prompt, shrink
 ap = argparse.ArgumentParser(); ap.add_argument("pngdir"); ap.add_argument("todo"); ap.add_argument("out"); ap.add_argument("--workers", type=int, default=10); a = ap.parse_args()
 prompt, codes = l1_prompt()
-rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
+rt = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
 system = [{"text": prompt + "\nTwo labels disagree on this document. Choose the better one, or a better class from the list."}, {"cachePoint": {"type": "default"}}]
 todo = [json.loads(l) for l in open(a.todo)]
 done = {json.loads(l)["id"] for l in open(a.out) if "error" not in l} if os.path.exists(a.out) else set()

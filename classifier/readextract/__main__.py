@@ -54,7 +54,9 @@ def batch_main(a):
         print(bt.IAM_HELP + "\nPass --enable-batch once that exists.", file=sys.stderr)
         return 3
     import boto3
-    sess = boto3.Session(profile_name=a.profile)
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
+    sess = _bsess(profile_name=a.profile)
     bmeter = CostMeter(a.max_usd, pipeline.prior_spend(a.out) if a.out else 0.0)
     b = bt.Batch(a.work, pipeline.load_image, s3=sess.client("s3", region_name=a.region), bedrock=sess.client("bedrock", region_name=a.region), meter=bmeter)
     if a.step == "prepare":

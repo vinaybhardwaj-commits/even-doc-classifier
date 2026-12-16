@@ -80,10 +80,12 @@ class Bedrock(Engine):
         self.name, self.model, self.max_tokens, self.profile = name, BEDROCK_IDS[name], max_tokens, profile
         if client is None:
             import boto3
+            try: from classifier.aws_federation import session as _bsess
+            except ImportError: from aws_federation import session as _bsess
             from botocore.config import Config
             # our own retry loop does the retrying (and the metering); botocore must not silently re-bill, and long outputs need a long read timeout
             cfg = Config(retries={"max_attempts": 1, "mode": "standard"}, read_timeout=300, connect_timeout=10)
-            client = boto3.Session(profile_name=profile).client("bedrock-runtime", region_name=region, config=cfg)
+            client = _bsess(profile_name=profile).client("bedrock-runtime", region_name=region, config=cfg)
         self.rt = client
 
     def _call(self, system, images, user_text, max_tokens):
