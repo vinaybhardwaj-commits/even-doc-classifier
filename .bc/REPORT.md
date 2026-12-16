@@ -26,3 +26,11 @@ Model that served me: Sonnet 5.5 (global.anthropic.claude-sonnet-5-5).
 **Not done:** Bedrock pages/h and USD (no price list); Qwen3-VL and Gemma had failed pages (scored as empty). Weights volume mrd-r11-weights (about 700 GB) is still on Modal and should be deleted when you confirm.
 **Awaiting decision:** go to Step B with MedGemma (EHRC Opus reads still finishing).
 Data and outputs: ~/rcr/r11/ (off-repo, PHI). Code: medgemma/r11_*.py.
+
+## Orchestrator decisions applied (16 Dec 10:50) and Step B progress
+- Weights volume `mrd-r11-weights` cleaned: Chandra, Paddle, Qwen3.5/3.6 deleted; only dots.mocr kept (re-fetched, about 6 GB).
+- **Proposal for R12:** dots.mocr (MIT licence) as the Kannada printed-page reader candidate. Step A: Kannada CER 4.0% vs MedGemma r7 16.9% (Kannada set is mostly printed forms, so this is not a handwriting claim); 8,164 pages/h on one H100, USD 0.48 per 1,000 pages. It loops on ruled handwritten sheets (7%), so use it for printed Kannada only and compare it in R12 against Chandra-free options on the kn100 key.
+- Step B base: MedGemma r7 (continuation adapter, lr 3e-5, 2 epochs). Training is gated on `~/oc/ehrc-readpend/.bc/ehrc-readpend.done` or 17:30 IST; watcher `/tmp/r11_gate.sh` builds, uploads and spawns.
+- Training set (EHBR part built): 6,638 handwritten full-page read rows (Opus reads only, 347 files) + 3,000 page-model and 600 plain-read replay rows from r7 (form/blank/identity must not regress). hw-own-holdout: 1,091 pages in 52 files (sha[:8] % 10 == 0), never trained. Step A bake-off files are not held out (inference-only comparison). Tiled bands are not trained: aligning the Opus text to bands needs line boxes we do not have; zero-shot tiling was worse (25 vs 16 CER).
+- r7 baseline on the new eval (300 holdout pages + 50 OCR-200 handwritten): CER 15.6% / 18.1%. Vocabulary snap (DDI table pack lexicon, distance 1-2, unique candidate, field cue required): 63 changes on the holdout, 17 fix a word, 6 break one, median CER unchanged at one decimal. Confidence (token-logprob per line): r7 cannot keep any line set at CER <= 3% on the dev half; at <= 5% it keeps 9%, but that transfers badly to the test half (8.7%).
+- Lab lexicon is a proxy (lab parameter names from the Opus/Sonnet reads, 195 words): no CDMSS lab-name export was found on t4.
