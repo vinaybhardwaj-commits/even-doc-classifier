@@ -477,9 +477,9 @@ def test_g1_busy_message_flag_note_and_page_retry(env):
     assert dev.post(f"/api/batches/{b}/close", headers={"X-Dev-Email": op}).json()["needs_attention"] == 1
     f = dev.get(f"/api/batches/{b}", headers={"X-Dev-Email": op}).json()["files"][0]
     assert f["status"] == "uploading" and "try again in 10 minutes" in f["note"]
-    page = dev.get("/").text + dev.get("/static/app.js").text
-    assert "e.busy" in page and "finish(f,row,sha)" in page and "Busy: try again in 10 minutes" in page
-    assert "retry(()=>{row.busy=true;finish(f,row,sha);})" in page      # busy retry calls /done only, never re-uploads
+    js = dev.get("/static/drive.js").text
+    assert "if(t.staged)" in js and "/done" in js      # a retry of a file already in staging (busy) calls /done only, never re-uploads
+    assert "er.busy" in dev.get("/static/app.js").text
 
 
 def test_no_inline_script_and_no_unsafe_inline_in_script_src(env):

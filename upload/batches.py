@@ -125,6 +125,7 @@ def register_file(store, bid, body, origin):
         raise Reject(400, "This file is larger than 1 GB and cannot be uploaded.")
     ext, ct = file_kind(body.get("name"), body.get("content_type"))
     name = (body.get("name") or "file")[:200]
+    src_path = clean_source_path(body.get("source_path"))
     state = {}
 
     def fn(m):
@@ -141,6 +142,8 @@ def register_file(store, bid, body, origin):
             state["dup"] = dup
             prior = {"sha256": sha, "original_name": name, "bytes": size, "content_type": ct, "ext": ext,
                      "uploaded_at": now() if dup else None, "status": "duplicate" if dup else "uploading"}
+            if src_path:
+                prior["source_path"] = src_path          # provenance only
             m["files"].append(prior)
             if dup:
                 return m
@@ -156,6 +159,34 @@ def register_file(store, bid, body, origin):
         return {"duplicate": True}
     uri = store.resumable_session(state["key"], ct, size, origin)
     return {"duplicate": False, "session_uri": uri, "object": state["key"]}
+
+
+def clean_source_path(v):
+    """Relative path on the scan drive. PROVENANCE ONLY: never an input to identity, linking or classification (V's ruling)."""
+    if not isinstance(v, str):
+        return None
+    v = "".join(c for c in v if c >= " " and c != "\x7f").strip()[:500]
+    return v or None
+
+
+KNOWN_MAX = 200
+
+
+def known_shas(store, shas):
+    """Which of these sha256 ids this hospital's bucket already holds (promoted claim, or in the drive mirror). Read-only."""
+    if not isinstance(shas, list) or len(shas) > KNOWN_MAX:
+        raise Reject(400, f"Please check at most {KNOWN_MAX} files at a time.")
+    out, seen = [], set()
+    for s in shas:
+        s = s.lower() if isinstance(s, str) else ""
+        if not SHA_RE.match(s):
+            raise Reject(400, "The file fingerprint is not valid. Please reload the page and try again.")
+        if s in seen:
+            continue
+        seen.add(s)
+        if (store.get_json(f"inbox/claims/{s}.json") or {}).get("promoted") is True or store.other(MIRROR_BUCKET).exists(f"objects/{s}.pdf"):
+            out.append(s)
+    return out
 
 
 def claim_stale(doc, minutes=None):
