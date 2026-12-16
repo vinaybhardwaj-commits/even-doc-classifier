@@ -8,6 +8,7 @@ a document never takes a link that would give its file a second individual.
 Records: results_docs.jsonl rows (file, unit_sha256, status, individual_id, patient_uhid, reasons, flags); rows: unit_sha256 -> identity row."""
 from collections import defaultdict
 from ..resolver import evidence as E, doclevel as DL
+from .blocks import has_block
 
 PROPAGABLE = {"no_uhid", "no_evidence", "nameless_no_verified_sibling"}
 
@@ -52,7 +53,7 @@ def propagate(recs, rows, reg, cfg):
         who = {d["individual_id"] for d in ds if d["status"] == "linked"}
         if len(who) > 1: n["skipped_two_people"] += 1; continue
         for d in ds:
-            if d["status"] == "linked" or DL.first_reason(d) not in PROPAGABLE: continue
+            if d["status"] == "linked" or DL.first_reason(d) not in PROPAGABLE or has_block(d): continue
             e = evid(d)
             cand, how = None, None
             if who:                                         # file already names exactly one patient

@@ -7,7 +7,7 @@ from collections import Counter
 from ..identity import match as M
 from ..resolver import config as C, documents as DOC, doclevel as DL
 from ..resolver.registry import Registry
-from . import propagate as P, noreg as NR, uhidfix as UF
+from . import propagate as P, noreg as NR, uhidfix as UF, runb_lifts as RL
 
 NOREG_REASONS = {"no_uhid", "no_evidence", "nameless_no_verified_sibling"}
 
@@ -98,6 +98,11 @@ def run(a):
     summ["linked_after_noreg"] = sum(r["status"] == "linked" for r in recs)
     summ["double_linked_after"] = len(P.double_linked(recs))
     summ["unlinked_reasons_after"] = dict(Counter(DL.first_reason(r) for r in recs if r["status"] != "linked").most_common(15))
+    if a.runb_docs:
+        old_rows = unit_rows(files, {j["sha256"]: j for j in M._read_rows(a.identity_old) if "error" not in j}, a.pages) if a.identity_old else {}
+        lf, ls = RL.lifts(recs, jl(a.runb_docs), rows, old_rows); summ.update(ls)
+        with open(a.lifts_out or os.path.join(a.out, "runb_block_lifts.jsonl"), "w") as f:
+            for x in lf: f.write(json.dumps(x, ensure_ascii=False, default=str) + "\n")
     with open(os.path.join(a.out, "results_docs.jsonl"), "w") as f:
         for r in recs: f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
     json.dump(summ, open(os.path.join(a.out, "link_summary.json"), "w"), indent=1)
@@ -108,6 +113,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     for k in ("files", "identity", "registry", "docs", "out"): ap.add_argument("--" + k, required=True)
     ap.add_argument("--pages", required=True, action="append"); ap.add_argument("--visits"); ap.add_argument("--objects"); ap.add_argument("--objects-dir")
+    ap.add_argument("--runb-docs"); ap.add_argument("--identity-old"); ap.add_argument("--lifts-out")
     ap.add_argument("--confirm-cap-usd", type=float, default=0.0); ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args(argv)
     run(a)

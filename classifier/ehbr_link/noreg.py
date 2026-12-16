@@ -5,6 +5,7 @@ candidate links. Everything else stays unlinked and carries its top candidates (
 outvote them): sex differs, DOB differs, age differs by more than AGE_TOL at the document date, relationship / baby name.
 Scores are in [0,1]: name 0.50, DOB-or-age 0.25, sex 0.10, admission 0.15."""
 from ..identity import normalize as N
+from .blocks import has_block
 from ..resolver import names as NM, evidence as E
 
 THRESHOLD, MARGIN, AGE_TOL, MAX_CANDS = 0.80, 0.15, 3, 4
@@ -62,6 +63,7 @@ def cand_dict(ind):
 def resolve_noreg(r, row, reg, cfg, confirm=None, hospital_uid=None):
     """One unlinked document record r (reason in no-UHID set) -> new record. confirm(evidence_summary, [cand], ctx) -> {verdict, candidate, reason}
     (resolver.adjudicate_bedrock.make_page_adjudicator); None = no model: candidates only."""
+    if has_block(r): return dict(r, noreg="kept_block")
     ev = E.build(row, cfg["unknown_issuer_is_even"])
     cs = candidates(ev, reg, hospital_uid)[:MAX_CANDS]
     r = dict(r, candidates=[{k: c[k] for k in ("uhid", "score")} for c in cs])

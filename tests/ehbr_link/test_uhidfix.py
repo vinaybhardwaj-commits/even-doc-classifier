@@ -107,3 +107,32 @@ def test_folder_sibling_contradiction():
     rows = {"a": row("AH2223/000736", sha="a"), "p": row("AH2223/000740", "Priya Nair", "30/F", sha="p")}
     out, n = go([rec("AH2223-000736/f1", "a", "linked", "a1"), rec("AH2223-000736/f2", "p", reason="R1:uhid_not_found")], {**rows, "p": row("AH2223l0000740", "Priya Nair", "30/F", sha="p")})
     assert out[1]["status"] != "linked" and n["refused_folder"] == 1                # another patient's number in a folder whose patient is already linked
+
+
+def test_block_in_any_rung_is_kept_by_all_three():
+    from classifier.ehbr_link import noreg as NR, blocks as B
+    rows = {"s": row("AH2223l0000736", sha="s"), "a": row("AH2223/000736", sha="a")}
+    for extra in (["R2:blocked:baby_page_vs_adult_record"], ["R3:age_contradiction"], ["R2:outside_record"], ["a_b_conflict"]):
+        r = rec("AH2223-000736/f", "s"); r["reasons"] = ["R1:uhid_not_found"] + extra
+        assert B.has_block(r)
+        assert go([r], rows)[0][0]["status"] != "linked"
+    # propagate and noreg: first reason is propagable, a later rung carries the block
+    prow = {"a": idrow(ip="IP-1234", sha="a"), "b": idrow(uhid="", name="", age_sex="", ip="IP-1234", sha="b")}
+    b = rec("f", "b", reason="R1:no_uhid"); b["reasons"].append("R2:blocked:other_patient")
+    out, _ = P.propagate([rec("f", "a", "linked", "i1"), b], prow, __import__("helpers").reg(), CFG)
+    assert out[1]["status"] != "linked"
+    nrow = idrow(uhid="", name="Ramesh Kumar", age_sex="45/M", date="2026-07-11", sha="n")
+    r = NR.resolve_noreg(b, nrow, __import__("helpers").reg(), CFG, confirm=lambda ev, c, ctx=None: {"verdict": "same", "candidate": c[0]["uhid"]})
+    assert r["status"] != "linked" and r["noreg"] == "kept_block"
+    clean = rec("f", "b", reason="R1:no_uhid")
+    assert NR.resolve_noreg(clean, nrow, __import__("helpers").reg(), CFG, confirm=lambda ev, c, ctx=None: {"verdict": "same", "candidate": c[0]["uhid"]})["status"] == "linked"
+
+
+def test_runb_lifts_listed_not_floored():
+    from classifier.ehbr_link import runb_lifts as RL
+    old = [{**rec("f", "u1"), "reasons": ["a_b_conflict"]}, {**rec("g", "u2", "linked", "a1")}, {**rec("h", "u3", "linked", "a1")}]
+    new = [rec("f", "u1", "linked", "a1"), {**rec("g", "u2"), "reasons": ["no_uhid"]}, rec("h", "u3", "linked", "a1")]
+    new[0]["rung"] = "R1"
+    out, s = RL.lifts(new, old, {"u1": idrow(sha="u1")}, {})
+    assert len(out) == 1 and out[0]["runb_reason"] == ["a_b_conflict"] and out[0]["new_individual_id"] == "a1"
+    assert s["runb_linked_now_unlinked_by_reason"] == {"no_uhid": 1} and new[0]["status"] == "linked"       # the lift stands: no floor

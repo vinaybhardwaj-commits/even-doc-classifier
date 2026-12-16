@@ -16,6 +16,7 @@ from ..identity import normalize as N
 from ..resolver import evidence as E, doclevel as DL
 from . import noreg as NR
 from .propagate import file_individuals
+from .blocks import has_block
 
 BLOCKS = {"a_b_conflict", "ab_disagree", "b_link_refused_a_mixed_identity", "mixed_identity", "name_mismatch", "relationship_name", "outside_record"}
 FY_ONLY = re.compile(r"(?:AH)?(\d{2})(\d{2})")
@@ -118,7 +119,7 @@ def run(recs, rows, reg, cfg, confirm=None):
         fn = N.normalize_uhid(_top(r["file"]))
         fy, seq = _parts(fn)
         return fn, fy, seq, (idx.get(fn) if fy else set())
-    todo = [r for r in out if r["status"] != "linked" and DL.first_reason(r) == "uhid_not_found" and not (set(_reasons(r)) & BLOCKS)]
+    todo = [r for r in out if r["status"] != "linked" and DL.first_reason(r) == "uhid_not_found" and not has_block(r)]
     n["candidates"] = len(todo)
     # 1 folder not in individuals: do not try
     rest = []
