@@ -11,7 +11,7 @@ button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid #14365d;
 a.btn{display:inline-block;padding:8px 16px;border-radius:6px;border:1px solid #14365d;background:#14365d;color:#fff;text-decoration:none;margin-right:6px}
 a.btn.sec{background:#fff;color:#14365d}
 button.sec{background:#fff;color:#14365d} button:disabled{opacity:.5;cursor:default}
-.panel{background:#fff;border-radius:8px;padding:10px 16px;margin:10px 0}.bad{color:#b00020}.bar.big{height:18px}.opt{margin-left:14px}.opt input{width:3.5em}ul{margin:4px 0;padding-left:22px}
+.panel{background:#fff;border-radius:8px;padding:10px 16px;margin:10px 0}.bad{color:#b00020}.bar.big{height:18px}.opt{margin-left:14px}.opt input{width:3.5em}ul{margin:4px 0;padding-left:22px}.steps{text-align:left;display:inline-block;margin:12px auto 0;font-size:.92em;color:#333}
 .bar{height:10px;background:#dde2ea;border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#2a8f5b}
 .badge{font-size:12px;padding:2px 8px;border-radius:10px;background:#e3e7ee}.dup{background:#ffe8b0}.err{background:#f8c9c9}.ok{background:#c9efd9}
 table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px 8px;border-bottom:1px solid #e3e7ee;text-align:left}
@@ -28,7 +28,7 @@ h2{margin:18px 0 6px;font-size:17px}#msg{color:#b00020;min-height:1.3em}.hide{di
 <div id="msg"></div>
 <div id="drive">
 <div id="drop"><p><b>Choose the scan drive (or any folder)</b><br>Pick it once: every PDF, JPEG, PNG and TIFF inside, in all sub-folders, is uploaded. You can also drag the drive or folder here.</p>
-<button id="choose">Choose drive or folder</button><input id="picker" type="file" webkitdirectory multiple class="hide"></div>
+<button id="choose">Choose drive or folder</button><input id="picker" type="file" webkitdirectory multiple class="hide"><ol class="steps"><li>Use Chrome or Edge.</li><li>Click <b>Choose drive or folder</b>, then click the drive in the left sidebar.</li><li>Do not click any file (they are greyed out). Click <b>Upload</b> at the bottom right, then <b>Upload</b> again when Chrome asks.</li><li>Or drag the drive icon from Finder or the desktop onto this box.</li></ol></div>
 <div id="summarybox" class="hide panel"><div id="summary"></div>
 <p><button id="go">Upload all</button> <label class="opt">Files at once <input id="conc" type="number" min="1" max="8" value="4"></label></p></div>
 <div id="runbox" class="hide panel"><div class="bar big"><i id="bar"></i></div><p id="stats"></p><p id="sub"></p><div id="failed"></div>
