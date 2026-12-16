@@ -72,3 +72,43 @@ def test_page_wiring_has_no_inline_handlers_and_loads_drive_js():
     html = open(os.path.join(ROOT, "upload/static/index.html")).read()
     assert 'webkitdirectory' in html and 'id="go"' in html and "Upload all" in html and 'src="/static/drive.js"' in html
     assert html.index("drive.js") < html.index("app.js")
+
+
+def _pending_file(client, store, bid, data):
+    sha = H(data)
+    r = client.post(f"/api/batches/{bid}/files", json={"sha256": sha, "name": "a.pdf", "bytes": len(data), "content_type": "application/pdf"}, headers=hdr(SC)).json()
+    store.fake_put(r["session_uri"], data)
+    return sha
+
+
+def test_close_marks_unfinished_files_failed_not_uploading(client, store, triggered):
+    bid = client.post("/api/batches", json={}, headers=hdr(SC)).json()["batch_id"]
+    _upload(client, bid, b"%PDF-1.4 ok one")
+    sha = _pending_file(client, store, bid, b"%PDF-1.4 never finished")
+    client.post(f"/api/batches/{bid}/close", headers=hdr(SC))
+    st = {f["sha256"]: f["status"] for f in store.get_json(B.mkey(bid))["files"]}
+    assert st[sha] == "failed" and "uploading" not in st.values()
+
+
+def test_late_done_on_closed_batch_is_queued_and_triggers_intake(client, store, triggered):
+    bid = client.post("/api/batches", json={}, headers=hdr(SC)).json()["batch_id"]
+    _upload(client, bid, b"%PDF-1.4 ok one")
+    sha = _pending_file(client, store, bid, b"%PDF-1.4 late arrival")
+    client.post(f"/api/batches/{bid}/close", headers=hdr(SC))
+    assert triggered == [bid]
+    r = client.post(f"/api/batches/{bid}/files/{sha}/done", headers=hdr(SC)).json()
+    assert r == {"status": "received"} and triggered == [bid, bid]
+    assert store.get_json(f"work/queue/{bid}/{sha}.json")["sha256"] == sha
+    client.post(f"/api/batches/{bid}/files/{sha}/done", headers=hdr(SC))      # repeat: no second trigger
+    assert triggered == [bid, bid]
+
+
+def test_retry_failed_goes_to_a_fresh_batch(client, store, triggered):
+    bid = client.post("/api/batches", json={}, headers=hdr(SC)).json()["batch_id"]
+    data = b"%PDF-1.4 retried"
+    sha = _pending_file(client, store, bid, data)
+    client.post(f"/api/batches/{bid}/close", headers=hdr(SC))
+    assert client.post(f"/api/batches/{bid}/files", json={"sha256": sha, "name": "a.pdf", "bytes": len(data), "content_type": "application/pdf"}, headers=hdr(SC)).status_code == 409
+    b2 = client.post("/api/batches", json={}, headers=hdr(SC)).json()["batch_id"]
+    _upload(client, b2, data)
+    assert client.post(f"/api/batches/{b2}/close", headers=hdr(SC)).json()["job_started"] is True

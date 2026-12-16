@@ -166,7 +166,7 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
     def api_get(request: Request, bid: str):
         _, m = mine_batch(request, bid)
         return {**B.summarise(m), "files": [{**{k: f.get(k) for k in ("sha256", "original_name", "bytes", "status")},
-                                                          **({"note": B.BUSY_MSG} if f["status"] == "uploading" and m["closed_at"] else {})} for f in m["files"]]}
+                                                          **({"note": B.BUSY_MSG} if B._pending(f) and m["closed_at"] else {})} for f in m["files"]]}
 
     @app.post("/api/batches/{bid}/files")
     async def api_file(request: Request, bid: str):
@@ -188,6 +188,11 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
         mine_batch(request, bid, write=True)
         r = B.file_done(store, bid, sha)
         log.info("file done batch=%s sha=%s status=%s", bid, sha[:12], r["status"])
+        if r.pop("late", False):                      # file_done queued it (work/queue); the batch was closed earlier, so no close will start intake
+            try:
+                log.info("late file intake batch=%s job_started=%s", bid, bool(trigger(bid)))
+            except Exception:
+                log.exception("job trigger error batch=%s", bid)
         return r
 
     @app.post("/api/batches/{bid}/close")
