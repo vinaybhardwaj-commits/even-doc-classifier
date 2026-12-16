@@ -30,7 +30,9 @@ def caller(name):
                 config=types.GenerateContentConfig(temperature=0)); return r.text
         return call
     import boto3
-    rt = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
+    rt = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
     anth = "anthropic" in BEDROCK[name]
     system = [{"text": PROMPT}] + ([{"cachePoint": {"type": "default"}}] if anth else [])
     cfg = {"maxTokens": int(os.environ.get("PANEL_MAXTOK", "600" if name in ("opus", "sonnet", "haiku") else "400" if name in ("kimi",) else "120"))}  # 120 truncated Opus JSON on 10 Dec (1,876 no-json rows)

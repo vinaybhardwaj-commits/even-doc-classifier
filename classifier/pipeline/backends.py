@@ -46,7 +46,9 @@ class RealBackends:
     def check_session(self):
         """Refuse to run Bedrock stages unless the STS Arn of profile `bedrock` ends in /page-classifier."""
         import boto3
-        arn = boto3.Session(profile_name=self.cfg["call"]["aws_profile"]).client("sts", region_name="ap-south-1").get_caller_identity()["Arn"]
+        try: from classifier.aws_federation import session as _bsess
+        except ImportError: from aws_federation import session as _bsess
+        arn = _bsess(profile_name=self.cfg["call"]["aws_profile"]).client("sts", region_name="ap-south-1").get_caller_identity()["Arn"]
         want = self.cfg["call"]["session_name"]
         if not arn.endswith("/" + want): raise SystemExit(f"session mismatch: Arn ends '{arn.split('/')[-1]}', need '{want}'. Stopping.")
 

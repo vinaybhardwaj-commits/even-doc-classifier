@@ -28,8 +28,10 @@ def retry(fn, meter=None, tries=5, sleep=time.sleep, kind=None):
 
 def bedrock_client(profile=DEFAULT_PROFILE, region=DEFAULT_REGION):
     import boto3
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
     from botocore.config import Config
-    return boto3.Session(profile_name=profile).client("bedrock-runtime", region_name=region,
+    return _bsess(profile_name=profile).client("bedrock-runtime", region_name=region,
                                                       config=Config(max_pool_connections=40, retries={"max_attempts": 1}, read_timeout=180))
 
 

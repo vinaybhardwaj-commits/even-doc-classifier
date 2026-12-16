@@ -33,7 +33,11 @@ spec:
                 - {name: STAGE_ATTEMPTS, value: "3"}
                 - {name: AWS_DEFAULT_REGION, value: ap-south-1}
                 - {name: GIT_SHA, value: GIT_SHA_PLACEHOLDER}
-                - name: AWS_ACCESS_KEY_ID          # Bedrock (profile page-classifier is written from these at start-up); Gemini uses the service account
-                  valueFrom: {secretKeyRef: {name: mrd-pipeline-aws-access-key-id, key: latest}}
-                - name: AWS_SECRET_ACCESS_KEY
-                  valueFrom: {secretKeyRef: {name: mrd-pipeline-aws-secret-access-key, key: latest}}
+                # Bedrock auth is keyless: the job's service account impersonates aws-access@even-prod, mints a Google OIDC ID token, and STS-exchanges it (classifier/aws_federation.py).
+                # Needs ONE grant (even-prod IAM, done by Arnav): roles/iam.serviceAccountTokenCreator on aws-access@even-prod.iam.gserviceaccount.com for mrd-pipeline@clinical-infra.iam.gserviceaccount.com.
+                - {name: MRD_BEDROCK_AUTH, value: oidc}
+                - {name: MRD_AWS_TARGET_SA, value: aws-access@even-prod.iam.gserviceaccount.com}
+                - {name: MRD_AWS_AUDIENCE, value: "588427270277"}
+                - {name: MRD_AWS_BEDROCK_ROLE_ARN, value: "arn:aws:iam::782595373278:role/GCPBedrockRole"}
+                - {name: MRD_AWS_S3_ROLE_ARN, value: "arn:aws:iam::782595373278:role/GCPAccessRole"}
+                - {name: MRD_AWS_REGION, value: ap-south-1}

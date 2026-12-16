@@ -90,8 +90,10 @@ def make_caller(name, cfg, role="blank"):
             return r.text
         return call
     import boto3
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
     from botocore.config import Config
-    rt = boto3.Session(profile_name=cc["aws_profile"]).client("bedrock-runtime", region_name=m["region"],
+    rt = _bsess(profile_name=cc["aws_profile"]).client("bedrock-runtime", region_name=m["region"],
             config=Config(read_timeout=cc["timeout_s"], retries={"max_attempts": 1}, user_agent_extra=cc["session_name"]))
     def call(b, system, user):
         sysb = [{"text": system}] + ([{"cachePoint": {"type": "default"}}] if m["cache_point"] else [])

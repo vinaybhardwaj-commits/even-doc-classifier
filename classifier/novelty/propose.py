@@ -45,15 +45,19 @@ def build_request(images, panel_codes, rows=None):
 
 def make_client():
     import boto3
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
     from botocore.config import Config
-    return boto3.Session(profile_name=PROFILE).client("bedrock-runtime", region_name=REGION,
+    return _bsess(profile_name=PROFILE).client("bedrock-runtime", region_name=REGION,
             config=Config(read_timeout=120, retries={"max_attempts": 1}, user_agent_extra=SESSION))
 
 
 def check_session():
     """Refuse to run unless the STS Arn ends in the session name. Prints nothing secret."""
     import boto3
-    arn = boto3.Session(profile_name=PROFILE).client("sts", region_name=REGION).get_caller_identity()["Arn"]
+    try: from classifier.aws_federation import session as _bsess
+    except ImportError: from aws_federation import session as _bsess
+    arn = _bsess(profile_name=PROFILE).client("sts", region_name=REGION).get_caller_identity()["Arn"]
     if not arn.endswith("/" + SESSION): raise SystemExit(f"session mismatch: Arn ends '{arn.split('/')[-1]}', need '{SESSION}'. Stopping.")
     return arn
 

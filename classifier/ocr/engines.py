@@ -42,7 +42,9 @@ class Bedrock(Engine):
         self.name = name; self.model = BEDROCK_IDS[name]; self.max_tokens = max_tokens
         if client is None:
             import boto3
-            client = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
+            try: from classifier.aws_federation import session as _bsess
+            except ImportError: from aws_federation import session as _bsess
+            client = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
         self.rt = client
     def call(self, jpeg, prompt):
         anth = "anthropic" in self.model

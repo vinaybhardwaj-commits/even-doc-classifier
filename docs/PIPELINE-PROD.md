@@ -27,7 +27,7 @@ No stage logic changed; `classifier/run/batch.py` only adds the batch adapter, G
 mrd-intake writes `filed/summaries/<batch_id>.json` in the inbox bucket as its last step (after every file and the manifest are updated), so no change to intake is needed: Eventarc (object finalized, path `filed/summaries/*.json`) → Workflows `mrd-pipeline-trigger` → Cloud Run Admin API `jobs.run` with `--batch <id>`. A re-run of intake re-triggers the pipeline; lock + markers make that safe. Batches that intake left in `needs_attention` are still processed (intake's own statuses are only flags).
 
 ## Deploy (not done by the build; run after review)
-1. Secrets in Secret Manager: `mrd-pipeline-aws-access-key-id`, `mrd-pipeline-aws-secret-access-key` (keys of the Bedrock caller behind profile `page-classifier`). Service account `mrd-pipeline@clinical-infra` and `mrd-pipeline-trigger@clinical-infra`.
+1. No AWS keys. Bedrock auth is OIDC federation (`classifier/aws_federation.py`, `MRD_BEDROCK_AUTH=oidc` in the job): `mrd-pipeline@clinical-infra` impersonates `aws-access@even-prod`, mints an ID token (audience 588427270277), STS AssumeRoleWithWebIdentity -> `GCPBedrockRole` (ap-south-1). The ONE grant needed (even-prod IAM, Arnav): `roles/iam.serviceAccountTokenCreator` on `aws-access@even-prod.iam.gserviceaccount.com` for `mrd-pipeline@clinical-infra.iam.gserviceaccount.com`. Verify afterwards with `python -m classifier.aws_federation --smoke`. Service accounts `mrd-pipeline@clinical-infra` and `mrd-pipeline-trigger@clinical-infra`.
 2. `deploy/deploy_pipeline.sh` (Cloud Build → Artifact Registry `mrd/mrd-pipeline:<sha>` → `gcloud run jobs replace deploy/mrd-pipeline.job.yaml`; `PRINT_ONLY=1` to preview). 4 vCPU / 16 GiB, task timeout 6 h, max retries 2.
 3. `deploy/deploy_trigger.sh` (Workflow + Eventarc trigger). First try one batch by hand: `gcloud run jobs execute mrd-pipeline --region asia-south1 --args=--batch=<id>`.
 
@@ -42,7 +42,7 @@ mrd-intake writes `filed/summaries/<batch_id>.json` in the inbox bucket as its l
 | `mrd-pipeline-trigger@` | `roles/run.invoker` (jobs.run: `roles/run.developer`) | job `mrd-pipeline`; also `roles/workflows.invoker`, `roles/eventarc.eventReceiver` |
 | GCS service agent of the inbox bucket | `roles/pubsub.publisher` | project (standard GCS → Eventarc setup) |
 | deployer | `roles/cloudbuild.builds.editor`, `roles/artifactregistry.writer`, `roles/run.admin`, `roles/iam.serviceAccountUser` on both service accounts, `roles/workflows.editor`, `roles/eventarc.admin` | project |
-Bedrock side (AWS): the `page-classifier` role needs `bedrock:InvokeModel` on the Sonnet 5.5 / Opus 5.5 inference profiles (as today).
+Bedrock side (AWS): the federated `GCPBedrockRole` (session name `page-classifier`) needs `bedrock:InvokeModel` on the Sonnet 5.5 / Opus 5.5 inference profiles (as today).
 
 ## Known limits (see `.bc/REPORT.md`)
 Only EHRC is enabled (`PIPELINE_HOSPITALS`). Names (`..._<seq>.pdf`), duplicate flags and cohort aggregates are computed over the documents of the batch only. The upload tool has no Drive folders, so folder-context linking is weaker than in the Drive runs. Reads and the Opus pass for handwritten / Kannada pages: only the `bedrock` reader runs in prod (`max_usd > 0`).

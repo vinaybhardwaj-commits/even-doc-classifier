@@ -55,7 +55,10 @@ def cost(model, i, o): a, b = PRICE[model]; return (i*a + o*b) / 1e6
 _tl = threading.local()
 def _bedrock():
     if not hasattr(_tl, "b"):
-        import boto3; _tl.b = boto3.Session(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
+        import boto3
+        try: from classifier.aws_federation import session as _bsess
+        except ImportError: from aws_federation import session as _bsess
+        _tl.b = _bsess(profile_name="bedrock").client("bedrock-runtime", region_name="ap-south-1")
     return _tl.b
 _gc = None
 def _gem():
