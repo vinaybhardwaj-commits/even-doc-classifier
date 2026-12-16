@@ -90,10 +90,10 @@ def score(names):
             res[tag] = (len(a), st.median(a) * 100, st.median(b) * 100, st.mean(a) * 100, st.mean(b) * 100, snaps, good, bad)
         print(name); 
         for tag, v in res.items(): print(f"  {tag:9s} n={v[0]} CER med {v[1]:.1f} -> snap {v[2]:.1f} | mean {v[3]:.1f} -> {v[4]:.1f} | snaps {v[5]} fixes {v[6]} harms {v[7]}")
-        rows = {0: [], 1: []}
+        rows = {0: [], 1: []}; fl = {f: k % 2 for k, f in enumerate(sorted({i[2:66] for i in out if i.startswith('H:')}))}   # alternate sorted files: balanced dev/test halves
         for i, x in out.items():
             if i.startswith("H:") and x["lines"]:
-                f = int(i[2:66][8:16], 16) % 2; rows[f] += line_errs(x["lines"], H[i[2:]]["target"])
+                f = fl[i[2:66]]; rows[f] += line_errs(x["lines"], H[i[2:]]["target"])
         for fld, nm in ((0, "mean-prob"), (1, "min-prob")):
             for tgt in (0.03, 0.05, 0.10):
                 p = pick(risk_cov(rows[0], fld), tgt)
