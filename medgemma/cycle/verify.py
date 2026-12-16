@@ -129,7 +129,9 @@ def verify_form(pipeline_files, review=(), segments=None, ink=None, blank_run_fi
                       verified_by=by, teacher_form=pipe.get(i, {}).get("form_code"), hospital=r.get("hospital"))
     for i, r in pipe.items():
         fc = r.get("form_code")
-        if TITLE(r.get("decided_by")) and fc: put(i, fc, "title_rule", r, blank=False if r.get("blank") is not True else None)
+        if TITLE(r.get("decided_by")) and fc:
+            if r.get("blank") is True: rej["title_rule_blank_unverified"] += 1; continue     # a titled but unfilled form is BLANK in our ontology: only ink + >=2 votes may label it (below)
+            put(i, fc, "title_rule", r, blank=False)
     for d, ids in docs.items():                                   # continuation: one titled form decides the document's untitled pages
         titled = {pipe[i]["form_code"] for i in ids if i in pipe and TITLE(pipe[i].get("decided_by")) and pipe[i].get("form_code") not in (None, BLANK)}
         if len(titled) != 1: rej["continuation_doc_not_single_titled_form"] += bool(titled); continue

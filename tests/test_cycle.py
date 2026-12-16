@@ -19,7 +19,9 @@ def test_shadow_logs_disagreement_without_text():
     assert [r["disagree"] for r in recs] == [True, False, False] and [r["answered"] for r in recs] == [True, False, False] and recs[2]["model_form_code"] is None
     rows = [json.loads(l) for l in open(d + "/s.jsonl")]; assert len(rows) == 3 and not any(k in rows[0] for k in ("text", "transcription", "patient_name"))
 def _rcr(tmp, blind=()):
-    os.makedirs(tmp + "/student/data"); wj(tmp + "/student/data/manifest.jsonl", [dict(key=b, blind="blind_x", blind_truth="ADMISSION_SLIP") for b in blind]); return tmp
+    from test_cycle_hygiene import fake_rcr
+    fake_rcr_dir = fake_rcr(); import shutil; shutil.copytree(fake_rcr_dir, tmp, dirs_exist_ok=True)
+    os.makedirs(tmp + "/student/data", exist_ok=True); wj(tmp + "/student/data/manifest.jsonl", [dict(key=b, blind="blind_x", blind_truth="ADMISSION_SLIP") for b in blind]); return tmp
 def test_harvest_trust_rules_and_exclusions():
     d = tempfile.mkdtemp(); rcr = _rcr(d + "/rcr", [pid(9)])
     p = [dict(id=pid(1), form_code="DISCHARGE_SUMMARY", decided_by="title_rule"), dict(id=pid(2), form_code="ADMISSION_SLIP", decided_by="panel_cheap", agreement=1.0),

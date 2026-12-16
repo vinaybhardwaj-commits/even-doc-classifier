@@ -76,3 +76,24 @@ def test_image_field_pointing_at_a_blind_page_is_a_hit():
     with pytest.raises(XL.LeakError): XL.assert_clean([dict(id=clean, image=f"../../r6/imgs/{SHA(1)}_0004.jpg")], e)
     with pytest.raises(XL.LeakError): XL.write_jsonl(tempfile.mkdtemp() + "/o.jsonl", [dict(id=clean, image=f"x/{SHA(2)}_0000.jpg")], e)
     assert not e.hit(dict(id="syn1", image="r6/imgs/syn001087.jpg"))
+
+import shutil
+def _drop(R, which):
+    p = {"ehrc": "medgemma/r4/blind_keys_r5.json", "v2": "medgemma/exclusion/ehbr_blind_v2_pages.txt"}
+    if which == "v2": os.remove(f"{R}/{p['v2']}"); return
+    k = json.load(open(f"{R}/{p['ehrc']}"))
+    if which == "ehrc_empty": k["ehrc_key2"] = []
+    if which == "ehbr_empty": k["ehbr_key"] = []
+    if which == "blind_missing": os.remove(f"{R}/{p['ehrc']}"); return
+    json.dump(k, open(f"{R}/{p['ehrc']}", "w"))
+@pytest.mark.parametrize("which", ["ehrc_empty", "ehbr_empty", "blind_missing", "v2", "v2_empty"])
+def test_missing_or_empty_required_source_raises(which):
+    R = fake_rcr()
+    if which == "v2_empty": open(f"{R}/medgemma/exclusion/ehbr_blind_v2_pages.txt", "w").write("\n")
+    else: _drop(R, which)
+    with pytest.raises(XL.LeakError): XL.build(R)
+    with pytest.raises(XL.LeakError): XL.load(R)
+def test_an_id_from_each_required_key_file_is_caught():
+    R = fake_rcr([pid(11)], [pid(12)]); open(f"{R}/medgemma/exclusion/ehbr_blind_v2_pages.txt", "w").write(pid(13) + "\n"); ex = XL.load(R)
+    for n in (11, 12, 13): assert ex.hit(pid(n)) and ex.hit(pid(n, 5))
+    assert not ex.hit(pid(14)) and set(ex.meta["by_source"]) >= set(XL.REQUIRED) and not ex.meta["absent_sources"][:0]

@@ -88,3 +88,16 @@ def test_norm_read_identity_teach_format():
     r = V.norm_read_identity({"uhid": "97866", "patient_name": "A B", "age_sex": "58 Y Female", "hospital": "x", "document_date": "2025-10-02"})
     assert r == {"uhid": "UHID97866", "name": "A B", "sex": "Female"}
     assert V.norm_read_identity({"uhid": "AH2122/000447"})["uhid"] == "AH2122/000447"
+
+def test_titled_but_blank_page_is_not_emitted_as_filled():
+    R = fake_rcr([pid(900)])
+    pipe = tmp("p.jsonl", [dict(id=pid(1, 0), form_code="DISCHARGE_SUMMARY", decided_by="title_rule:exact", blank=True, doc_id="d1"),
+                           dict(id=pid(1, 1), form_code="NURSING_CHART", decided_by="panel", blank=True, doc_id="d1"),
+                           dict(id=pid(2, 0), form_code="ADMISSION_SLIP", decided_by="title_rule", blank=False, doc_id="d2"),
+                           dict(id=pid(3, 0), form_code="ADMISSION_SLIP", decided_by="title_rule", blank=True, doc_id="d3")])
+    ink = tmp("ink.jsonl", [dict(id=pid(3, 0), ink=0.0)])
+    v1 = tmp("v1.jsonl", [dict(id=pid(3, 0), blank=True)]); v2 = tmp("v2.jsonl", [dict(id=pid(3, 0), blank=True)])
+    rows, S = VF.verify_form([pipe], ink=ink, blank_run_files=[v1, v2], vocab=V, rcr=R)
+    assert pid(1, 0) not in rows and pid(1, 1) not in rows and S["rejected"]["title_rule_blank_unverified"] == 2
+    assert rows[pid(2, 0)]["blank"] is False and rows[pid(2, 0)]["verified_by"] == "title_rule"
+    assert rows[pid(3, 0)]["form_code"] == "BLANK_OR_STRUCK_THROUGH" and rows[pid(3, 0)]["blank"] is True and rows[pid(3, 0)]["verified_by"] == "ink"

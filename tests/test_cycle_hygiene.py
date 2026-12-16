@@ -12,15 +12,15 @@ def wj(path, rows):
 def fake_rcr(blind_ehrc=(), blind_ehbr=(), kn=(), bench=(), holdout_files=()):
     t = tempfile.mkdtemp(); R = t + "/rcr"
     for d in ("medgemma/r4", "student/data", "kn100", "ocr_bakeoff", "bench"): os.makedirs(f"{R}/{d}")
-    json.dump({"ehrc_key2": list(blind_ehrc), "ehbr_key": list(blind_ehbr)}, open(f"{R}/medgemma/r4/blind_keys_r5.json", "w"))
+    json.dump({"ehrc_key2": list(blind_ehrc) + [pid(9001)], "ehbr_key": list(blind_ehbr) + [pid(9002)]}, open(f"{R}/medgemma/r4/blind_keys_r5.json", "w"))
     json.dump({i: {} for i in kn}, open(f"{R}/kn100/reference.json", "w")); json.dump({"ids": [], "files": list(holdout_files), "have_ref": []}, open(f"{R}/medgemma/r4/holdout_kn.json", "w"))
     json.dump({"printed": list(bench)}, open(f"{R}/ocr_bakeoff/sample.json", "w")); json.dump({i: {} for i in bench}, open(f"{R}/bench/sample.json", "w")); open(f"{R}/key_ids.txt", "w").write("")
-    wj(f"{R}/student/data/manifest.jsonl", []); return R
+    wj(f"{R}/student/data/manifest.jsonl", []); os.makedirs(f"{R}/medgemma/exclusion", exist_ok=True); open(f"{R}/medgemma/exclusion/ehbr_blind_v2_pages.txt", "w").write(pid(9003) + "\n"); return R
 def test_exclusion_list_has_every_source_page_and_file():
     R = fake_rcr([pid(1)], [pid(2)], [pid(3)], [pid(4)], [SHA(5)]); ex = XL.build(R)
     assert ex.hit(pid(1)) and ex.hit(pid(2)) and ex.hit(pid(3)) and ex.hit(pid(4))
     assert ex.hit(pid(1, 9)) and ex.hit(pid(5, 2))                 # another page of a blind file / a holdout file
-    assert not ex.hit(pid(6)) and ex.meta["files"] == 5 and os.path.exists(f"{R}/medgemma/exclusion/exclusion_list.json")
+    assert not ex.hit(pid(6)) and ex.meta["files"] == 8 and os.path.exists(f"{R}/medgemma/exclusion/exclusion_list.json")
     open(R + "/new.txt", "w").write(pid(7, 3) + "\n" + SHA(8) + "\n"); ex2 = XL.load(R, extra=[R + "/new.txt"])      # a new hospital's blind sample: page id and bare file sha
     assert ex2.hit(pid(7)) and ex2.hit(pid(8, 1)) and not XL.load(R).hit(pid(7))                                          # extras are per call, not written into the shared list
 def test_assert_clean_hard_stop():

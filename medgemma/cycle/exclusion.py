@@ -19,7 +19,7 @@ def _walk(o, out):
     elif isinstance(o, dict): [_walk(v, out) for v in o.values()]; [_walk(k, out) for k in o]
     elif isinstance(o, list): [_walk(v, out) for v in o]
 def sources(rcr=RCR, extra=()):
-    """-> {source name: (page ids, file shas)}; missing source files are skipped but recorded as absent"""
+    """-> {source name: (page ids, file shas)}; optional missing source files are skipped but recorded as absent; REQUIRED sources (ehrc_blind200, ehbr_blind200, ehbr_blind_v2) missing or empty raise LeakError"""
     S, ab = {}, []
     def src(name, pages=(), files=()): S[name] = (set(pages), set(files))
     p = f"{rcr}/medgemma/r4/blind_keys_r5.json"
@@ -44,9 +44,13 @@ def sources(rcr=RCR, extra=()):
         else: ab.append(p)
     p = f"{rcr}/medgemma/exclusion/ehbr_blind_v2_pages.txt"
     if os.path.exists(p): src("ehbr_blind_v2", [x for x in open(p).read().split() if x])
+    else: ab.append(p)
     for f in extra:      # one id (sha_page) or bare file sha per line; e.g. the 200-page blind sample of a new hospital
         ids = [l.strip() for l in open(f) if l.strip()]; src("extra:" + os.path.basename(f), [i for i in ids if "_" in i], [i for i in ids if "_" not in i])
+    bad = [n for n in REQUIRED if not S.get(n) or not S[n][0]]
+    if bad: raise LeakError(f"required exclusion source(s) missing or empty: {bad}; absent files: {ab}")      # fail closed: a blind key we cannot read must stop every builder
     return S, ab
+REQUIRED = ("ehrc_blind200", "ehbr_blind200", "ehbr_blind_v2")
 IMG_KEYS = ("image", "img", "image_path", "images", "path")
 _HEX = re.compile(r"^[0-9a-f]{12,64}$"); _SYNTH = re.compile(r"^(syn|moz|mozc)\d")
 def refs(x):
