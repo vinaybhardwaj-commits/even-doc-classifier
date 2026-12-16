@@ -65,3 +65,14 @@ def test_every_repo_training_writer_uses_the_guard():
     for fn in ("build_r5.py", "build_r6.py", "build_r7.py", "build_train.py", "cycle/build_cls_set.py", "cycle/harvest.py", "cycle/harvest_reader.py"):
         t = open(f"{root}/{fn}").read(); assert "write_jsonl(" in t, fn
         assert not re.search(r'(train|val|labels|\{name\}|\{n\})\.jsonl"\s*,\s*"w"', t), fn
+
+def test_image_field_pointing_at_a_blind_page_is_a_hit():
+    """adjudicator gap: clean id, but the image path is a blind page / blind file crop"""
+    e = ex1(); clean = f"{K(9)}_0003"
+    assert not e.hit(dict(id=clean, image=f"../../r6/imgs/{K(9)}_0003.jpg"))
+    for img in (f"../../r6/imgs/{SHA(1)}_0004.jpg", f"r8/masked/{SHA(1)}_0004.jpg", f"{SHA(1)[:16]}_4.jpg", f"/data/x/{SHA(2)}/crop.png", f"..\\\\imgs\\\\{SHA(1)}_0001.jpg"):
+        assert e.hit(dict(id=clean, image=img)), img
+    assert e.hit(dict(id=clean, images=[f"a/{K(9)}_0001.jpg", f"a/{SHA(1)}_0002.jpg"]))
+    with pytest.raises(XL.LeakError): XL.assert_clean([dict(id=clean, image=f"../../r6/imgs/{SHA(1)}_0004.jpg")], e)
+    with pytest.raises(XL.LeakError): XL.write_jsonl(tempfile.mkdtemp() + "/o.jsonl", [dict(id=clean, image=f"x/{SHA(2)}_0000.jpg")], e)
+    assert not e.hit(dict(id="syn1", image="r6/imgs/syn001087.jpg"))

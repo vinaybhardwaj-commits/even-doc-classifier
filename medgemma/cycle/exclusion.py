@@ -47,6 +47,7 @@ def sources(rcr=RCR, extra=()):
     for f in extra:      # one id (sha_page) or bare file sha per line; e.g. the 200-page blind sample of a new hospital
         ids = [l.strip() for l in open(f) if l.strip()]; src("extra:" + os.path.basename(f), [i for i in ids if "_" in i], [i for i in ids if "_" not in i])
     return S, ab
+IMG_KEYS = ("image", "img", "image_path", "images", "path")
 _HEX = re.compile(r"^[0-9a-f]{12,64}$"); _SYNTH = re.compile(r"^(syn|moz|mozc)\d")
 def refs(x):
     """Normalise ANY page reference to its candidate FILE sha(s): a str id or a row dict. Handles `<sha64>_<NNNN>`, `<sha[:16]>_<n>` (batch runner pages.jsonl), bare full/short sha, `_pN`, `_plain`, `#x`, 0/1-based pages (file level, so the page index is irrelevant),
@@ -59,6 +60,13 @@ def refs(x):
     if i:
         t = i.split("_")[0]
         if _HEX.match(t): c.append(t)
+    for k in IMG_KEYS:      # an image path can name a different page than the id (clean id, blind crop): its file sha counts too
+        for v in (row.get(k) if isinstance(row.get(k), list) else [row.get(k)]):
+            if not isinstance(v, str) or not v.strip(): continue
+            b = os.path.splitext(v.strip().replace("\\", "/").rsplit("/", 1)[-1])[0].lower().split("#")[0]
+            for t in re.split(r"[_\-. ]", b)[:1]:
+                if _HEX.match(t): c.append(t)
+            for t in re.findall(r"[0-9a-f]{64}", v.lower()): c.append(t)       # any full sha in the path (directory names too)
     syn = bool(i) and bool(_SYNTH.match(i)) and not c
     return c, syn
 class Excl:
@@ -74,7 +82,12 @@ class Excl:
         if syn: return False
         if not c: return True
         sid = i if isinstance(i, str) else str(i.get("id") or "")
-        return sid in self.pages or any(self._file_hit(h) for h in c)
+        if sid in self.pages or any(self._file_hit(h) for h in c): return True
+        if isinstance(i, dict):
+            for k in IMG_KEYS:
+                for v in (i.get(k) if isinstance(i.get(k), list) else [i.get(k)]):
+                    if isinstance(v, str) and os.path.splitext(v.rsplit("/", 1)[-1])[0] in self.pages: return True
+        return False
     def hits(self, ids): return sorted((i if isinstance(i, str) else str(i.get("id"))) for i in ids if self.hit(i))
     def to_json(self): return dict(pages=sorted(self.pages), files=sorted(self.files))
     @classmethod
