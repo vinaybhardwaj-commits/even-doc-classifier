@@ -8,6 +8,6 @@ if [ "$1" = "train" ]; then
   python3 medgemma/build_r12.py | tee $D/build.out; $M run medgemma/mrd_r12.py::render_own 2>&1 | grep -a "rendered" | tee -a $D/driver.log
   $M run medgemma/mrd_r12.py::assemble 2>&1 | grep -a "^{" | tee $D/assemble.out; cp $D/assemble.out $D/mix_report.txt
   $M deploy medgemma/train_lora.py 2>&1 | tail -2 >> $D/driver.log
-  python3 medgemma/spawn_train.py --out ft/26b-r12 --setname r12 --init ft/26b-r7 --lr 3e-5 --gpu h100 | tee $D/spawn.id
+  ~/modal-venv/bin/python3 medgemma/spawn_train.py --out ft/26b-r12 --setname r12 --init ft/26b-r7 --lr 3e-5 --gpu h100 | tee $D/spawn.id
   date +%s > $D/spawn.ts
 fi
