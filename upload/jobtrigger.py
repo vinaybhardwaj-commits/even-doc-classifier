@@ -3,7 +3,7 @@ import os, logging
 log = logging.getLogger("mrd.job")
 
 
-def trigger_intake(batch_id):
+def trigger_intake(batch_id, sha=None):
     project = os.environ.get("GCP_PROJECT", "clinical-infra")
     region = os.environ.get("REGION", "asia-south1")
     job = os.environ.get("INTAKE_JOB", "mrd-intake")
@@ -13,7 +13,7 @@ def trigger_intake(batch_id):
     from google.auth.transport.requests import AuthorizedSession
     creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
     url = f"https://run.googleapis.com/v2/projects/{project}/locations/{region}/jobs/{job}:run"
-    r = AuthorizedSession(creds).post(url, json={"overrides": {"containerOverrides": [{"args": [batch_id]}]}}, timeout=30)
+    r = AuthorizedSession(creds).post(url, json={"overrides": {"containerOverrides": [{"args": [batch_id] + (["--sha256", sha, "--once"] if sha else [])}]}}, timeout=30)
     if r.status_code >= 300:
         log.error("job trigger failed batch=%s status=%s", batch_id, r.status_code)
         return False

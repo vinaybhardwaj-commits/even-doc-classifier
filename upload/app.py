@@ -190,7 +190,7 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
         log.info("file done batch=%s sha=%s status=%s", bid, sha[:12], r["status"])
         if r.pop("late", False):                      # file_done queued it (work/queue); the batch was closed earlier, so no close will start intake
             try:
-                log.info("late file intake batch=%s job_started=%s", bid, bool(trigger(bid)))
+                log.info("late file intake batch=%s job_started=%s", bid, bool(trigger(bid, sha)))
             except Exception:
                 log.exception("job trigger error batch=%s", bid)
         return r

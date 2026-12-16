@@ -30,7 +30,10 @@ def store():
 
 @pytest.fixture
 def triggered():
-    return []
+    class T(list):
+        late = None
+    t = T(); t.late = []          # late: (batch, sha) for single-file triggers
+    return t
 
 
 @pytest.fixture
@@ -40,7 +43,7 @@ def fg():
 
 @pytest.fixture
 def client(store, triggered, fg):
-    app = create_app(store=store, oauth=fg.oauth(), trigger=lambda b: triggered.append(b) or True, dev_trust=False, service_origins=["https://svc.example.test"])
+    app = create_app(store=store, oauth=fg.oauth(), trigger=lambda b, sha=None: (triggered.late.append((b, sha)) if sha else triggered.append(b)) or True, dev_trust=False, service_origins=["https://svc.example.test"])
     c = TestClient(app, base_url="https://svc.example.test", headers={"X-Requested-With": "mrd"})
     c.fg, c.oauth = fg, app.state.auth.oauth
     return c
