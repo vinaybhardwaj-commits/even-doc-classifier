@@ -66,7 +66,7 @@ def test_three_file_batch_with_duplicate_end_to_end(client, store, triggered):
     mine = client.get("/api/batches?mine=1", headers=hdr(SC)).json()["batches"]
     assert next(x for x in mine if x["batch_id"] == bid)["processed"] == 2
     assert client.get("/api/batches?mine=1", headers=hdr(OT)).json()["batches"] == []
-    assert "/" in client.get("/").text and "Finish batch" in client.get("/").text
+    assert "/" in client.get("/").text and "Upload all" in client.get("/").text
 
 
 def ingest(store, bid, data):

@@ -11,7 +11,7 @@ button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid #14365d;
 a.btn{display:inline-block;padding:8px 16px;border-radius:6px;border:1px solid #14365d;background:#14365d;color:#fff;text-decoration:none;margin-right:6px}
 a.btn.sec{background:#fff;color:#14365d}
 button.sec{background:#fff;color:#14365d} button:disabled{opacity:.5;cursor:default}
-.file{background:#fff;border-radius:6px;padding:7px 10px;margin:5px 0;display:grid;grid-template-columns:1fr 200px 130px;gap:10px;align-items:center}
+.panel{background:#fff;border-radius:8px;padding:10px 16px;margin:10px 0}.bad{color:#b00020}.bar.big{height:18px}.opt{margin-left:14px}.opt input{width:3.5em}ul{margin:4px 0;padding-left:22px}
 .bar{height:10px;background:#dde2ea;border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#2a8f5b}
 .badge{font-size:12px;padding:2px 8px;border-radius:10px;background:#e3e7ee}.dup{background:#ffe8b0}.err{background:#f8c9c9}.ok{background:#c9efd9}
 table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px 8px;border-bottom:1px solid #e3e7ee;text-align:left}
@@ -26,14 +26,15 @@ h2{margin:18px 0 6px;font-size:17px}#msg{color:#b00020;min-height:1.3em}.hide{di
 <p id="sioff" class="hide"><b>Sign-in is not switched on yet.</b></p></div>
 <div id="app" class="hide">
 <div id="msg"></div>
-<div id="nobatch"><button id="start">Start a new batch</button> <span>A batch is one sitting at the scanner.</span></div>
-<div id="batch" class="hide">
-<div id="drop"><p><b>Drop your scanned files here</b><br>PDF, JPEG, PNG or TIFF, up to 1 GB each</p>
-<button class="sec" id="add">Add files</button><input id="pick" type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff" class="hide"></div>
-<div id="files"></div>
-<p><button id="finish">Finish batch</button></p></div>
+<div id="drive">
+<div id="drop"><p><b>Choose the scan drive (or any folder)</b><br>Pick it once: every PDF, JPEG, PNG and TIFF inside, in all sub-folders, is uploaded. You can also drag the drive or folder here.</p>
+<button id="choose">Choose drive or folder</button><input id="picker" type="file" webkitdirectory multiple class="hide"></div>
+<div id="summarybox" class="hide panel"><div id="summary"></div>
+<p><button id="go">Upload all</button> <label class="opt">Files at once <input id="conc" type="number" min="1" max="8" value="4"></label></p></div>
+<div id="runbox" class="hide panel"><div class="bar big"><i id="bar"></i></div><p id="stats"></p><p id="sub"></p><div id="failed"></div>
+<p><button id="retry" class="sec hide">Retry failed</button></p></div></div>
 <h2>Your last 20 batches</h2>
 <table><thead><tr><th>Started</th><th>Files</th><th>Received</th><th>Processed</th><th>Needs attention</th><th>Already had</th></tr></thead><tbody id="mine"></tbody></table>
 <div id="review" class="hide"><h2>All batches (reviewer)</h2><table><thead><tr><th>Batch</th><th>Operator</th><th>Files</th><th>Processed</th><th>Needs attention</th><th></th></tr></thead><tbody id="all"></tbody></table><div id="docs"></div></div>
 </div></main>
-<script src="/static/app.js"></script></body></html>
+<script src="/static/drive.js"></script><script src="/static/app.js"></script></body></html>

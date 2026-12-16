@@ -175,6 +175,14 @@ def create_app(store=None, oauth=None, trigger=None, dev_trust=None, service_ori
         log.info("file registered batch=%s duplicate=%s", bid, r["duplicate"])
         return r
 
+    @app.post("/api/files/known")
+    async def api_known(request: Request):
+        u = me(request)
+        if u["role"] not in ("scanner", "admin"):
+            raise HTTPException(403, "Your account can view batches but not upload.")
+        body = await request.json()
+        return {"known": await run_in_threadpool(B.known_shas, store, body.get("sha256") if isinstance(body, dict) else None)}
+
     @app.post("/api/batches/{bid}/files/{sha}/done")
     def api_done(request: Request, bid: str, sha: str):
         mine_batch(request, bid, write=True)
