@@ -98,7 +98,7 @@ def _page_names(ev): return [n for n in ev["names"] if N.name_tokens(n) and not 
 
 
 def _name_agrees(ev, ind):
-    """A page name agrees with a KX name: exact token rule, or the v5 one-edit-per-token rule (handwriting spells 'Srivali' for 'Srivalli')."""
+    """A page name agrees with a KX name: exact token rule, or the v5 one-edit-per-token rule (one missing double letter in handwriting is tolerated)."""
     return any(N.name_agrees(n, rn) or N.name_agrees_v5(n, rn) for n in _page_names(ev) for rn in ind["names"])
 
 
