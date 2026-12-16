@@ -130,7 +130,7 @@ def verify_form(pipeline_files, review=(), segments=None, ink=None, blank_run_fi
     for i, r in pipe.items():
         fc = r.get("form_code")
         if TITLE(r.get("decided_by")) and fc:
-            if r.get("blank") is True: rej["title_rule_blank_unverified"] += 1; continue     # a titled but unfilled form is BLANK in our ontology: only ink + >=2 votes may label it (below)
+            if r.get("blank") is True or fc == BLANK: rej["title_rule_blank_unverified"] += 1; continue     # a titled but unfilled form is BLANK in our ontology: only ink + >=2 votes may label it (below)
             put(i, fc, "title_rule", r, blank=False)
     for d, ids in docs.items():                                   # continuation: one titled form decides the document's untitled pages
         titled = {pipe[i]["form_code"] for i in ids if i in pipe and TITLE(pipe[i].get("decided_by")) and pipe[i].get("form_code") not in (None, BLANK)}

@@ -101,3 +101,11 @@ def test_titled_but_blank_page_is_not_emitted_as_filled():
     assert pid(1, 0) not in rows and pid(1, 1) not in rows and S["rejected"]["title_rule_blank_unverified"] == 2
     assert rows[pid(2, 0)]["blank"] is False and rows[pid(2, 0)]["verified_by"] == "title_rule"
     assert rows[pid(3, 0)]["form_code"] == "BLANK_OR_STRUCK_THROUGH" and rows[pid(3, 0)]["blank"] is True and rows[pid(3, 0)]["verified_by"] == "ink"
+
+def test_title_row_coded_blank_without_blank_field_is_not_emitted_as_filled():
+    R = fake_rcr([pid(900)])
+    pipe = tmp("p2.jsonl", [dict(id=pid(5, 0), form_code="BLANK_OR_STRUCK_THROUGH", decided_by="title_rule:exact", doc_id="d5"),
+                            dict(id=pid(6, 0), form_code="ADMISSION_SLIP", decided_by="title_rule", doc_id="d6")])
+    rows, S = VF.verify_form([pipe], vocab=V, rcr=R)
+    assert pid(5, 0) not in rows and S["rejected"]["title_rule_blank_unverified"] == 1
+    assert rows[pid(6, 0)]["blank"] is False
