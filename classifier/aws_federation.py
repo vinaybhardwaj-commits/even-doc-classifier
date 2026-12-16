@@ -23,7 +23,7 @@ DEFAULTS = {  # plain env in the job; these are the production values
     "MRD_AWS_REGION": "ap-south-1",
 }
 SESSION_NAMES = ("page-classifier", "form-novelty")   # RoleSessionName; the stages check the STS ARN ends in /<name>
-SMOKE_MODEL = "global.anthropic.claude-haiku-5-5"
+SMOKE_MODEL = "global.anthropic.claude-sonnet-5-5"
 
 _lock = threading.Lock()
 _cache = {}
