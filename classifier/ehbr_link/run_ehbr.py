@@ -1,13 +1,13 @@
 """Apply the EHBR linking uplift to a doclevel result set (offline except the Opus page confirm).
 python -m classifier.ehbr_link.run_ehbr --files F --identity I --pages P --registry R --visits V --docs results_docs.jsonl --out DIR [--confirm-cap-usd N] [--objects obj_index.json]
-Steps: propagate (in-admission) -> noreg (scored candidates; Opus page-read confirm when --confirm-cap-usd > 0) -> writes DIR/results_docs.jsonl (same schema,
+Steps: uhidfix (uhid_not_found rescue, see uhidfix.py) -> propagate (in-admission) -> noreg (scored candidates; Opus page-read confirm when --confirm-cap-usd > 0) -> writes DIR/results_docs.jsonl (same schema,
 existing blocks kept) and DIR/link_summary.json. Never writes outside DIR. Images are fetched read-only from the mirror bucket."""
 import argparse, json, os, sys, io, threading
 from collections import Counter
 from ..identity import match as M
 from ..resolver import config as C, documents as DOC, doclevel as DL
 from ..resolver.registry import Registry
-from . import propagate as P, noreg as NR
+from . import propagate as P, noreg as NR, uhidfix as UF
 
 NOREG_REASONS = {"no_uhid", "no_evidence", "nameless_no_verified_sibling"}
 
@@ -23,7 +23,7 @@ def unit_rows(files, ids, pages):
 class PageImages:
     """unit sha ('<file sha>#<start>-<end>', 1-based pages, or a bare file sha) -> up to n JPEG bytes. Source PDFs come read-only from the mirror bucket."""
     def __init__(self, objects_json, local_dir=None, n=6):
-        self.idx, self.local, self.n, self.cache, self.lk, self.bkt = json.load(open(objects_json)), local_dir, n, {}, threading.Lock(), None
+        self.idx, self.local, self.n, self.cache, self.lk, self.bkt = (json.load(open(objects_json)) if objects_json else {}), local_dir, n, {}, threading.Lock(), None
 
     def pdf(self, sha):
         with self.lk:
@@ -69,8 +69,6 @@ def run(a):
     summ = {"documents": len(recs), "linked_before": sum(r["status"] == "linked" for r in recs),
             "unlinked_reasons_before": dict(Counter(DL.first_reason(r) for r in recs if r["status"] != "linked").most_common(15)),
             "double_linked_before": len(P.double_linked(recs))}
-    recs, pn = P.propagate(recs, rows, reg, cfg); summ["propagate"] = pn
-    summ["linked_after_propagate"] = sum(r["status"] == "linked" for r in recs)
     confirm = None
     if a.confirm_cap_usd > 0:
         from ..resolver.adjudicate_bedrock import make_page_adjudicator
@@ -78,6 +76,10 @@ def run(a):
         meter = Meter(a.confirm_cap_usd, os.path.join(a.out, "confirm_cost.json"))
         from ..resolver.stagecache import StageCache
         confirm = make_page_adjudicator(PageImages(a.objects, a.objects_dir), meter, cache=StageCache(os.path.join(a.out, "confirm_cache")), profile="bedrock", region="ap-south-1")
+    recs, fx = UF.run(recs, rows, reg, cfg, confirm=confirm); summ["uhidfix"] = fx
+    summ["linked_after_uhidfix"] = sum(r["status"] == "linked" for r in recs)
+    recs, pn = P.propagate(recs, rows, reg, cfg); summ["propagate"] = pn
+    summ["linked_after_propagate"] = sum(r["status"] == "linked" for r in recs)
     nr = Counter(); out = []
     file_who = P.file_individuals(recs)
     from concurrent.futures import ThreadPoolExecutor

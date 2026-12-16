@@ -8,23 +8,47 @@ _UHID_PREFIX = re.compile(r"^(?:(?:UHID|UHI|UH1D|UHD)(?:NUMBER|NO)?)?[\-:#./]*",
 
 # Altius / EHBR convention: db13 kx_uhid is AHYYYY/NNNNNN (YYYY = two consecutive Indian-FY years, e.g. 2122;
 # NNNNNN = zero-padded sequence). Scans write it with any separator or none, so every such read is canonicalised.
-_AH_SEP = r"[\-_/.]*"
-_AH_CANON = re.compile(r"AH" + _AH_SEP + r"(\d{2})" + _AH_SEP + r"(\d{2})" + _AH_SEP + r"(\d{1,6})")
+_AH_SEP = r"[\-_/.LI|]*"                  # handwritten '/' is often read as l / I / | (input is upper-cased, so l -> L)
+_AH_CANON = re.compile(r"AH" + _AH_SEP + r"(\d{2})" + _AH_SEP + r"(\d{2})" + _AH_SEP + r"(\d+)")
+_AH_FY3 = re.compile(r"AH(\d{2})(\d)[\-_/.LI|]+(\d+)")      # 'AH212/123': the last FY digit dropped (AH212 -> AH2122)
+# Valid KX UHID (even monorepo integrations/db/dblookups/kx_uhid.go): (?i)^(uhid-\d+|AH(2122|2223|2324|2425|2526|2627)/\d+)$
+KX_AH_FY = ("2122", "2223", "2324", "2425", "2526", "2627")
+KX_UHID_RE = re.compile(r"(?i)(uhid-\d+|AH(?:2122|2223|2324|2425|2526|2627)/\d+)")
+
+
+def is_valid_kx_uhid(u):
+    return bool(u) and KX_UHID_RE.fullmatch(str(u)) is not None
+
+
+def _ah_seq(seq):
+    """Sequence digits -> 6-digit pad. Excess leading zeros are stripped; a number that still needs more than 6 digits is no UHID."""
+    n = int(seq)
+    return f"{n:06d}" if n <= 999999 else None
 
 
 def canonical_ah(body):
-    """'AH...' (upper-case, spaces stripped) -> 'AHyyyy/nnnnnn', or None when it is not a well-formed Altius UHID
-    (second FY year must be first+1 mod 100; sequence 1-6 digits). O -> 0 inside the digit part only."""
+    """'AH...' (upper-case, spaces stripped) -> 'AHyyyy/nnnnnn', or None when it is not a well-formed, KX-valid Altius UHID
+    (second FY year must be first+1 mod 100 and the FY one KX knows; sequence zero-padded to 6, excess leading zeros stripped;
+    separator may be - _ / . or a misread l I |; AH212/n -> AH2122/n). O -> 0 inside the digit part only."""
     if not body.startswith("AH"):
         return None
     fixed = "AH" + body[2:].replace("O", "0")
     m = _AH_CANON.fullmatch(fixed)
+    if m:
+        y1, y2, seq = m.groups()
+        if int(y2) != (int(y1) + 1) % 100:
+            m = None
     if not m:
-        return None
-    y1, y2, seq = m.groups()
-    if int(y2) != (int(y1) + 1) % 100:
-        return None
-    return f"AH{y1}{y2}/{int(seq):06d}"
+        m3 = _AH_FY3.fullmatch(fixed)
+        if not m3:
+            return None
+        y1, d, seq = m3.groups()
+        y2 = f"{(int(y1) + 1) % 100:02d}"
+        if y2[0] != d:
+            return None
+    s = _ah_seq(seq)
+    out = f"AH{y1}{y2}/{s}" if s else None
+    return out if out and is_valid_kx_uhid(out) else None
 
 
 def normalize_uhid(raw):

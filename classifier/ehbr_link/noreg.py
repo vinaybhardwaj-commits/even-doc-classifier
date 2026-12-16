@@ -53,6 +53,12 @@ def candidates(ev, reg, hospital_uid=None):
     return sorted(out, key=lambda c: -c["score"])
 
 
+def cand_dict(ind):
+    """Registry individual -> the candidate block the Opus page confirm is shown."""
+    return {"uhid": ind["kx_uhid"], "names": ind["names"], "gender": ind["gender"], "gender_raw": ind["gender_raw"], "age_raw": ind["age_raw"],
+            "visits": [{"start": str(v["start"]) if v["start"] else "", "end": str(v["end"]) if v["end"] else ""} for v in ind["visits"] if v["type"] == "IP"]}
+
+
 def resolve_noreg(r, row, reg, cfg, confirm=None, hospital_uid=None):
     """One unlinked document record r (reason in no-UHID set) -> new record. confirm(evidence_summary, [cand], ctx) -> {verdict, candidate, reason}
     (resolver.adjudicate_bedrock.make_page_adjudicator); None = no model: candidates only."""
@@ -64,8 +70,7 @@ def resolve_noreg(r, row, reg, cfg, confirm=None, hospital_uid=None):
         r["noreg"] = "below_threshold" if top else "no_candidate"; return r
     ind = reg.inds[top["individual_id"]]
     if confirm is None: r["noreg"] = "needs_confirm"; return r
-    cand = {"uhid": ind["kx_uhid"], "names": ind["names"], "gender": ind["gender"], "gender_raw": ind["gender_raw"], "age_raw": ind["age_raw"],
-            "visits": [{"start": str(v["start"]) if v["start"] else "", "end": str(v["end"]) if v["end"] else ""} for v in ind["visits"] if v["type"] == "IP"]}
+    cand = cand_dict(ind)
     v = confirm({"document_dates": [str(d) for d in ev["dates"]]}, [cand], {"sha256": r.get("unit_sha256") or r.get("file"), "file": r.get("file")})
     if v.get("verdict") == "same" and v.get("candidate") == ind["kx_uhid"]:
         r.update(status="linked", individual_id=top["individual_id"], patient_uhid=ind["kx_uhid"], rung="NOREG", reasons=[])
