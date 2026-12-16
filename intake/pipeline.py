@@ -2,7 +2,7 @@
 Logs: sha256 prefixes, batch ids and counts only."""
 import json, logging, collections
 from concurrent.futures import ThreadPoolExecutor
-from mrdcommon.store import update_json
+from mrdcommon.store import update_json, PreconditionFailed
 from .vendor import classifier_v3 as V3
 from .render import render_pages
 from .parse import parse_extract, parse_classify
@@ -57,7 +57,20 @@ def read_page(jpeg, reader, tmap, codes):
     return rec
 
 
-def run_batch(store, batch_id, reader, workers=8, only_sha=None):
+def _claim(store, batch_id, sha):
+    """Once-only guard for a late single-file run: True if this run owns the file. A finished or running claim is kept; a failed one may be retaken."""
+    key = f"work/intake/{batch_id}/claims/{sha}.json"
+    cur, gen = store.get_json_gen(key)
+    if cur and cur.get("state") != "failed":
+        return False
+    try:
+        store.put_json(key, {"state": "running", "at": now()}, if_generation=gen)
+    except PreconditionFailed:
+        return False
+    return True
+
+
+def run_batch(store, batch_id, reader, workers=8, only_sha=None, once=False):
     m = store.get_json(mkey(batch_id))
     if not m:
         raise SystemExit("batch not found")
@@ -71,6 +84,11 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
         sha = f["sha256"]
         if f["status"] not in PROCESSABLE or (only_sha and sha != only_sha):
             continue
+        if f["status"] == "failed" and f.get("closed_incomplete") is True:
+            continue                                       # failed at close, never uploaded here; a retry batch owns it, not this one
+        if once and not _claim(store, batch_id, sha):
+            log.info("already claimed batch=%s sha=%s", batch_id, sha[:12])
+            continue
         try:
             data = store.get_bytes(f"inbox/objects/{sha}.{f['ext']}")
             jpegs = render_pages(data, f["ext"])
@@ -81,6 +99,8 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
         except Exception as e:
             log.error("file failed batch=%s sha=%s err=%s", batch_id, sha[:12], type(e).__name__)
             status[sha] = "failed"
+            if once:
+                store.put_json(f"{base}/claims/{sha}.json", {"state": "failed", "at": now()})
             continue
         for i, p in enumerate(pages, 1):
             row = {"batch_id": batch_id, "sha256": sha, "page": i, **p}
@@ -97,6 +117,8 @@ def run_batch(store, batch_id, reader, workers=8, only_sha=None):
             store.put_json(f"filed/records/{batch_id}/{r['doc_id']}.json", r)
         bad = any(p["error"] for p in pages)
         status[sha] = "needs_attention" if bad else "processed"
+        if once:
+            store.put_json(f"{base}/claims/{sha}.json", {"state": "done", "at": now()})
     # Merge with earlier runs (a --sha256 rerun must not drop the other files' rows).
     def merged(name, new):
         key = f"{base}/{name}"

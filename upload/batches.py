@@ -246,7 +246,7 @@ def file_done(store, bid, sha, queue_item=True):
     f = next((x for x in (m or {}).get("files", []) if x["sha256"] == sha), None)
     if not f:
         raise Reject(404, "File not found in this batch.")
-    if f["status"] != "uploading":
+    if not _pending(f):
         return {"status": f["status"]}
     inc = f.get("incoming")
     meta = store.meta(inc) if inc else None
@@ -265,7 +265,9 @@ def file_done(store, bid, sha, queue_item=True):
     def fn(cur):
         x = next(y for y in cur["files"] if y["sha256"] == sha)
         state["status"] = x["status"]
-        if x["status"] == "uploading":
+        if _pending(x):
+            state["closed"] = bool(cur["closed_at"])
+            x.pop("closed_incomplete", None)
             if won:
                 x.update(status="received", uploaded_at=now(), md5=meta.get("md5"), crc32c=meta.get("crc32c"))
             else:
@@ -276,7 +278,13 @@ def file_done(store, bid, sha, queue_item=True):
     update_json(store, mkey(bid), fn)
     if queue_item and state.get("moved") and state["status"] == "received":
         store.put_json(f"work/queue/{bid}/{sha}.json", {"batch_id": bid, "sha256": sha, "queued_at": now()})
-    return {"status": state["status"]}
+    late = bool(state.get("moved") and state["status"] == "received" and state.get("closed"))
+    return {"status": state["status"], **({"late": True} if late else {})}   # late: promoted on an already closed batch, intake must be started
+
+
+def _pending(f):
+    """Still waiting for its bytes: uploading, or marked failed when its batch closed before it finished (its staged bytes may still be promoted)."""
+    return f["status"] == "uploading" or (f["status"] == "failed" and f.get("closed_incomplete") is True)
 
 
 def close_batch(store, bid):
@@ -289,5 +297,8 @@ def close_batch(store, bid):
         state["new"] = not m["closed_at"]
         if state["new"]:
             m["closed_at"] = now()
+            for f in m["files"]:
+                if f["status"] == "uploading":              # never completed: failed, not stuck in uploading
+                    f.update(status="failed", closed_incomplete=True)
         return m
     return update_json(store, mkey(bid), fn), state["new"]

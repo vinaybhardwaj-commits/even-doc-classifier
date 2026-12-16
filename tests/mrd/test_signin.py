@@ -476,7 +476,7 @@ def test_g1_busy_message_flag_note_and_page_retry(env):
     assert r.status_code == 409 and r.json()["busy"] is True and "try again in 10 minutes" in r.json()["error"]
     assert dev.post(f"/api/batches/{b}/close", headers={"X-Dev-Email": op}).json()["needs_attention"] == 1
     f = dev.get(f"/api/batches/{b}", headers={"X-Dev-Email": op}).json()["files"][0]
-    assert f["status"] == "uploading" and "try again in 10 minutes" in f["note"]
+    assert f["status"] == "failed" and "try again in 10 minutes" in f["note"]
     js = dev.get("/static/drive.js").text
     assert "if(t.staged)" in js and "/done" in js      # a retry of a file already in staging (busy) calls /done only, never re-uploads
     assert "er.busy" in dev.get("/static/app.js").text
