@@ -6,8 +6,8 @@ Page images go only to this Modal workspace."""
 import os, json, time, io, base64
 import modal
 VOL = "/models"; app = modal.App("mrd-r12-dots")
-vol = modal.Volume.from_name("mrd-r11-weights", create_if_missing=True); hf = modal.Secret.from_name("ddi-hf")
-img = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL, "HF_HUB_ENABLE_HF_TRANSFER": "1"})
+vol = modal.Volume.from_name("mrd-r11-weights", create_if_missing=True); hf = None
+img = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL, "HF_HUB_ENABLE_HF_TRANSFER": "1", "HF_HUB_OFFLINE": "1"})
        .pip_install("vllm", "huggingface_hub[hf_transfer]", "pillow", "qwen-vl-utils"))
 img_cuda = (modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu22.04", add_python="3.12").env({"HF_HOME": VOL, "HF_HUB_ENABLE_HF_TRANSFER": "1", "CUDA_HOME": "/usr/local/cuda"})
        .pip_install("vllm", "huggingface_hub[hf_transfer]", "pillow"))  # TP>1 MoE kernels JIT-compile with nvcc
@@ -55,7 +55,7 @@ def _mk(name):
     def f(items, tiled=False): return _run(name, items, tiled)
     f.__name__ = f.__qualname__ = 'bake_' + name.replace('-', '_')
     globals()[f.__name__] = f
-    return app.function(image=(img_cuda if tp > 1 else img), gpu=gpu, secrets=[hf], volumes={VOL: vol, "/mg": mg}, timeout=7200)(f)
+    return app.function(image=(img_cuda if tp > 1 else img), gpu=gpu, volumes={VOL: vol, "/mg": mg}, timeout=7200)(f)
 FN = {n: _mk(n) for n in M}
 
 @app.local_entrypoint()

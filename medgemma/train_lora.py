@@ -12,7 +12,7 @@ vol = modal.Volume.from_name("mrd-medgemma-weights", create_if_missing=True)
 data = modal.Volume.from_name("mrd-medgemma-data", create_if_missing=True)
 image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH, "HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})
          .pip_install("torch", "torchvision", "transformers", "peft", "accelerate", "huggingface_hub[hf_transfer]", "pillow", "safetensors"))
-hf = modal.Secret.from_name("ddi-hf")
+# no HF secret: weights are read from our own volume (local_files_only), so the DDI program's ddi-hf secret is not used (MODAL IS SHARED rule 1, 16 Dec)
 
 
 def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True, init="", skip=0, resume=False):
@@ -132,12 +132,12 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
     return dict(examples=len(rows), epochs=epochs, steps=step, wall_s=time.time() - t0, tokens=tok, skipped=skipped, out=out)
 
 
-@app.function(image=image, gpu="A100-80GB", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
+@app.function(image=image, gpu="A100-80GB", volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
 def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0, resume: bool = False):
     return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip, resume)
 
 
-@app.function(image=image, gpu="H100", secrets=[hf], volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=24 * 3600)
+@app.function(image=image, gpu="H100", volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=24 * 3600)
 def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0, resume: bool = False):
     return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip, resume)
 
