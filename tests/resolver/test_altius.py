@@ -25,10 +25,10 @@ HOSP = "Even Hospitals Brigade Road"
     ("UHID: AH2122-5", "AH2122/000005"),         # UHID label in front
     ("AH2122-1", "AH2122/000001"),               # 1-digit sequence
     ("AH2122-999999", "AH2122/999999"),          # 6-digit sequence
-    ("AH9900-12", "AH9900/000012"),              # century wrap of the FY (99 -> 00)
+    ("AH9900-12", "AH9900-12"),                  # FY KX does not know (was a century-wrap canonical): verbatim
     ("AH2124-000417", "AH2124-000417"),          # bad FY (24 != 21+1): verbatim upper, never "fixed"
     ("ah2124-000417", "AH2124-000417"),          # ... also lower-case
-    ("AH2122-0000417", "AH2122-0000417"),        # 7-digit sequence: not canonical, verbatim
+    ("AH2122-0000417", "AH2122/000417"),         # 7 digits with an excess leading zero: stripped, padded to 6
     ("AH2122", "AH2122"),                        # FY only, no sequence
     ("AH5002", "AH5002"),                        # legacy short AH id stays as before
     ("AHO1", "AHO1"),                            # legacy: letters of AH untouched, not an Altius shape
