@@ -3,7 +3,10 @@ import json, os, re, sys, tempfile
 import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "medgemma"))
 from cycle import exclusion as XL, harvest, build_cls_set, harvest_reader
-from test_cycle_hygiene import fake_rcr, SHA, pid, wj
+try:
+    from test_cycle_hygiene import fake_rcr, SHA, pid, wj
+except ImportError:
+    from .test_cycle_hygiene import fake_rcr, SHA, pid, wj
 V = ["CONSENT_HOSPITALIZATION", "DISCHARGE_SUMMARY", "BLANK_OR_STRUCK_THROUGH", "UNSURE", "ADMISSION_SLIP"]
 K = lambda n: ("%02x" % (n + 0xa0)) * 32      # clean file sha with a prefix unlike the zero-padded blind ones
 def ex1(): return XL.build(fake_rcr([pid(1)], [pid(2)]), write=False)
