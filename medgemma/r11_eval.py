@@ -93,7 +93,7 @@ def score(names):
         rows = {0: [], 1: []}
         for i, x in out.items():
             if i.startswith("H:") and x["lines"]:
-                f = int(i[2:66][:8], 16) % 2; rows[f] += line_errs(x["lines"], H[i[2:]]["target"])
+                f = int(i[2:66][8:16], 16) % 2; rows[f] += line_errs(x["lines"], H[i[2:]]["target"])
         for fld, nm in ((0, "mean-prob"), (1, "min-prob")):
             for tgt in (0.03, 0.05, 0.10):
                 p = pick(risk_cov(rows[0], fld), tgt)
