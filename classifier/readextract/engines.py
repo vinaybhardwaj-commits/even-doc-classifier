@@ -121,6 +121,25 @@ class Gemini(Engine):
         return r.text or "", getattr(u, "prompt_token_count", 0) or 0, (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0), trunc
 
 
+class MedGemmaFT(Engine):
+    """Fine-tuned MedGemma on Modal (app mrd-medgemma, own volume). Engine name "medgemma-ft"; same contract and output schema as the other
+    engines (the same system prompts go in, the same JSON/transcription comes out), so the router and pipeline need no changes. Patient pages go to Modal only
+    (approved by Dr Bhardwaj). Modal batches concurrent callers server-side (@modal.batched)."""
+    name = "medgemma-ft"
+
+    def __init__(self, limiter, meter, key="ft/e4b-v1", gpu="A100", app="mrd-medgemma", client=None, max_tokens=8000, **kw):
+        super().__init__(limiter, meter, **kw)
+        self.key, self.max_tokens = key, max_tokens
+        if client is None:
+            import modal
+            client = modal.Cls.from_name(app, {"L40S": "EngineL40S", "A100": "EngineA100"}[gpu])(key=key)
+        self.c = client
+
+    def _call(self, system, images, user_text, max_tokens):
+        r = self.c.infer.remote(system, user_text, list(images), max_tokens)
+        return r["text"], r["in_tok"], r["out_tok"], r["finish"] == "length"
+
+
 class DocAIFallback(Engine):
     """Optional last-resort reader (Even prod path). NOT a primary reader (bake-off CER 34.9%). images = [original page bytes]."""
     name = "docai"

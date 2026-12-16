@@ -15,6 +15,10 @@ EXTRACT_PLAN = {
 }
 DEFAULT_EXTRACT = ("sonnet", None)  # identity block only for classes without a schema
 
+# Opt-in overrides (empty = the measured routing above, unchanged). Filled by the CLI: --medgemma-read printed,unknown / --medgemma-extract LAB_REPORT,...
+# read: route reason ("handwritten"|"kannada"|"printed"|"unknown") -> engine; extract: class -> (primary, escalation)
+OVERRIDES = {"read": {}, "extract": {}}
+
 _cache = {}
 
 
@@ -68,17 +72,19 @@ def label_hints(label):
 def read_engine(handwritten=None, kannada=None):
     """-> (engine, reason). None flags mean unknown -> Sonnet."""
     if kannada:
-        return READ_ENGINE["kannada"], "kannada"
-    if handwritten:
-        return READ_ENGINE["handwritten"], "handwritten"
-    return READ_ENGINE["default"], "unknown" if handwritten is None and kannada is None else "printed"
+        name, why = READ_ENGINE["kannada"], "kannada"
+    elif handwritten:
+        name, why = READ_ENGINE["handwritten"], "handwritten"
+    else:
+        name, why = READ_ENGINE["default"], "unknown" if handwritten is None and kannada is None else "printed"
+    return OVERRIDES["read"].get(why, name), why
 
 
 def extract_plan(cls):
     """-> (primary, escalation) or None when the class is not extracted."""
     if cls in schemas.NO_EXTRACT:
         return None
-    return EXTRACT_PLAN.get(cls, DEFAULT_EXTRACT)
+    return OVERRIDES["extract"].get(cls) or EXTRACT_PLAN.get(cls, DEFAULT_EXTRACT)
 
 
 def reads(cls):

@@ -2,9 +2,9 @@
 pages.jsonl : {"id", "path", optional "file","page","printed_title","blank","doc_id","handwritten","kannada"}
 labels.jsonl: {"id", "form_code" (EHRC form code or L1 class), optional "l1"}"""
 import argparse, json, sys
-from . import pipeline, pipeline21, batch as bt
+from . import pipeline, pipeline21, router, batch as bt
 from .cost import BudgetExceeded, CostMeter, Limiter
-from .engines import Bedrock, Gemini, DocAIFallback
+from .engines import Bedrock, Gemini, DocAIFallback, MedGemmaFT
 
 
 def main(argv=None):
@@ -18,6 +18,10 @@ def main(argv=None):
     r.add_argument("--concurrency", type=int, default=24, help="global cap across all engines")
     r.add_argument("--flags", choices=["auto", "none"], default="auto", help="auto: page fields, label hints, else Gemini Flash yes/no; none: unknown -> Sonnet")
     r.add_argument("--docai-fallback", action="store_true", help="use Document AI only when the primary reader fails (needs DOCAI_PROCESSOR_ID)")
+    r.add_argument("--medgemma-key", default=None, help='enable engine "medgemma-ft": model dir on the mrd-medgemma volume, e.g. ft/e4b-v1')
+    r.add_argument("--medgemma-gpu", default="A100", choices=["A100", "L40S"])
+    r.add_argument("--medgemma-read", default="", help="route reasons read by medgemma-ft, comma list of handwritten,kannada,printed,unknown")
+    r.add_argument("--medgemma-extract", default="", help="classes extracted by medgemma-ft (no escalation), comma list e.g. LAB_REPORT,PRESCRIPTION")
     r.add_argument("--legacy", action="store_true", help="v2 behaviour: separate READ and EXTRACT calls (no combined call, no cheap reader)")
     r.add_argument("--cheap", action="store_true", help="try the Gemini Flash first reader (QC-gated) on typed pages before Sonnet. OFF by default: the 200-page bench says its accepted pages are not within 1 point of Sonnet")
     b = sub.add_parser("batch", help="Bedrock batch inference for the backlog")
@@ -36,6 +40,10 @@ def main(argv=None):
     lim = Limiter(a.concurrency)
     kw = dict(limiter=lim, meter=meter)
     engines = {"sonnet": Bedrock("sonnet", profile=a.profile, region=a.region, **kw), "opus": Bedrock("opus", profile=a.profile, region=a.region, **kw), "gflash": Gemini(**kw)}
+    if a.medgemma_key:
+        engines["medgemma-ft"] = MedGemmaFT(key=a.medgemma_key, gpu=a.medgemma_gpu, **kw)
+        router.OVERRIDES["read"] = {x: "medgemma-ft" for x in a.medgemma_read.split(",") if x}
+        router.OVERRIDES["extract"] = {x: ("medgemma-ft", None) for x in a.medgemma_extract.split(",") if x}
     docai = DocAIFallback(**kw) if a.docai_fallback else None
     pages = pipeline.read_jsonl(a.pages)
     lab = pipeline.read_jsonl(a.labels)
