@@ -32,6 +32,7 @@ class Routing:
         self.version = cfg.get("version")
         mg = cfg.get("medgemma") or {}
         self.medgemma_enabled = bool(mg.get("enabled", False)); self.endpoint_env = mg.get("endpoint_env", "MODAL_MEDGEMMA_URL"); self.adapters = mg.get("adapters") or {}
+        self.c10 = mg.get("classify") or None            # the one MedGemma backend that may be a PRIMARY (classify stage only); see c10_primary()
         self.validate()
 
     def validate(self):
@@ -46,6 +47,24 @@ class Routing:
                 if (base == "medgemma_c") != (s == "classify"): raise RoutingError(f"{s}: {base} is not a {s} backend")
             if len(set(sc.get("chain") or [])) != len(sc.get("chain") or []): raise RoutingError(f"{s}: duplicate backend in chain")
 
+    def c10_primary(self):
+        """True when the classify chain starts with medgemma_c:<adapter> and the config names that adapter AND a thresholds file explicitly (the only MedGemma primary the batch runner accepts).
+        Raises RoutingError for a half-configured c10 (so a typo never silently falls back to the old path or to an unthresholded model)."""
+        ch = self.chain("classify")
+        meds = [n for n in ch if parse_name(n)[0].startswith("medgemma")]
+        if not meds or not self.c10: return False        # no explicit c10 block -> not a c10 primary (the batch runner's generic MedGemma-primary refusal applies)
+        if ch[0] != meds[0] or len(meds) != 1 or parse_name(meds[0])[0] != "medgemma_c": raise RoutingError(f"classify: a MedGemma backend must be the single first entry of the chain, got {ch}")
+        c, ver = self.c10, parse_name(meds[0])[1]
+        if not self.medgemma_enabled: raise RoutingError("classify chain names MedGemma but medgemma.enabled is false")
+        if not c or not c.get("adapter") or not c.get("thresholds") or not c.get("key"): raise RoutingError("classify chain names MedGemma but medgemma.classify lacks adapter / key / thresholds")
+        if c["adapter"] != ver: raise RoutingError(f"classify: chain version {ver!r} != medgemma.classify.adapter {c['adapter']!r}")
+        if not str(c.get("app", "mrd-medgemma")).startswith("mrd-"): raise RoutingError("medgemma.classify.app must be an mrd-* app (shared Modal workspace)")
+        return True
+    def c10_files(self):
+        """absolute paths (relative ones resolve next to the routing file) of the thresholds and system-prompt files"""
+        base = os.path.dirname(os.path.abspath(self.source)) if os.path.isfile(self.source) else os.getcwd(); c = self.c10 or {}
+        f = lambda n: n if os.path.isabs(n) else os.path.join(base, n)
+        return f(c["thresholds"]), f(c.get("system_prompt", "c10-system-prompt.txt"))
     def stage(self, s): return (self.cfg.get("stages") or {}).get(s) or {}
     def chain(self, s, page_type=None):
         sc = self.stage(s); return list((sc.get("page_types") or {}).get(page_type) or sc.get("chain") or [])
@@ -53,7 +72,13 @@ class Routing:
     def is_default_chain(self, s): return all(parse_name(n)[0] in EXISTING for n in self.chain(s) + [b for v in (self.stage(s).get("page_types") or {}).values() for b in v])
     def primary_uses_medgemma(self, s): return not self.is_default_chain(s)
     def describe(self):
-        return {"source": self.source, "digest": self.digest, "version": self.version, "medgemma_enabled": self.medgemma_enabled,
+        c10 = None
+        if self.c10:
+            c10 = {k: self.c10.get(k) for k in ("adapter", "app", "key", "gpu", "batch", "concurrency", "timeout_s")}
+            try:
+                t, sp = self.c10_files(); c10["thresholds_sha"] = hashlib.sha256(open(t, "rb").read()).hexdigest()[:12]; c10["system_prompt_sha"] = hashlib.sha256(open(sp, "rb").read()).hexdigest()[:12]
+            except OSError: c10["thresholds_sha"] = None
+        return {"source": self.source, "digest": self.digest, "c10": c10, "version": self.version, "medgemma_enabled": self.medgemma_enabled,
                 "stages": {s: {"chain": self.chain(s), "shadow": self.shadow(s), "page_types": (self.stage(s).get("page_types") or {})} for s in (self.cfg.get("stages") or {})}}
 
 

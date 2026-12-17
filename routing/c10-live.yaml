@@ -1,0 +1,36 @@
+# C10 live: MedGemma Classifier 10 is the first-pass page classifier; the existing pipeline (title rule + panel) decides every page C10 is UNSURE about
+# or cannot answer (backend error / timeout). Use with:  python -m classifier.run.batch --batch <id> --routing routing/c10-live.yaml
+# Default (no --routing) stays the old behaviour. Read / extract / identity may NOT name MedGemma as a primary (guard in batch.py).
+version: c10-live-1
+medgemma:
+  enabled: true
+  adapters: {medgemma_c: classify}
+  classify:
+    adapter: c10                       # must equal the chain version below
+    app: mrd-medgemma                  # deployed Modal app (mrd-* only; shared workspace)
+    key: ft/26b-c10                    # model dir on the mrd-medgemma-weights volume (R2: models/medgemma-mrd/c10-26b)
+    gpu: A100
+    thresholds: c10-thresholds-95.json # per-code confidence cuts fitted on the calib split (97% variant: c10-thresholds-97.json)
+    system_prompt: c10-system-prompt.txt
+    batch: 32
+    concurrency: 4                     # GPU containers in flight (hard cap 8 in code)
+    timeout_s: 900                     # per batch; a timed-out batch falls back to the pipeline
+stages:
+  classify:
+    chain: ["medgemma_c:c10", title_rule, panel]
+    fallback_on: [UNSURE, UNKNOWN, UNRESOLVED]
+    shadow: []
+  read:
+    chain: [sonnet, opus]
+    page_types: {handwritten: [opus], kannada: [opus]}
+    min_confidence: 0.0
+    shadow: []
+  extract:
+    chain: [sonnet, opus]
+    page_types: {handwritten: [opus], kannada: [opus]}
+    min_confidence: 0.0
+    shadow: []
+  identity:
+    chain: [gemini]
+    min_confidence: 0.0
+    shadow: []

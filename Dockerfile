@@ -7,6 +7,7 @@ COPY requirements-prod.txt .
 RUN pip install -r requirements-prod.txt
 COPY classifier/ classifier/
 COPY taxonomy/ taxonomy/
+COPY routing/ routing/
 COPY docs/filing/ docs/filing/
 ENV PYTHONPATH=/app:/app/classifier
 ARG GIT_SHA=unknown

@@ -1,5 +1,5 @@
 """Stages `route` and `classify`: wrap classifier.pipeline in ctx.work. Model calls (titles, panel, escalate) only when ctx.max_usd > 0."""
-import collections, csv, json, os, shutil
+import collections, contextlib, csv, json, os, shutil
 from .config import read_jsonl, write_jsonl_atomic
 from . import sources, student_gate, catalogue_learn, ledger as LG
 
@@ -123,9 +123,55 @@ def _paid_stage(ctx, C, P, led, info, name, stage, unit_usd, units, be, kw):
     return gate.capped
 
 
-def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, **_):
-    from classifier.pipeline import cli as PC
+@contextlib.contextmanager
+def pages_view(P, keep):
+    """The pipeline stages enumerate routed/pages; show them only the pages the cascade handed back. The real directory is parked as pages_all and restored on exit (also after a crash: a leftover pages_all is restored first)."""
+    full = P.pages + "_all"
+    if os.path.isdir(full):
+        if os.path.isdir(P.pages): shutil.rmtree(P.pages)
+        os.rename(full, P.pages)
+    names = {i: os.path.basename(p) for i, p in __import__("classifier.pipeline.common", fromlist=["x"]).page_ids(P.pages).items()}
+    os.rename(P.pages, full); os.makedirs(P.pages)
+    try:
+        for i in keep:
+            if i in names: os.symlink(os.path.abspath(os.path.join(full, names[i])), os.path.join(P.pages, names[i]))
+        yield
+    finally:
+        shutil.rmtree(P.pages, ignore_errors=True); os.rename(full, P.pages)
+
+
+def c10_cascade(ctx, C, P, c10=None):
+    """C10 first pass when the routing names the c10 adapter for classify. -> (rows {id: row} | None, info). `c10` = injected backend (tests / proof); else the deployed Modal app."""
+    from . import c10 as K
+    rt = getattr(ctx, "routing", None)
+    if rt is None or not rt.c10_primary(): return None, {}
+    cfg = rt.c10; tpath, spath = rt.c10_files(); thr = K.Thresholds.load(tpath); pages = C.page_ids(P.pages)
+    if c10 is None:
+        c10 = K.ModalC10(cfg["key"], K.system_prompt(spath), gpu=cfg.get("gpu", "A100"), app=cfg.get("app", "mrd-medgemma"), batch=cfg.get("batch", 32), concurrency=cfg.get("concurrency", 4),
+                         timeout_s=cfg.get("timeout_s", 900), log=ctx.log)
+    rows = K.cascade(pages, c10, thr, cache_path=ctx.p("classify", "c10.jsonl"), log=ctx.log)
+    return rows, dict(K.summarize(rows, c10 if hasattr(c10, "stats") else None, thr), adapter=cfg["adapter"], key=cfg["key"], thresholds=os.path.basename(tpath))
+
+
+def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, c10=None, **_):
     C, P = _paths(ctx); paid = ctx.max_usd > 0
+    crow, cinfo = c10_cascade(ctx, C, P, c10)
+    if crow is None: decided = set(); info, capped = _run_pipeline(ctx, C, P, paid, backends, predict, sleep)
+    else:
+        decided = {i for i, r in crow.items() if r["backend_used"] == "medgemma_c10"}
+        with pages_view(P, [i for i in crow if i not in decided]): info, capped = _run_pipeline(ctx, C, P, paid, backends, predict, sleep)       # the pipeline only sees the pages C10 handed back
+        info["c10"] = cinfo
+    from classifier.pipeline import common as C2
+    final = [r for r in C2.read_jsonl(P.final) if r["id"] not in decided]      # a C10-decided page never keeps a (seeded / stale) pipeline row
+    for i in sorted(decided):
+        sha, idx = C.split_id(i); final.append({"id": i, "sha256": sha, "page": idx, "form_code": crow[i]["form_code"], "decided_by": "medgemma_c10", "agreement": crow[i]["medgemma_conf"]})
+    final.sort(key=lambda r: r["id"]); write_jsonl_atomic(P.final, final)
+    info["pages"] = write_pages(ctx, C, P, final, paid, capped, crow=crow)
+    return info
+
+
+def _run_pipeline(ctx, C, P, paid, backends, predict, sleep):
+    from classifier.pipeline import cli as PC
     be = (backends or make_backends(ctx, paid=True)) if paid else NoSpendBackends()
     kw = {"backends": be, "log": ctx.log, "hospital": ctx.hospital}
     if sleep: kw["sleep"] = sleep
@@ -153,11 +199,10 @@ def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, **_):
             sha, idx = C.split_id(c["id"])
             final.append({"id": c["id"], "sha256": sha, "page": idx, "form_code": c["form_code"], "decided_by": "student", "agreement": round(c["conf"], 3)})
         final.sort(key=lambda r: r["id"]); write_jsonl_atomic(P.final, final)
-    info["pages"] = write_pages(ctx, C, P, final, paid, capped)
-    return info
+    return info, capped
 
 
-def write_pages(ctx, C, P, final, paid, capped=False):
+def write_pages(ctx, C, P, final, paid, capped=False, crow=None):
     cat = catalogue_info(ctx); by = {r["id"]: r for r in final}
     vendor = {r["sha256"]: r.get("vendor") for r in read_jsonl(ctx.ingest_manifest)}
     blank = {r["id"]: r.get("blank") for r in C.read_jsonl(os.path.join(ctx.work, "blank.jsonl"))}
@@ -169,6 +214,13 @@ def write_pages(ctx, C, P, final, paid, capped=False):
         else: dec = "unresolved"
         c = cat.get(code) or {}
         rows.append({"id": i, "sha256": sha, "page": idx, "path": path, "form_code": code, "form_name": c.get("form_name"), "family": c.get("family"),
-                     "pulse_class": c.get("pulse_class"), "decided_by": dec, "blank": blank.get(i), "vendor": vendor.get(sha), "catalogue_version": label}); cnt[dec] += 1
+                     "pulse_class": c.get("pulse_class"), "decided_by": dec, "blank": blank.get(i), "vendor": vendor.get(sha), "catalogue_version": label, **cascade_fields(crow, i)}); cnt[dec] += 1
     write_jsonl_atomic(ctx.pages_jsonl, rows)
     return {"pages": len(rows), "decided_by": dict(cnt)}
+
+
+def cascade_fields(crow, i):
+    """Per-page C10 audit columns (None everywhere when the cascade is off)."""
+    if crow is None: return {"backend_used": None, "medgemma_code": None, "medgemma_conf": None, "fallback_reason": None}
+    r = crow.get(i) or {}
+    return {"backend_used": r.get("backend_used"), "medgemma_code": r.get("medgemma_code"), "medgemma_conf": r.get("medgemma_conf"), "fallback_reason": r.get("fallback_reason")}
