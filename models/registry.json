@@ -525,6 +525,17 @@
    },
    "production": false,
    "note": "Round 7 (init ft/26b-r6, 1,209 steps). NOT promoted: classifier acc-when-answered 84.7% vs panel 95.0% on blind EHRC 200, blank recall 0/11. See docs/medgemma/R7-EVAL.md. Rollback = keep the production pointer on the pipeline panel."
+  },
+  "26b-r9": {
+   "files": {
+    "README.md": "e44347a70b410fe608f7ec4f6c3051d78806d2ed1e1dde7d3115abd445c1b1ce",
+    "adapter_config.json": "58606ed0639ef987d6b8cb84fbfc459e07b94ba98919f2f4c5f9ebd0cb0a07f8",
+    "adapter_model.safetensors": "a9617d7c6725f60c51212d57953fbd325e0bb8b0b6110ba6c03bedb7bbf599df"
+   },
+   "bytes": 74409726,
+   "git_commit": "a5f35d9e7c79721b0d8fd4c65fc064551780e46d",
+   "production": false,
+   "note": "Round 9 classifier (verified labels incl. continuation, init ft/26b-r7, 861 steps, calibrated UNSURE). NOT promoted: gate fails. See .bc/R9-REPORT.md. Rollback = keep production pointer on the pipeline panel."
   }
  },
  "26b-r8": {
