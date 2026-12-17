@@ -12,6 +12,7 @@ from cycle import exclusion as X
 R = L.R; O = L.O; SET = f"{O}/set"; IM = f"{O}/imgs"; os.makedirs(SET, exist_ok=True); os.makedirs(IM, exist_ok=True)
 rnd = random.Random(2026)
 CAP_PRINTED_PER_FORM = 350
+CAP_HW = 11000   # cost: ~1.7 s/row on H100 (smoke 1,227 tok/s); keeps the one-epoch round inside the USD 70 cap. Opus reads first, then 2-reader agree.
 def J(p): return [json.loads(l) for l in open(p)]
 def degenerate(t):
     Ls = [l.strip() for l in t.split("\n") if l.strip()]
@@ -38,6 +39,8 @@ def selected():
             v2 = []
             for k, x in g.items(): rnd.shuffle(x); v2 += x[:CAP_PRINTED_PER_FORM]
             drop["printed_form_cap"] += len(v) - len(v2); v = v2
+        if t == "handwritten" and len(v) > CAP_HW:
+            rnd.shuffle(v); v.sort(key=lambda r: r["why"] != "opus"); drop["hw_cap"] += len(v) - CAP_HW; v = v[:CAP_HW]
         out += v
     return out, drop
 def render_all():
@@ -92,7 +95,7 @@ def main_build(replay_share=0.18):
     out += taken
     ids = {r["id"] for r in out}; drop["replay_rows"] = len(taken)
     X.assert_clean(out, ex, "reader B set")
-    files = sorted({r["file"] for r in out if r["ptype"] == "printed_filled"} | {r["file"] for r in out if r["ptype"] == "tables"}); rnd.shuffle(files); vf = set(files[:60])
+    files = sorted({r["file"] for r in out if r["ptype"] in ("printed_filled", "outside_reports", "tables")}); rnd.shuffle(files); vf = set(files[:260])   # ~700 held-out rows: calibration of the per-type confidence threshold
     va = [r for r in out if r["file"] in vf]; tr = [r for r in out if r["file"] not in vf]; rnd.shuffle(tr)
     X.write_jsonl(f"{SET}/train.jsonl", tr, ex, "reader B train"); X.write_jsonl(f"{SET}/val.jsonl", va, ex, "reader B val")
     man = dict(train=len(tr), val=len(va), by_ptype=dict(collections.Counter(r["ptype"] for r in tr)), by_source=dict(collections.Counter(r["source"] for r in tr)), table_sonnet_labels=n_sonnet, dropped=dict(drop),

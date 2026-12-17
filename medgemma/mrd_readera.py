@@ -12,4 +12,4 @@ def check(setname: str = "readerA"):
             if not os.path.exists(os.path.normpath(f"{o}/imgs/{r['image']}")): miss.append(r["image"])
     return dict(rows=n, missing=len(miss), examples=miss[:3])
 @app.local_entrypoint()
-def verify(): print(check.remote())
+def verify(setname: str = "readerA"): print(check.remote(setname))

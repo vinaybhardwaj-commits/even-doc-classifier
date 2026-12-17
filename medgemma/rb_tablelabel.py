@@ -83,6 +83,6 @@ def run():
                 if st["n"] % 100 == 0: print("done", st["n"], "spent", round(st["spent"], 2), flush=True)
     byf = collections.defaultdict(list)
     for i in todo: byf[L.sha(i)].append(i)
-    with ThreadPoolExecutor(6) as ex: list(ex.map(one, list(byf.values())))
+    with ThreadPoolExecutor(int(os.environ.get("RB_THREADS", "6"))) as ex: list(ex.map(one, list(byf.values())))
     print("finished", st)
 if __name__ == "__main__": plan(int(sys.argv[2])) if sys.argv[1] == "plan" else run()

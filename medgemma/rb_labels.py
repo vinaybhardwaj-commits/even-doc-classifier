@@ -28,6 +28,9 @@ def cer(a, b):
     a, b = norm(a), norm(b); return Levenshtein.distance(a, b) / max(1, len(b))
 def eng_rank(e):
     e = (e or "").lower(); return 3 if "opus" in e else (2 if "bedrock" in e else 1)
+def v_rule(code, doc_code):
+    """V ruling 17 Dec 22:30: handwritten backs of progress charts are PROGRESS_NOTE, not HANDWRITTEN_NOTE_UNTITLED (page type is unchanged: both are 'handwritten')."""
+    return "PROGRESS_NOTE" if code == "HANDWRITTEN_NOTE_UNTITLED" and doc_code == "PROGRESS_NOTE" else code
 def labels_forms():
     form = {}
     for r in J(f"{R}/run-ehrc-v6/resolve/pages.jsonl"): form[pid(r["sha256"], int(r["page"]) - 1)] = r["form_code"]
@@ -71,7 +74,7 @@ def build(write=False):
     X = XL.load(R); form = labels_forms(); n_form = len(form); docf, nchg = manifest_forms(form)
     reads, unm = collect(form); inv = collections.defaultdict(collections.Counter); out = []
     for i, rs in reads.items():
-        code = form.get(i) or docf.get(i); t = ptype(code) if code else None
+        code = form.get(i) or docf.get(i); code = v_rule(code, docf.get(i)); t = ptype(code) if code else None
         if not t: inv["untyped"]["pages"] += 1; continue
         if i in docf and ptype(docf[i]) != t: inv[t]["label_conflict_page_vs_manifest"] += 1; continue   # same page type under both labels is fine; a different type drops the page
         if sha(i) in X.files or X.hit(i): inv[t]["excluded_by_guard"] += 1; continue
