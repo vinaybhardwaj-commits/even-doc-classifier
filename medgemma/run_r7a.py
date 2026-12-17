@@ -47,7 +47,7 @@ def kn100(name, rd, gpu, key, guided):
     from PIL import Image
     from classifier.ocr import metrics as m
     from classifier.ocr.engines import TRANSCRIBE_PROMPT
-    K = os.path.expanduser("~/rcr/kn100"); ref = json.load(open(K + "/reference.json")); ids = [i for i in ref if os.path.exists(f"{K}/pages/{i}.png")]
+    K = os.path.expanduser(os.environ.get("KN_DIR", "~/rcr/kn100")); ref = json.load(open(K + "/reference.json")); ids = [i for i in ref if os.path.exists(f"{K}/pages/{i}.png")]
     def jpg(i):
         b = io.BytesIO(); Image.open(f"{K}/pages/{i}.png").convert("RGB").save(b, "JPEG", quality=85); return b.getvalue()
     B.CHUNK = 24
