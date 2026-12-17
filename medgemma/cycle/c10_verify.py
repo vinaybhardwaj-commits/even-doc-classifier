@@ -10,9 +10,10 @@ def load(d):
     P = {r["id"]: r for r in C.J(os.path.expanduser("~/rcr/medgemma/r9/pipeline.jsonl"))}
     rd = lambda n: {r["id"]: r for r in C.J(f"{d}/{n}")} if os.path.exists(f"{d}/{n}") else {}
     return P, rd("sonnet_blind.jsonl"), rd("opus_blind.jsonl")
-def select(d, sanity=200, seed=10):
-    P, S, _ = load(d); dis = sorted(i for i, s in S.items() if s["form_code"] != P[i]["form_code"]); agree = sorted(i for i, s in S.items() if s["form_code"] == P[i]["form_code"] and s["form_code"] != "UNSURE")
-    san = random.Random(seed).sample(agree, min(sanity, len(agree))); ids = dis + san
+def select(d, sanity=50, seed=10):
+    P, S, _ = load(d); freq = collections.Counter(P[i]["form_code"] for i in S); dis = sorted((i for i, s in S.items() if s["form_code"] != P[i]["form_code"]), key=lambda i: (-freq[P[i]["form_code"]], i));   # most common untitled page types first (budget-limited Opus pass)
+    agree = sorted(i for i, s in S.items() if s["form_code"] == P[i]["form_code"] and s["form_code"] != "UNSURE")
+    san = random.Random(seed).sample(agree, min(sanity, len(agree))); ids = san + dis      # sanity sample first (50), then disagreements by page-type frequency
     open(f"{d}/opus_pages.txt", "w").write("\n".join(ids) + "\n"); json.dump(dict(disagree=len(dis), sanity=len(san)), open(f"{d}/opus_pages.summary.json", "w")); return len(dis), len(san)
 def verify(d):
     P, S, O = load(d); ex = X.load(); out, cnt = [], collections.Counter()
@@ -42,5 +43,5 @@ def verify(d):
                 by_code=dict(collections.Counter(r["form_code"] for r in out).most_common(15)), by_hospital=dict(collections.Counter(r["hospital"] for r in out)))
     json.dump(summ, open(f"{d}/verify.summary.json", "w"), indent=1); print(json.dumps(summ, indent=1))
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["select", "verify"]); ap.add_argument("--dir", default="~/rcr/medgemma/c10"); ap.add_argument("--sanity", type=int, default=200); ap.add_argument("--seed", type=int, default=10); a = ap.parse_args(); d = os.path.expanduser(a.dir)
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["select", "verify"]); ap.add_argument("--dir", default="~/rcr/medgemma/c10"); ap.add_argument("--sanity", type=int, default=50); ap.add_argument("--seed", type=int, default=10); a = ap.parse_args(); d = os.path.expanduser(a.dir)
     print(select(d, a.sanity, a.seed)) if a.cmd == "select" else verify(d)
