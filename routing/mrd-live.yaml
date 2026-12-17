@@ -1,0 +1,48 @@
+# MRD live: MedGemma classifies (Classifier 10, as routing/c10-live.yaml) AND reads (the MedGemma reader, adapter below). Opus is only for pages MedGemma is unsure of, at most 5% of a run's pages per stage
+# (lowest confidence first); pages past the cap keep MedGemma's own answer flagged low-confidence (classify: decided_by medgemma_c10_lowconf, read: read_lowconf). NO Sonnet anywhere (V 17 Dec 22:45).
+# Use with:  python -m classifier.run.batch --batch <id> --routing routing/mrd-live.yaml     (default behaviour without --routing is unchanged)
+# Swap the reader (Reader B, ft/26b-readerB): change medgemma.read.adapter only. key = ft/26b-<adapter> and thresholds = mrd-read-thresholds-<adapter>.json follow it (a thresholds file fitted for another adapter is refused).
+version: mrd-live-1
+medgemma:
+  enabled: true
+  adapters: {medgemma_c: classify, medgemma_r: read}
+  classify:
+    adapter: c10                       # must equal the classify chain version below
+    app: mrd-medgemma
+    key: ft/26b-c10
+    gpu: A100
+    thresholds: c10-thresholds-95.json
+    fallback: opus
+    max_fallback_share: 0.05
+    system_prompt: c10-system-prompt.txt
+    batch: 32
+    concurrency: 4
+    timeout_s: 900
+  read:
+    adapter: readerA                   # <- the one line to change for Reader B (readerB)
+    app: mrd-medgemma                  # deployed Modal app (mrd-* only; shared workspace: <= 8 containers bulk)
+    gpu: A100
+    fallback: opus                     # image-only Opus request; no MedGemma / pipeline text in it
+    max_fallback_share: 0.05           # hard cap of pages sent to Opus per run (lowest confidence first)
+    batch: 16
+    concurrency: 4                     # GPU containers in flight (hard cap 8 in code)
+    timeout_s: 1200                    # per batch; a timed-out batch's pages go to the UNSURE list (Opus within the cap, else MedGemma-less pending)
+    max_tokens: 5000
+stages:
+  classify:
+    chain: ["medgemma_c:c10", opus]
+    fallback_on: [UNSURE, UNKNOWN, UNRESOLVED]
+    shadow: []
+  read:
+    chain: ["medgemma_r:live", opus]
+    min_confidence: 0.0
+    shadow: []
+  extract:                             # not wired to the MedGemma reader yet (Reader A returns text only): still the existing path, Sonnet removed
+    chain: [opus]
+    page_types: {handwritten: [opus], kannada: [opus]}
+    min_confidence: 0.0
+    shadow: []
+  identity:
+    chain: [gemini]
+    min_confidence: 0.0
+    shadow: []

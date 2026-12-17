@@ -57,7 +57,8 @@ def cheap_eligible(cls, hw, kn):
 def read_record(pr, had_read_cost=True):
     return {"kind": "read", "id": pr.id, "doc_id": pr.doc_id, "label": pr.label, "cls": pr.page_cls, "engine": pr.engine, "route_reason": pr.route_reason,
             "flags": pr.flags, "text": pr.text, "confidence": rd.read_confidence(pr.text) if pr.engine != "docai" else min(0.5, rd.read_confidence(pr.text)),
-            "cost_usd": round(pr.cost, 6), "in_tok": pr.in_tok, "out_tok": pr.out_tok, "latency_s": pr.latency_s}
+            "cost_usd": round(pr.cost, 6), "in_tok": pr.in_tok, "out_tok": pr.out_tok, "latency_s": pr.latency_s,
+            **{k: pr.flags[k] for k in ("read_backend", "medgemma_conf", "read_fallback_reason", "decided_by", "page_type", "read_lowconf") if k in (pr.flags or {})}}
 
 
 def extract_record(doc_id, cls, page_ids, results, reread_ids=()):

@@ -1,0 +1,35 @@
+{
+ "adapter": "readerA",
+ "metric": "exp_mean_logprob",
+ "target": 0.95,
+ "types": {
+  "tables": 0.932392,
+  "poor_scans": 0.843503,
+  "printed_filled": 0.945331,
+  "handwritten": 0.871018,
+  "outside_reports": 0.970611,
+  "kannada": 0.893595
+ },
+ "default": 0.881003,
+ "fit": {
+  "pages": 100,
+  "split_seed": 17,
+  "share_per_type": {
+   "tables": 0.067,
+   "poor_scans": 0.067,
+   "printed_filled": 0.04,
+   "handwritten": 0.04,
+   "outside_reports": 0.1,
+   "kannada": 0.1
+  },
+  "mean_cer_per_type": {
+   "tables": 0.2942,
+   "poor_scans": 0.1454,
+   "printed_filled": 0.0585,
+   "handwritten": 0.2049,
+   "outside_reports": 0.0994,
+   "kannada": 0.137
+  },
+  "source": "OCR-200 bake-off, Reader A (ft/26b-readerA), stratified half; no patient data in this file"
+ }
+}
