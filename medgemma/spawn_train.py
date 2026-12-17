@@ -5,12 +5,12 @@ The training app is DEPLOYED (modal deploy medgemma/train_lora.py) and the run i
 Cancel only with: modal app stop <deployed app id>  (nothing else cancels a deployed spawn)."""
 import argparse, modal
 ap = argparse.ArgumentParser(); ap.add_argument("--key", default="26b"); ap.add_argument("--out"); ap.add_argument("--setname"); ap.add_argument("--init", default=""); ap.add_argument("--lr", type=float, default=7e-5)
-ap.add_argument("--epochs", type=int, default=1); ap.add_argument("--gpu", default="h100"); ap.add_argument("--resume", action="store_true"); ap.add_argument("--skip", type=int, default=0); ap.add_argument("--poll"); a = ap.parse_args()
+ap.add_argument("--epochs", type=int, default=1); ap.add_argument("--gpu", default="h100"); ap.add_argument("--resume", action="store_true"); ap.add_argument("--skip", type=int, default=0); ap.add_argument("--poll"); ap.add_argument("--vision", action="store_true"); ap.add_argument("--rank", type=int, default=16); ap.add_argument("--max_len", type=int, default=5000); ap.add_argument("--app", default="mrd-medgemma-train"); ap.add_argument("--limit", type=int, default=0); ap.add_argument("--nosave", action="store_true"); a = ap.parse_args()
 if a.poll:
     fc = modal.FunctionCall.from_id(a.poll)
     try: print("DONE", fc.get(timeout=0))
     except TimeoutError: print("RUNNING")
 else:
-    f = modal.Function.from_name("mrd-medgemma-train", {"a100": "train_a100", "h100": "train_h100"}[a.gpu])
-    c = f.spawn(a.key, a.out, a.setname, a.epochs, lr=a.lr, init=a.init, resume=a.resume, skip=a.skip)
+    f = modal.Function.from_name(a.app, {"a100": "train_a100", "h100": "train_h100"}[a.gpu])
+    c = f.spawn(a.key, a.out, a.setname, a.epochs, lr=a.lr, init=a.init, resume=a.resume, skip=a.skip, vision=a.vision, rank=a.rank, max_len=a.max_len, limit=a.limit, save=not a.nosave)
     print("spawned", c.object_id)

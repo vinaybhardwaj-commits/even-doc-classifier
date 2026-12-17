@@ -7,7 +7,8 @@ import modal
 
 VOL_PATH, DATA_PATH = "/models", "/data"
 MODELS = {"e4b": "google/medgemma-2-E4B-it", "26b": "google/medgemma-2-26B-A4B-it", "ctl": "google/gemma-4-E4B-it"}
-app = modal.App("mrd-medgemma-train")
+import os
+app = modal.App(os.environ.get("MRD_TRAIN_APP", "mrd-medgemma-train"))   # reader B deploys its own copy (mrd-readerb-train) so the live round-training app is untouched
 vol = modal.Volume.from_name("mrd-medgemma-weights", create_if_missing=True)
 data = modal.Volume.from_name("mrd-medgemma-data", create_if_missing=True)
 image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH, "HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})
@@ -15,23 +16,25 @@ image = (modal.Image.debian_slim(python_version="3.12").env({"HF_HOME": VOL_PATH
 # no HF secret: weights are read from our own volume (local_files_only), so the DDI program's ddi-hf secret is not used (MODAL IS SHARED rule 1, 16 Dec)
 
 
-def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True, init="", skip=0, resume=False):
+def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt=True, print_every=5, save=True, init="", skip=0, resume=False, vision=False):
     import json, os, random, math, torch
     from PIL import Image
     from huggingface_hub import snapshot_download
     from transformers import AutoModelForImageTextToText, AutoProcessor
     from peft import LoraConfig, get_peft_model
-    path = snapshot_download(MODELS[key], local_files_only=True)
+    path = f"{VOL_PATH}/{key}" if key.startswith("ft/") else snapshot_download(MODELS[key], local_files_only=True)   # reader B: key 'ft/26b-r7' = the merged r7 dir is the base, a fresh LoRA goes on top
     proc = AutoProcessor.from_pretrained(path)
     model = AutoModelForImageTextToText.from_pretrained(path, torch_dtype=torch.bfloat16, device_map={"": 0})
     model.config.use_cache = False
     targets = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
+    if vision:   # reader B: also the vision encoder attention/MLP (clippable linears wrap an nn.Linear called `linear`) and the multimodal projector
+        targets = r"(" + targets + r"|.*vision_tower.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)\.linear|.*embed_vision\.embedding_projection)"
     model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=2 * rank, lora_dropout=0.05, target_modules=targets, task_type="CAUSAL_LM"))
     if init:  # continue from an earlier adapter (round N+1)
         from peft import set_peft_model_state_dict
         from safetensors.torch import load_file
         res = set_peft_model_state_dict(model, load_file(f"{VOL_PATH}/adapters/{init}/adapter_model.safetensors")); print('init adapter', init, 'unexpected', len(getattr(res, 'unexpected_keys', []) or []), flush=True)
-    model.print_trainable_parameters()
+    model.print_trainable_parameters(); n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad); n_vis = sum(p.numel() for n, p in model.named_parameters() if p.requires_grad and ("vision_tower" in n or "embed_vision" in n)); print("trainable", n_tr, "of which vision+projector", n_vis, flush=True)
     if ckpt: model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.enable_input_require_grads()
     rows = [json.loads(l) for l in open(f"{DATA_PATH}/{setname}/train.jsonl")]
     random.Random(1).shuffle(rows)
@@ -133,16 +136,16 @@ def _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt
 
 
 @app.function(image=image, gpu="A100-80GB", volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=6 * 3600)
-def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0, resume: bool = False):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip, resume)
+def train_a100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0, resume: bool = False, vision: bool = False):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip, resume, vision)
 
 
 @app.function(image=image, gpu="H100", volumes={VOL_PATH: vol, DATA_PATH: data}, timeout=24 * 3600)
-def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0, resume: bool = False):
-    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip, resume)
+def train_h100(key: str, out: str, setname: str = "v1", epochs: int = 2, lr: float = 1e-4, rank: int = 16, max_len: int = 5000, grad_accum: int = 16, limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, init: str = "", skip: int = 0, resume: bool = False, vision: bool = False):
+    return _train(key, out, setname, epochs, lr, rank, max_len, grad_accum, limit, ckpt, print_every, save, init, skip, resume, vision)
 
 
 @app.local_entrypoint()
-def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, grad_accum: int = 16, lr: float = 1e-4, init: str = "", skip: int = 0, resume: bool = False):
+def train(key: str, out: str, setname: str = "v1", epochs: int = 2, gpu: str = "a100", limit: int = 0, ckpt: bool = True, print_every: int = 5, save: bool = True, grad_accum: int = 16, lr: float = 1e-4, init: str = "", skip: int = 0, resume: bool = False, vision: bool = False):
     fn = {"a100": train_a100, "h100": train_h100}[gpu]
-    print(fn.remote(key, out, setname, epochs, limit=limit, ckpt=ckpt, print_every=print_every, save=save, grad_accum=grad_accum, lr=lr, init=init, skip=skip, resume=resume))
+    print(fn.remote(key, out, setname, epochs, limit=limit, ckpt=ckpt, print_every=print_every, save=save, grad_accum=grad_accum, lr=lr, init=init, skip=skip, resume=resume, vision=vision))
