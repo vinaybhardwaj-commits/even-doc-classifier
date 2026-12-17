@@ -50,7 +50,7 @@ class _Base:
                        limit_mm_per_prompt={"image": 4}, max_num_seqs=48, trust_remote_code=False)
         self.t_load = time.time() - self.t_load
 
-    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
+    def _run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0, runaway_guard: bool = False):
         """items: [{id, system, user, jpegs:[bytes]}] -> {results:[{id,text,in_tok,out_tok,finish}], wall_s, n}"""
         import base64
         from vllm import SamplingParams
@@ -86,6 +86,12 @@ class _Base:
                     r["retried"] = True; r["out_tok"] += len(o2.outputs[0].token_ids)
                     if not loopguard.detect(t2, f2): r["text"], r["finish"] = t2, f2
                     else: r["loop"] = True; r["text"] = loopguard.clean(r["text"])
+        if runaway_guard:  # reader A: flag (and trim) pages whose output is > 3x the expected length or repeats lines; the caller routes flagged pages to Opus
+            import loopguard
+            for it, r in zip(items, res):
+                why = loopguard.runaway(r["text"], r["finish"], it.get("expected_chars"))
+                r["runaway"] = why
+                if why: r["text"] = loopguard.clean(r["text"])[: int(3 * (it.get("expected_chars") or loopguard.EXPECTED_CHARS))]
         wall = time.time() - t0
         return {"results": res, "wall_s": wall, "n": len(items), "load_s": self.t_load}
 
@@ -99,8 +105,8 @@ class ReaderL40S(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0, runaway_guard: bool = False):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs, runaway_guard)
 
 
 @app.cls(gpu="A10G", **_common)
@@ -109,8 +115,8 @@ class ReaderA10G(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0, runaway_guard: bool = False):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs, runaway_guard)
 
 
 @app.cls(gpu="A100-80GB", **_common)
@@ -119,8 +125,8 @@ class ReaderA100(_Base):
     max_len: int = modal.parameter(default=16384)
 
     @modal.method()
-    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0):
-        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs)
+    def run_batch(self, items: list, max_tokens: int = 6000, temperature: float = 0.0, repetition_penalty: float = 1.0, loop_guard: bool = False, guided_json: dict = None, logprobs: int = 0, runaway_guard: bool = False):
+        return self._run_batch(items, max_tokens, temperature, repetition_penalty, loop_guard, guided_json, logprobs, runaway_guard)
 
 
 def _infer(self, system, user, jpegs, max_tokens):
