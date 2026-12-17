@@ -29,3 +29,27 @@ def clean(text: str) -> str:
         prev = ln
         if c <= 3: out.append(ln)
     return "\n".join(out)
+
+
+# ---- reader A runaway guard: stop + flag a page whose output is far longer than expected or that repeats lines
+EXPECTED_CHARS = 1500       # default expected read length (chars); pages are flagged above 3x. Median own-scan read is ~1.1k chars; pass the real expectation when the caller has one (page type, OCR text layer length)
+def _norm_line(l: str) -> str: return re.sub(r"[\W_]+", "", l).lower()
+def repeats_lines(text: str, run: int = 4, min_lines: int = 12, uniq: float = 0.5) -> bool:
+    """>= `run` identical consecutive non-trivial lines, or (over >= min_lines non-empty lines) fewer than `uniq` distinct lines"""
+    L = [_norm_line(l) for l in text.split("\n") if l.strip()]
+    L = [l for l in L if len(l) >= 3]
+    c = 1
+    for a, b in zip(L, L[1:]):
+        c = c + 1 if a == b else 1
+        if c >= run: return True
+    return len(L) >= min_lines and len(set(L)) < uniq * len(L)
+def runaway(text: str, finish: str | None = None, expected_chars: int | None = None, factor: float = 3.0):
+    """-> None (fine) or the reason: 'length_cap' (hit max_tokens), 'too_long' (> factor x expected chars), 'repeat_lines', 'tail_loop'"""
+    if finish == "length": return "length_cap"
+    if len(text) > factor * (expected_chars or EXPECTED_CHARS): return "too_long"
+    if repeats_lines(text): return "repeat_lines"
+    if _tail_repeat(collapse_runs(text)) is not None: return "tail_loop"
+    return None
+def stop_tokens(expected_chars: int | None = None, factor: float = 3.0, chars_per_token: float = 1.6) -> int:
+    """decode-time stop: max_tokens that corresponds to factor x expected chars (Kannada is ~1.6 chars/token on the Gemma tokenizer; English is higher, so this is generous)"""
+    return int(factor * (expected_chars or EXPECTED_CHARS) / chars_per_token) + 64
