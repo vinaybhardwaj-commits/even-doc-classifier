@@ -68,6 +68,6 @@ def main(name: str = "dotsmocr"):
             if os.path.exists(p) and i not in tag:
                 im = Image.open(p).convert("RGB"); im.thumbnail((2000, 2000)); b = io.BytesIO(); im.save(b, "JPEG", quality=88); items.append(dict(id=i, jpeg=b.getvalue())); tag[i] = d
     r = FN[name].remote(items)
-    with open(f"{O}/r12/dots_{name}.jsonl", "w") as f:
+    with open(f"{O}/medgemma/r12/dots_{name}.jsonl", "w") as f:
         for x in r["results"]: f.write(json.dumps(dict(x, set=tag[x["id"]]), ensure_ascii=False) + "\n")
     print({k: r[k] for k in ("wall_s", "load_s", "dl_s", "n", "usd_hr")}, "pages/h", round(r["n"] / r["wall_s"] * 3600))
