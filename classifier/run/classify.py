@@ -140,7 +140,7 @@ def pages_view(P, keep):
         shutil.rmtree(P.pages, ignore_errors=True); os.rename(full, P.pages)
 
 
-def c10_cascade(ctx, C, P, c10=None):
+def c10_cascade(ctx, C, P, c10=None, opus=None, paid=False):
     """C10 first pass when the routing names the c10 adapter for classify. -> (rows {id: row} | None, info). `c10` = injected backend (tests / proof); else the deployed Modal app."""
     from . import c10 as K
     rt = getattr(ctx, "routing", None)
@@ -149,14 +149,26 @@ def c10_cascade(ctx, C, P, c10=None):
     if c10 is None:
         c10 = K.ModalC10(cfg["key"], K.system_prompt(spath), gpu=cfg.get("gpu", "A100"), app=cfg.get("app", "mrd-medgemma"), batch=cfg.get("batch", 32), concurrency=cfg.get("concurrency", 4),
                          timeout_s=cfg.get("timeout_s", 900), log=ctx.log)
-    rows = K.cascade(pages, c10, thr, cache_path=ctx.p("classify", "c10.jsonl"), log=ctx.log)
-    return rows, dict(K.summarize(rows, c10 if hasattr(c10, "stats") else None, thr), adapter=cfg["adapter"], key=cfg["key"], thresholds=os.path.basename(tpath))
+    rows = K.cascade(pages, c10, thr, cache_path=ctx.p("classify", "c10.jsonl"), log=ctx.log); gate = None; mode = cfg.get("fallback", "pipeline")
+    if mode == "opus":
+        if opus is None:
+            from .opus_blind import OpusBlind
+            before = None
+            if paid:
+                led = LG.sync(ctx); gate = LG.Gate(led, "classify.opus_blind"); before = lambda: gate.take(LG.EST["opus_call"])
+            else: before = lambda: (_ for _ in ()).throw(RuntimeError("paid model call attempted with --max-usd 0"))      # no budget: Opus pages stay low-confidence MedGemma / unresolved
+            opus = OpusBlind(before_call=before)
+        rows = K.apply_opus(rows, pages, opus, float(cfg.get("max_fallback_share", 0.05)), cache_path=ctx.p("classify", "opus_blind.jsonl"))
+    return rows, dict(K.summarize(rows, c10 if hasattr(c10, "stats") else None, thr), adapter=cfg["adapter"], key=cfg["key"], thresholds=os.path.basename(tpath), fallback=mode, opus_usd_est=round(gate.used, 4) if gate else None)
 
 
-def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, c10=None, **_):
+def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, c10=None, opus=None, **_):
     C, P = _paths(ctx); paid = ctx.max_usd > 0
-    crow, cinfo = c10_cascade(ctx, C, P, c10)
+    crow, cinfo = c10_cascade(ctx, C, P, c10, opus, paid)
     if crow is None: decided = set(); info, capped = _run_pipeline(ctx, C, P, paid, backends, predict, sleep)
+    elif cinfo.get("fallback") == "opus":          # no pipeline at all: C10 -> Opus blind -> (low-confidence C10 | unresolved)
+        decided = {i for i, r in crow.items() if r["form_code"]}; info, capped = {"seeded": {}, "catalogue_version": catalogue_learn.active(ctx)[1], "spend": {}, "capped": False, "pipeline": "not run (opus fallback)"}, False
+        write_jsonl_atomic(P.final, []); info["c10"] = cinfo
     else:
         decided = {i for i, r in crow.items() if r["backend_used"] == "medgemma_c10"}
         with pages_view(P, [i for i in crow if i not in decided]): info, capped = _run_pipeline(ctx, C, P, paid, backends, predict, sleep)       # the pipeline only sees the pages C10 handed back
@@ -164,7 +176,7 @@ def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, c10=No
     from classifier.pipeline import common as C2
     final = [r for r in C2.read_jsonl(P.final) if r["id"] not in decided]      # a C10-decided page never keeps a (seeded / stale) pipeline row
     for i in sorted(decided):
-        sha, idx = C.split_id(i); final.append({"id": i, "sha256": sha, "page": idx, "form_code": crow[i]["form_code"], "decided_by": "medgemma_c10", "agreement": crow[i]["medgemma_conf"]})
+        sha, idx = C.split_id(i); final.append({"id": i, "sha256": sha, "page": idx, "form_code": crow[i]["form_code"], "decided_by": crow[i]["backend_used"], "agreement": crow[i]["medgemma_conf"]})
     final.sort(key=lambda r: r["id"]); write_jsonl_atomic(P.final, final)
     info["pages"] = write_pages(ctx, C, P, final, paid, capped, crow=crow)
     return info

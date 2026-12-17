@@ -132,6 +132,7 @@ def to_row(pid, res, thr):
     code = j.get("form_code"); conf = label_conf(res.get("text") or "", res.get("tok_lps"))
     row.update(medgemma_code=code, medgemma_conf=None if conf is None else round(conf, 6), title_text=j.get("title_text"), blank=j.get("blank"))
     dec, why = thr.decide(code, conf, j.get("title_text"))
+    row["margin"] = round(conf / max(thr.threshold(code, j.get("title_text")), 1e-9), 4) if (conf is not None and code not in (None, "", "UNSURE")) else -1.0      # confidence relative to the code's own cut; -1 = no usable answer (ranked first for Opus)
     if dec != "UNSURE": row.update(form_code=dec, backend_used="medgemma_c10")
     else: row["fallback_reason"] = why
     return row
@@ -163,7 +164,41 @@ def cascade(pages, backend, thr, cache_path=None, log=print):
 
 def summarize(rows, backend=None, thr=None):
     n = len(rows); by = collections.Counter(r["backend_used"] for r in rows.values()); why = collections.Counter(r["fallback_reason"] for r in rows.values() if r["fallback_reason"])
-    s = {"pages": n, "decided_by_medgemma": by.get("medgemma_c10", 0), "fell_back_to_pipeline": by.get("pipeline", 0), "fallback_share": round(by.get("pipeline", 0) / n, 4) if n else None,
+    s = {"pages": n, "decided_by_opus": by.get("opus_blind", 0), "kept_lowconf_medgemma": by.get("medgemma_c10_lowconf", 0), "unresolved": by.get("unresolved", 0), "decided_by_medgemma": by.get("medgemma_c10", 0), "fell_back_to_pipeline": by.get("pipeline", 0), "fallback_share": round(sum(1 for r in rows.values() if r["fallback_reason"]) / n, 4) if n else None,
          "fallback_reasons": dict(why), "threshold_digest": thr.digest if thr else None, "threshold_target": thr.target if thr else None}
     if backend is not None: s["modal"] = {k: round(v, 2) if isinstance(v, float) else v for k, v in backend.stats.items()}
     return s
+
+
+def apply_opus(rows, pages, opus, max_share=0.05, cache_path=None):
+    """Fallback = Opus blind (no pipeline, no Sonnet). Pages C10 handed back (backend_used == "pipeline" so far) are sorted lowest confidence first; at most floor(max_share * n) of them go to Opus.
+    Result per page: Opus answered -> backend_used opus_blind; Opus UNSURE / error, or past the cap -> C10's own raw code kept (backend_used medgemma_c10_lowconf) when it is a real code, else form_code None (unresolved -> review).
+    Opus answers are cached (cache_path, successes only) so a rerun never pays twice."""
+    cache = {}
+    if cache_path and os.path.isfile(cache_path):
+        for l in open(cache_path):
+            try: r = json.loads(l)
+            except ValueError: continue
+            cache[r["id"]] = r["res"]
+    cand = sorted((i for i, r in rows.items() if r["backend_used"] == "pipeline"), key=lambda i: (rows[i].get("margin", -1.0 if rows[i]["medgemma_conf"] is None else rows[i]["medgemma_conf"]), rows[i]["medgemma_conf"] or 0.0))
+    room = int(max_share * len(rows) + 1e-9); sel = cand[:room]; over = set(cand[room:])
+    todo = []
+    for i in sel:
+        if i not in cache:
+            try: todo.append((i, page_jpeg(pages[i])))
+            except Exception: cache[i] = {"error": "ImageError"}
+    if todo:
+        got = opus.classify(todo); cache.update(got)
+        if cache_path:
+            with open(cache_path, "a") as f:
+                for i, res in got.items():
+                    if not res.get("error"): f.write(json.dumps({"id": i, "res": res}) + "\n")
+    for i in cand:
+        r = rows[i]; res = cache.get(i) if i in sel else None; code = (res or {}).get("form_code")
+        if res and not res.get("error") and code not in (None, "", "UNSURE"): r.update(form_code=code, backend_used="opus_blind"); continue
+        raw = r["medgemma_code"]
+        why = "opus_cap" if i in over else ("opus_error:" + str(res.get("error"))[:30] if res and res.get("error") else ("opus_unsure" if res else "opus_cap"))
+        r["fallback_reason"] = f"{r['fallback_reason']}>{why}"
+        if raw not in (None, "", "UNSURE"): r.update(form_code=raw, backend_used="medgemma_c10_lowconf")
+        else: r.update(form_code=None, backend_used="unresolved")
+    return rows

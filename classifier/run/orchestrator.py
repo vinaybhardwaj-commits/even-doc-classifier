@@ -27,7 +27,7 @@ def stage_fn(name, hooks):
     from . import sources, classify, novelty_report
     if name == "ingest": return lambda c: sources.run(c, gcs_read=hooks.get("gcs_read"))
     if name == "route": return lambda c: classify.run_route(c, backends=hooks.get("backends"), router=hooks.get("router"))
-    if name == "classify": return lambda c: classify.run_classify(c, backends=hooks.get("backends"), predict=hooks.get("predict"), jpeg=hooks.get("jpeg"), sleep=hooks.get("sleep"), c10=hooks.get("c10"))
+    if name == "classify": return lambda c: classify.run_classify(c, backends=hooks.get("backends"), predict=hooks.get("predict"), jpeg=hooks.get("jpeg"), sleep=hooks.get("sleep"), c10=hooks.get("c10"), opus=hooks.get("opus"))
     if name == "novelty": return lambda c: novelty_report.run(c, backends=hooks.get("backends"))
     mod = f"classifier.run.{EXTERNAL[name]}"
     try: m = importlib.import_module(mod)

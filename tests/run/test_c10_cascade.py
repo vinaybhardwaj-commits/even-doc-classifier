@@ -49,8 +49,8 @@ def fake_pages(tmp_path, n):
     c = TC.setup(tmp_path, n=n, max_usd=0); classify.run_route(c, router=TC.fake_router); return c
 
 
-def attach(c, path="c10-live.yaml"):
-    c.routing = RT.load(os.path.join(ROOT, path)); return c
+def attach(c, path="c10-live.yaml", fallback="pipeline"):
+    c.routing = RT.load(os.path.join(ROOT, path)); c.routing.c10["fallback"] = fallback; return c
 
 
 def test_cascade_four_outcomes_and_pipeline_sees_only_fallbacks(tmp_path):
@@ -117,7 +117,7 @@ def test_guard_read_still_refused_classify_c10_allowed_and_summary(tmp_path):
     # classify c10 is the one allowed primary; its files are digested into the summary
     r = RT.load(os.path.join(ROOT, "c10-live.yaml")); assert r.c10_primary() and r.describe()["c10"]["thresholds_sha"] and r.version == "c10-live-1"
     # incomplete c10 block -> refused loudly
-    bad = RT.Routing(__import__("yaml").safe_load(yml.replace("    thresholds: c10-thresholds-95.json # per-code confidence cuts fitted on the calib split (97% variant: c10-thresholds-97.json)\n", "")), source=os.path.join(ROOT, "x.yaml"))
+    d0 = __import__("yaml").safe_load(yml); del d0["medgemma"]["classify"]["thresholds"]; bad = RT.Routing(d0, source=os.path.join(ROOT, "x.yaml"))
     with pytest.raises(RT.RoutingError): bad.c10_primary()
     # read / extract / identity: a MedGemma primary is refused by the batch runner even with a complete c10 block
     for stage, backend in (("read", "medgemma_r:c10"), ("extract", "medgemma_r:c10")):
@@ -133,6 +133,48 @@ def test_run_summary_fields(tmp_path):
     c = attach(fake_pages(tmp_path, 3)); ids = sorted(C.page_ids(os.path.join(c.work, "routed", "pages")))
     classify.run_classify(c, c10=FakeModal({ids[0]: reply("ADMISSION_SLIP", 0.99), ids[1]: reply("OPD_RECORD", 0.01), ids[2]: {"error": "TimeoutError"}}))
     b = B.backends_used(c); k = b["classify"]["c10"]
-    assert k == {"pages": 3, "decided_by_medgemma": 1, "fell_back_to_pipeline": 2, "fallback_share": 0.6667, "fallback_reasons": {"unsure_threshold": 1, "timeout": 1}}
+    assert (k["pages"], k["decided_by_medgemma"], k["fell_back_to_pipeline"], k["fallback_share"], k["fallback_reasons"]) == (3, 1, 2, 0.6667, {"unsure_threshold": 1, "timeout": 1})
     assert b["classify"]["pages_by_backend"]["medgemma_c10"] == 1 and b["routing_digest"] == c.routing.digest and b["routing_version"] == "c10-live-1"
     assert b["classify"]["versions"] == {"medgemma_c": "c10"} and c.routing.describe()["c10"]["thresholds_sha"]
+
+
+class FakeOpus:
+    def __init__(self, ans): self.ans, self.calls = ans, []
+    def classify(self, items):
+        self.calls += [i for i, _ in items]; return {i: self.ans.get(i, {"error": "Boom"}) for i, _ in items}
+
+
+def test_opus_fallback_cap_order_and_no_pipeline(tmp_path):
+    n = 40; c = attach(fake_pages(tmp_path, n), fallback="opus"); ids = sorted(C.page_ids(os.path.join(c.work, "routed", "pages")))
+    ans = {i: reply("ADMISSION_SLIP", 0.99) for i in ids}
+    low = ids[:5]                                                               # 5 unsure pages, confidence rising; the cap is floor(5% of 40) = 2 -> the two LOWEST go to Opus
+    for k, i in enumerate(low): ans[i] = reply("OPD_RECORD", 0.10 + k * 0.05)
+    ans[ids[5]] = {"error": "RuntimeError"}                                      # C10 error: no raw code; lowest "confidence" -> first to Opus, which fails -> unresolved
+    fm, op = FakeModal(ans), FakeOpus({ids[5]: {"error": "Throttle"}, ids[0]: {"form_code": "LAB_HEMATOLOGY"}})
+    seen = []; orig = classify._run_pipeline; classify._run_pipeline = lambda *a, **k: seen.append(1) or orig(*a, **k)
+    try: info = classify.run_classify(c, c10=fm, opus=op)
+    finally: classify._run_pipeline = orig
+    assert not seen                                                             # the old pipeline (and its Sonnet) never runs
+    assert sorted(op.calls) == sorted([ids[5], ids[0]])                         # cap 2: the C10-error page, then the lowest-confidence page
+    rows = {r["id"]: r for r in read_jsonl(c.pages_jsonl)}
+    assert rows[ids[0]]["form_code"] == "LAB_HEMATOLOGY" and rows[ids[0]]["decided_by"] == "opus_blind" and rows[ids[0]]["medgemma_code"] == "OPD_RECORD"
+    assert rows[ids[5]]["form_code"] is None and "opus_error:Throttle" in rows[ids[5]]["fallback_reason"]
+    assert rows[ids[1]]["form_code"] == "OPD_RECORD" and rows[ids[1]]["decided_by"] == "medgemma_c10_lowconf" and rows[ids[1]]["fallback_reason"].endswith("opus_cap")
+    s = info["c10"]; assert s["decided_by_opus"] == 1 and s["kept_lowconf_medgemma"] == 4 and s["unresolved"] == 1 and s["fallback"] == "opus" and s["fallback_share"] == 0.15
+    op2 = FakeOpus({}); classify.run_classify(c, c10=FakeModal({ids[5]: {"error": "RuntimeError"}}), opus=op2); assert op2.calls == [ids[5]]            # rerun: the Opus answer is cached, only the failed page is retried
+
+
+def test_opus_blind_request_is_image_only_and_ledger_gated():
+    from classifier.run import opus_blind as OB
+    st = OB.system_text(); assert "CATALOGUE" in st and "ADMISSION_SLIP" in st
+    req = OB.build_request(b"jpg", st); assert set(req) == {"modelId", "system", "messages", "inferenceConfig"} and req["modelId"].endswith("opus-5-5") and "sonnet" not in json.dumps(req, default=str).lower()
+    class Cl:
+        def converse(self, **kw): return {"output": {"message": {"content": [{"text": '{"form_code": "ECG_TRACING", "blank": false, "title_text": null}'}]}}}
+    def stop(): raise RuntimeError("capped")
+    assert OB.OpusBlind(Cl(), sys_text=st).classify([("a", b"x")])["a"]["form_code"] == "ECG_TRACING"
+    assert OB.OpusBlind(Cl(), before_call=stop, sys_text=st).classify([("a", b"x")])["a"] == {"error": "RuntimeError"}
+
+
+def test_no_sonnet_in_c10_live_routing():
+    assert "sonnet" not in open(os.path.join(ROOT, "c10-live.yaml")).read().lower().replace("no sonnet", "").replace("sonnet removed", "").replace("includes sonnet", "")
+    t = K.Thresholds.load(os.path.join(ROOT, "c10-thresholds-95.json")); assert t.groups and t.global_thr > 0.5
