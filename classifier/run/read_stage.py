@@ -51,6 +51,8 @@ def medgemma_read(ctx, rt, pages, todo, cls_of, label_of, docs, doc_of, taken, d
         mreader = M.ModalReader(cfg["key"], gpu=cfg.get("gpu", "A100"), app=cfg.get("app", "mrd-medgemma"), batch=cfg.get("batch", 16), concurrency=cfg.get("concurrency", 4), timeout_s=cfg.get("timeout_s", 1200),
                                 max_tokens=cfg.get("max_tokens", 5000), log=ctx.log)
     rows = M.read_cascade(img, mreader, thr, forms={i: label_of[i] for i in ids}, hints=hints, cache_path=ctx.p("read", "mreader.jsonl"), log=ctx.log); gate = None
+    if opus is None and getattr(ctx, "opus_available", True) is False:
+        from .opus_check import UnavailableOpus; opus = UnavailableOpus()      # startup check failed (no Bedrock access yet): UNSURE pages keep MedGemma's text, flagged read_lowconf
     if opus is None:
         before = None
         if ctx.max_usd and ctx.max_usd > 0:

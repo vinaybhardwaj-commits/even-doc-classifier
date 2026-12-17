@@ -67,11 +67,7 @@ def schema_for(system):
             "properties": {"form_code": {"enum": codes}, "blank": {"type": "boolean"}, "title_text": {"type": ["string", "null"]}}}, codes
 
 
-def page_jpeg(path, quality=92):
-    """Bytes of the page as JPEG (the model was trained on JPEG renders); a .jpg is sent as is."""
-    if path.lower().endswith((".jpg", ".jpeg")): return open(path, "rb").read()
-    from PIL import Image
-    buf = io.BytesIO(); Image.open(path).convert("RGB").save(buf, "JPEG", quality=quality); return buf.getvalue()
+from .render import page_jpeg      # the training render (<= 1600 px long side, JPEG q85), shared with the reader
 
 
 class ModalC10:

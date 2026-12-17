@@ -18,3 +18,4 @@ RapidFuzz==3.14.5
 reportlab==5.1.0
 requests==2.34.2
 PyYAML==6.0.4
+modal==1.6.4
