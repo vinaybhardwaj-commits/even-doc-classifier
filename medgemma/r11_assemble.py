@@ -7,7 +7,7 @@ from cycle import exclusion as X
 O = os.path.expanduser("~/rcr/r11"); UP = f"{O}/up"; os.makedirs(f"{UP}/imgs", exist_ok=True); rnd = random.Random(11)
 ex = X.load(); hw = [json.loads(l) for l in open(f"{O}/set/train.jsonl")]; ho = [json.loads(l) for l in open(f"{O}/set/holdout.jsonl")]
 bad_files = {r["file"] for r in ho}
-r7 = [json.loads(l) for l in open(sys.argv[1] if len(sys.argv) > 1 else "/tmp/r7_train.jsonl")]
+r7 = [json.loads(l) for l in open(sys.argv[1] if len(sys.argv) > 1 else "/home/eta/rcr/r11/r7_train.jsonl")]
 r7 = [r for r in r7 if r["file"] not in bad_files and not ex.hit(r["id"])]
 page = [r for r in r7 if r["system"].startswith("You are the page model")]; plain = [r for r in r7 if r["system"].startswith("You are a document OCR engine")]
 rnd.shuffle(page); rnd.shuffle(plain)

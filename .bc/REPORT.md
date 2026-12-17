@@ -34,3 +34,16 @@ Data and outputs: ~/rcr/r11/ (off-repo, PHI). Code: medgemma/r11_*.py.
 - Training set (EHBR part built): 6,638 handwritten full-page read rows (Opus reads only, 347 files) + 3,000 page-model and 600 plain-read replay rows from r7 (form/blank/identity must not regress). hw-own-holdout: 1,091 pages in 52 files (sha[:8] % 10 == 0), never trained. Step A bake-off files are not held out (inference-only comparison). Tiled bands are not trained: aligning the Opus text to bands needs line boxes we do not have; zero-shot tiling was worse (25 vs 16 CER).
 - r7 baseline on the new eval (300 holdout pages + 50 OCR-200 handwritten): CER 15.6% / 18.1%. Vocabulary snap (DDI table pack lexicon, distance 1-2, unique candidate, field cue required): 63 changes on the holdout, 17 fix a word, 6 break one, median CER unchanged at one decimal. Confidence (token-logprob per line): r7 cannot keep any line set at CER <= 3% on the dev half; at <= 5% it keeps 9%, but that transfers badly to the test half (8.7%).
 - Lab lexicon is a proxy (lab parameter names from the Opus/Sonnet reads, 195 words): no CDMSS lab-name export was found on t4.
+
+## R11 final evals on ft/26b-r11 (17 Dec; finish lane, model that served: Sonnet 5.5, global.anthropic.claude-sonnet-5-5; no retraining)
+Adapter = r7 continuation, 2 epochs, lr 3e-5, Opus-read handwriting + r7 replay. Evals on Modal mrd-medgemma ReaderA100 (1 GPU per run, 2 at once); 2,819 pages/h on the handwriting eval.
+| set | r7 (full-page, median CER %) | r11 | r11 + vocab snap |
+|---|---|---|---|
+| hw-own-holdout (300 pp, 89 files never trained) | 15.6 | **9.1** (mean 11.6) | 9.1 (48 snaps: 17 fix, 11 harm) |
+| OCR-200 handwritten (50 pp) | 18.1 | **13.6** (mean 18.2) | 13.6 (5 snaps: 1 fix, 2 harm) |
+Gap to Opus (~1%) is not closed. Vocabulary snap is net-neutral on median CER: do not enable it as is (lab lexicon is a proxy, no CDMSS export).
+**Per-line confidence** (token logprob, threshold on dev half, reported on test half): CER <= 3% not reachable by either score; min-prob at CER <= 5% keeps 19.1% dev / 18.1% test (r7: 9% / 8.7%); at CER <= 10% keeps 30% (test CER 7.8%). So MedGemma R11 cannot yet replace Opus on most handwritten lines; roughly 1 in 5 lines can be kept at ~5% CER.
+**EHRC blind key (agreement with our labels, same scorer as r7; not Opus-truth accuracy):** r11 180/200 = 90.0% (92.3% on decided, UNSURE 4, blank recall 16/23) vs r7 181/200 = 90.5% (91.4%, UNSURE 1, blank 14/23). Drop 0.5 pt: within the 1 pt limit. EHBR blind 164/197 vs r7 163/197. Identity wrong-rates not worse on EHRC; EHBR better. Not a promotion test (classifier lane r9-cls owns that).
+**Not done:** tiled training (no line boxes), CDMSS lab lexicon.
+**R2:** box:tailnet-box/models/medgemma-mrd/11-26b (adapter 74,403,016 B sha256 e54aa2c5de642a2eeabeefb6c5f8bb1052206fe9396613d164dd6edee4e642de + manifest + SHA256SUMS; rclone check 0 differences) and datasets/medgemma-mrd/11 (hw train/holdout, train rows, image tars, SHA256SUMS; 0 differences). Merged model stays on Modal volume ft/26b-r11. Local: ~/rcr/r11/eval/r11*.jsonl, ~/rcr/medgemma/r5/out_ft_26b_r11c.jsonl.
+**Spend:** about 2,800 A100 s of inference (~USD 2, list price), plus cold starts. Nothing left running.
