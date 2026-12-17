@@ -28,6 +28,8 @@ def verify(d):
         elif o and of == pf and pf != "UNSURE": rule = "O=P"
         if o and not rule: cnt["dropped_all_three_differ"] += 1
         elif not rule: cnt["dropped_disagree_no_opus"] += 1
+        if rule == "O=S" and sf == "OUTSIDE_REPORT" and pf != "OUTSIDE_REPORT": cnt["dropped_refuter_altius_outside"] += 1; rule = None      # refuter 17 Dec: in-house Altius pages read as outside by both (no Altius ruling in the blind prompt)
+        elif rule == "O=S" and sf == "HANDWRITTEN_NOTE_UNTITLED" and pf == "PROGRESS_NOTE": cnt["dropped_refuter_progress_note_convention"] += 1; rule = None   # convention question left to V
         if rule:
             code = {"S=P": sf, "O=S": sf, "O=P": pf}[rule]
             srcs = [x for x in (s, o) if x and x["form_code"] == code]

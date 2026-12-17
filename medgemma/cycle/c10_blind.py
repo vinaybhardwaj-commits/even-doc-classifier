@@ -28,6 +28,7 @@ def build_request(image_bytes, model, sys_text=None):
                 inferenceConfig={"maxTokens": 1000})
 def assert_blind(req, sys_text=None):
     st = sys_text or system_text()
+    assert set(req) == {"modelId", "system", "messages", "inferenceConfig"}, "unexpected request keys: %s" % sorted(req)
     assert [b.get("text") for b in req["system"] if "text" in b] == [st], "system prompt differs from the blind template"
     assert len(req["messages"]) == 1 and req["messages"][0]["role"] == "user"
     c = req["messages"][0]["content"]

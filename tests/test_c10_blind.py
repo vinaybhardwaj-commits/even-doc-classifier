@@ -23,3 +23,8 @@ def test_page_list_excludes_key_pages_and_files(tmp_path):
     ex = X.Excl([f"{sa}_0000"], [sa])
     keep, n, nb = P.untitled_ids(str(pl), ex)
     assert keep == [f"{sc}_0000"] and n == 3 and nb == 2
+
+def test_assert_blind_rejects_extra_request_keys():
+    for k in ("additionalModelRequestFields", "promptVariables", "requestMetadata"):
+        req = B.build_request(b"IMG", "sonnet"); req[k] = {"hint": "x"}
+        with pytest.raises(AssertionError): B.assert_blind(req)
