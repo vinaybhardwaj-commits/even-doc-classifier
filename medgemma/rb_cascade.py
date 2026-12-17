@@ -7,7 +7,7 @@ import os, sys, json, re, statistics as st
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from classifier.ocr import metrics as M
 E_ = os.path.expanduser("~/rcr/readerB/eval")
-TARGET = dict(printed_filled=0.02, outside_reports=0.02, tables=0.10, handwritten=0.03); BIG = dict(printed_filled=19.1, outside_reports=19.1, tables=20.7, handwritten=35.6); MG = 1.4
+TARGET = dict(printed_filled=0.02, outside_reports=0.02, tables=0.10, handwritten=0.03); BIG = dict(printed_filled=49.4, outside_reports=49.4, tables=49.4, handwritten=35.6)   # V 17 Dec 22:45: escalation target is Opus only (no Sonnet); USD per 1,000 pages measured: Opus handwritten 35.6, Opus mixed EHRC pass 49.4; MG = 1.4
 def runaway(r, med_len):
     return bool(r.get("loop")) or r.get("finish") == "length" or len(r.get("text") or "") > 3 * max(300, med_len)
 def pick(rows, target, field="conf"):
