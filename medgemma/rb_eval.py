@@ -41,6 +41,15 @@ def run_val(name, key):
     out = drive(rd, items, name)
     with open(f"{E_}/{name}.val.jsonl", "w") as f:
         for r in out: r["ref"], r["ptype"] = ref[r["id"]]; f.write(json.dumps({k: r.get(k) for k in ("id", "text", "ref", "ptype", "finish", "out_tok", "conf", "conf_min", "loop")}, ensure_ascii=False) + "\n")
+def run_hw(name, key):
+    """hw-own-holdout 300 (R11 holdout selection) with page confidence -> eval/<name>.hw.jsonl"""
+    import modal, rb_p1
+    rd = modal.Cls.from_name("mrd-medgemma", "ReaderA100")(key=key); items = []; ref = {}
+    for r in rb_p1.holdout300():
+        items.append(dict(id=r["id"], system=TRANSCRIBE_PROMPT, user="Process this page.", jpegs=[open(os.path.expanduser(f"~/rcr/r11/set/imgs/{r['image']}"), "rb").read()])); ref[r["id"]] = r["target"]
+    out = drive(rd, items, name, 3000)
+    with open(f"{E_}/{name}.hw.jsonl", "w") as f:
+        for r in out: r["ref"] = ref[r["id"]]; r["ptype"] = "handwritten"; f.write(json.dumps({k: r.get(k) for k in ("id", "text", "ref", "ptype", "finish", "out_tok", "conf", "conf_min", "loop")}, ensure_ascii=False) + "\n")
 def score(names):
     from classifier.ocr import score as sc, reference
     import rb_score
@@ -60,4 +69,4 @@ def score(names):
             if v: print(f"{n[:22]:22s} {k:16s} n={v['n']:3d} CER med {v['cer_median']*100:5.1f} mean {v['cer']*100:6.1f} >50% {v['cer_over50']*100:4.1f}% field acc {('-' if v['field_acc'] is None else format(v['field_acc']*100,'.1f'))} layout {('-' if v['layout'] is None else format(v['layout']*100,'.1f'))}")
         rb_score.tab([n if os.path.exists(n) else (f"{E_}/{n}.text.jsonl" if os.path.exists(f"{E_}/{n}.text.jsonl") else n)])
 if __name__ == "__main__":
-    a = sys.argv; {"ocr": lambda: run_ocr(a[2], a[3]), "val": lambda: run_val(a[2], a[3]), "score": lambda: score(a[2:])}[a[1]]()
+    a = sys.argv; {"ocr": lambda: run_ocr(a[2], a[3]), "val": lambda: run_val(a[2], a[3]), "hw": lambda: run_hw(a[2], a[3]), "score": lambda: score(a[2:])}[a[1]]()

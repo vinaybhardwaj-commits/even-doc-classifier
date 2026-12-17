@@ -46,4 +46,48 @@ def main(val, ocr, hw=None):
         kept = [i for i in ids if O[i].get("conf") is not None and O[i]["conf"] >= th and not runaway(O[i], med[t])]
         c = lambda xs: sum(M.cer(O[i]["text"], ref[i]) for i in xs) / max(1, len(xs))
         print(f"{t:16s} {len(ids):3d} | {len(kept)/len(ids)*100:.0f}% | {c(kept)*100:.2f}% | {c(ids)*100:.2f}%")
-if __name__ == "__main__": main(*sys.argv[1:4])
+if __name__ == "__main__" and sys.argv[1] != "op95": main(*sys.argv[1:4])
+
+def op95(ocr, hw=None, val=None, cover=0.95):
+    """V ruling 17 Dec 22:40 operating point: MedGemma keeps the top `cover` of pages per type by its own confidence, the rest (5%) go to Opus.
+    Threshold = the (1-cover) quantile of page confidence on the calibration pages (val rows of held-out set files; hw holdout for handwriting). Applied to OCR-200 strata (+ hw holdout 300).
+    Reports: CER / field accuracy on the kept pages, and blended (escalated pages replaced by the Opus read of the same page from the bake-off, whose CER vs the adjudicated reference is its own)."""
+    from classifier.ocr import score as sc
+    import rb_score
+    S = json.load(open(os.path.expanduser("~/rcr/ocr_bakeoff/sample.json"))); strata = {i: k for k, v in S.items() if isinstance(v, list) for i in v}
+    ref = rb_score.ref_all(); O = {json.loads(l)["id"]: json.loads(l) for l in open(f"{E_}/{ocr}.text.jsonl")}; OP = rb_score.load("opus"); fr = {}
+    for l in open(os.path.expanduser("~/rcr/ocr_bakeoff/out/opus.fields.jsonl")):
+        d = json.loads(l)
+        if "error" not in d: fr[d["id"]] = M.parse_json(d["text"]) or {}
+    cal = {}
+    if val:
+        for l in open(f"{E_}/{val}.val.jsonl"):
+            r = json.loads(l)
+            if r.get("conf") is not None: cal.setdefault(r["ptype"], []).append(r["conf"])
+    if hw:
+        for l in open(f"{E_}/{hw}.hw.jsonl"):
+            r = json.loads(l)
+            if r.get("conf") is not None: cal.setdefault("handwritten", []).append(r["conf"])
+    print(f"operating point: MedGemma keeps top {cover*100:.0f}% by confidence, bottom {100-cover*100:.0f}% to Opus")
+    print("type | calib pages | conf threshold (5th pct) | OCR-200 n | kept % | CER med/mean kept | field acc kept | blended CER med/mean | blended field acc | MedGemma-only CER med/mean")
+    for t in ("printed_filled", "outside_reports", "tables", "handwritten", "poor_scans"):
+        xs = sorted(cal.get(t, []))
+        if not xs: continue
+        th = xs[int((1 - cover) * len(xs))]; ids = [i for i in S[t] if i in ref and i in O]
+        kept = [i for i in ids if O[i].get("conf") is not None and O[i]["conf"] >= th and not runaway(O[i], 1500)]
+        esc = [i for i in ids if i not in kept]
+        mix = {i: (O[i] if i in kept else OP.get(i, O[i])) for i in ids}
+        def stat(src, sel):
+            sel = [i for i in sel if i in src]
+            if not sel: return None
+            res = sc.score_engine("x", ref, {i: src[i] for i in sel}, fr, {i: "A" for i in sel}).get("A")
+            return res["cer_median"] * 100, res["cer"] * 100, (None if res["field_acc"] is None else res["field_acc"] * 100)
+        k, b, a = stat(O, kept), stat(mix, ids), stat(O, ids)
+        f = lambda x: "-" if x is None else f"{x:.1f}"
+        print(f"{t:16s} | {len(xs)} | {th:.3f} | {len(ids)} | {len(kept)/max(1,len(ids))*100:.0f}% | {f(k and k[0])}/{f(k and k[1])} | {f(k and k[2])} | {f(b and b[0])}/{f(b and b[1])} | {f(b and b[2])} | {f(a and a[0])}/{f(a and a[1])}")
+    if hw and cal.get("handwritten"):
+        H = [json.loads(l) for l in open(f"{E_}/{hw}.hw.jsonl")]; xs = sorted(r["conf"] for r in H if r["conf"] is not None); th = xs[int((1 - cover) * len(xs))]
+        keptH = [r for r in H if r["conf"] is not None and r["conf"] >= th and not runaway(r, 1500)]
+        cer = lambda rows: [M.cer(r["text"], r["ref"]) for r in rows]
+        print(f"hw-own-holdout 300: threshold {th:.3f}, kept {len(keptH)/len(H)*100:.0f}%, CER on kept median {st.median(cer(keptH))*100:.1f} mean {st.mean(cer(keptH))*100:.1f}; all pages median {st.median(cer(H))*100:.1f}; kept pages with CER<=3%: {sum(c<=.03 for c in cer(keptH))/len(keptH)*100:.0f}%; Opus on the 5% (CER ~1% assumed vs adjudicated)")
+if __name__ == "__main__" and sys.argv[1] == "op95": op95(*sys.argv[2:5])
