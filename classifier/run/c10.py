@@ -170,6 +170,17 @@ def summarize(rows, backend=None, thr=None):
     return s
 
 
+_CAT_CODES = None
+def catalogue_codes():
+    """Form codes Opus may answer with (taxonomy/form_catalogue.csv, the same list its prompt shows); anything else is treated as opus_unsure."""
+    global _CAT_CODES
+    if _CAT_CODES is None:
+        import csv
+        from .opus_blind import CAT
+        _CAT_CODES = frozenset(r["form_code"] for r in csv.DictReader(open(CAT, encoding="utf-8")))
+    return _CAT_CODES
+
+
 def apply_opus(rows, pages, opus, max_share=0.05, cache_path=None):
     """Fallback = Opus blind (no pipeline, no Sonnet). Pages C10 handed back (backend_used == "pipeline" so far) are sorted lowest confidence first; at most floor(max_share * n) of them go to Opus.
     Result per page: Opus answered -> backend_used opus_blind; Opus UNSURE / error, or past the cap -> C10's own raw code kept (backend_used medgemma_c10_lowconf) when it is a real code, else form_code None (unresolved -> review).
@@ -195,7 +206,7 @@ def apply_opus(rows, pages, opus, max_share=0.05, cache_path=None):
                     if not res.get("error"): f.write(json.dumps({"id": i, "res": res}) + "\n")
     for i in cand:
         r = rows[i]; res = cache.get(i) if i in sel else None; code = (res or {}).get("form_code")
-        if res and not res.get("error") and code not in (None, "", "UNSURE"): r.update(form_code=code, backend_used="opus_blind"); continue
+        if res and not res.get("error") and code not in (None, "", "UNSURE") and code in catalogue_codes(): r.update(form_code=code, backend_used="opus_blind"); continue
         raw = r["medgemma_code"]
         why = "opus_cap" if i in over else ("opus_error:" + str(res.get("error"))[:30] if res and res.get("error") else ("opus_unsure" if res else "opus_cap"))
         r["fallback_reason"] = f"{r['fallback_reason']}>{why}"

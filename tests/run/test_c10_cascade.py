@@ -178,3 +178,14 @@ def test_opus_blind_request_is_image_only_and_ledger_gated():
 def test_no_sonnet_in_c10_live_routing():
     assert "sonnet" not in open(os.path.join(ROOT, "c10-live.yaml")).read().lower().replace("no sonnet", "").replace("sonnet removed", "").replace("includes sonnet", "")
     t = K.Thresholds.load(os.path.join(ROOT, "c10-thresholds-95.json")); assert t.groups and t.global_thr > 0.5
+
+
+def test_opus_off_catalogue_code_is_not_filed(tmp_path):
+    n = 40; c = attach(fake_pages(tmp_path, n), fallback="opus"); ids = sorted(C.page_ids(os.path.join(c.work, "routed", "pages")))
+    ans = {i: reply("ADMISSION_SLIP", 0.99) for i in ids}; ans[ids[0]] = reply("OPD_RECORD", 0.10); ans[ids[1]] = {"error": "RuntimeError"}
+    op = FakeOpus({ids[0]: {"form_code": "MADE_UP_CODE"}, ids[1]: {"form_code": "MADE_UP_CODE"}})
+    classify.run_classify(c, c10=FakeModal(ans), opus=op)
+    rows = {r["id"]: r for r in read_jsonl(c.pages_jsonl)}
+    assert rows[ids[0]]["form_code"] == "OPD_RECORD" and rows[ids[0]]["decided_by"] == "medgemma_c10_lowconf" and rows[ids[0]]["fallback_reason"].endswith("opus_unsure")
+    assert rows[ids[1]]["form_code"] is None and rows[ids[1]]["decided_by"] != "opus_blind"
+    assert all(r["form_code"] != "MADE_UP_CODE" for r in rows.values())
