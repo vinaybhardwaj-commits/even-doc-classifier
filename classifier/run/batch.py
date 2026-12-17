@@ -260,9 +260,13 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
             if st == "classify" and routing.c10_primary():
                 for fp in routing.c10_files():
                     if not os.path.isfile(fp): raise BatchError(f"routing: classify names the c10 adapter but {fp} is missing")
-                continue          # the ONE allowed MedGemma primary: C10 cascade in the classify stage (read / extract / identity stay guarded)
+                continue          # an allowed MedGemma primary: C10 cascade in the classify stage
+            if st == "read" and routing.read_primary():
+                if not os.path.isfile(routing.read_files()): raise BatchError(f"routing: read names the MedGemma reader but {routing.read_files()} is missing")
+                continue          # the other allowed MedGemma primary: the reader in the read stage, only with the adapter + thresholds file named (extract / identity stay guarded)
             if routing.stage(st) and routing.primary_uses_medgemma(st): raise BatchError(f"routing: {st} chain {routing.chain(st)} puts a MedGemma backend in the primary path; only shadow mode is wired (MedGemma is a stub)")
         ctx = build_ctx(a, out, hosp, src, objects_dir, ref_dir, filing_dir, prefix, a.max_usd, log); ctx.mirror_store = mirror; ctx.routing = routing
+        if routing.read_primary(): ctx.readers = [x for x in ctx.readers if x != "bedrock"]      # the old bedrock reader runs Sonnet: not with the MedGemma reader (read_stage also refuses it)
         if not rows: log(f"batch {batch_id}: no processable files")
         skip_sync = lambda rel: False
         for name in PIPELINE_STAGES:
@@ -351,7 +355,10 @@ def backends_used(ctx):
         for p in pg:
             if p.get("fallback_reason"): why[p["fallback_reason"]] = why.get(p["fallback_reason"], 0) + 1
         n = sum(1 for p in pg if p.get("backend_used") == "medgemma_c10"); c10 = {"pages": len(pg), "decided_by_medgemma": n, "fell_back_to_pipeline": len(pg) - n, "fallback_share": round((len(pg) - n) / len(pg), 4) if pg else None, "fallback_reasons": why}
-    return {"classify": {"pages_by_backend": cls, "versions": ver("classify"), "c10": c10}, "read": {"pages_by_backend": rd, "versions": ver("read")}, "identity": {"files_by_backend": idn, "versions": ver("identity")},
+    mread = None
+    try: mread = (json.load(open(ctx.read_summary)) or {}).get("medgemma_reader")
+    except (OSError, ValueError): pass
+    return {"classify": {"pages_by_backend": cls, "versions": ver("classify"), "c10": c10}, "read": {"pages_by_backend": rd, "versions": ver("read"), "medgemma_reader": mread}, "identity": {"files_by_backend": idn, "versions": ver("identity")},
             "routing_digest": ctx.routing.digest, "routing_version": ctx.routing.version}
 
 

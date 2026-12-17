@@ -41,14 +41,48 @@ def _append(path, recs):
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
-def run(ctx, runner_factory=None):
+def medgemma_read(ctx, rt, pages, todo, cls_of, label_of, docs, doc_of, taken, done_reads, mreader=None, opus=None):
+    """MedGemma reader first pass over every readable page not read yet, Opus (image only) on the UNSURE ones (<= max_fallback_share of the run's pages). Adds the pages that have text to `taken`
+    (slot medgemma_r); pages without any text stay pending. -> (summary, {page_id: pending reason})."""
+    from . import mreader as M
+    cfg = rt.read_cfg(); thr = M.ReadThresholds.load(rt.read_files(), cfg["adapter"]); paths = {p["id"]: p["path"] for p in pages if p.get("path")}
+    ids = [i for i in todo if i in paths and i not in taken and i not in done_reads]; img = {i: paths[i] for i in ids}; hints = {p["id"]: p.get("page_type") for p in pages}
+    if mreader is None:
+        mreader = M.ModalReader(cfg["key"], gpu=cfg.get("gpu", "A100"), app=cfg.get("app", "mrd-medgemma"), batch=cfg.get("batch", 16), concurrency=cfg.get("concurrency", 4), timeout_s=cfg.get("timeout_s", 1200),
+                                max_tokens=cfg.get("max_tokens", 5000), log=ctx.log)
+    rows = M.read_cascade(img, mreader, thr, forms={i: label_of[i] for i in ids}, hints=hints, cache_path=ctx.p("read", "mreader.jsonl"), log=ctx.log); gate = None
+    if opus is None:
+        before = None
+        if ctx.max_usd and ctx.max_usd > 0:
+            led = LG.sync(ctx); gate = LG.Gate(led, "read.opus"); before = lambda: gate.take(LG.EST["opus_call"])
+        else: before = lambda: (_ for _ in ()).throw(RuntimeError("paid model call attempted with --max-usd 0"))      # no budget: UNSURE pages keep MedGemma's text, flagged read_lowconf
+        opus = M.OpusRead(before_call=before)
+    rows = M.apply_opus(rows, img, opus, float(cfg.get("max_fallback_share", 0.05)), cache_path=ctx.p("read", "opus_read.jsonl"))
+    out, pend = {}, {}
+    for i, r in rows.items():
+        if not (r["text"] or "").strip(): pend[i] = "medgemma_" + (r["read_fallback_reason"] or "unread").split(">")[0]; continue
+        meta = {k: r[k] for k in ("read_backend", "medgemma_conf", "read_fallback_reason", "decided_by", "page_type") if k in r}
+        if r.get("read_lowconf"): meta["read_lowconf"] = True
+        has_f = r.get("fields") is not None
+        out[i] = {"page_id": i, "engine": "opus" if r["read_backend"] == "opus" else f"medgemma:{cfg['adapter']}", "transcription": r["text"], "fields": r.get("fields"), "identity": None, "no_fields": not has_f, "meta": meta,
+                  "cost_usd": r["opus_usd"], "out_tok": r.get("out_tok") or 0}
+    c = readers.ingest("medgemma_r", out, pages, cls_of, label_of, docs, doc_of, taken)
+    s = M.summarize(rows, mreader, thr); s.update(adapter=cfg["adapter"], key=cfg["key"], thresholds=os.path.basename(rt.read_files()), routing_version=rt.version, routing_digest=rt.digest, ingest=c,
+                                                  opus_usd_est=round(gate.used, 4) if gate else None)
+    return s, pend
+
+
+def run(ctx, runner_factory=None, mreader=None, opus=None):
     pages = read_jsonl(ctx.pages_jsonl)
     cls_of, label_of, docs, doc_of = readers.classify_pages(pages)
     todo = [p["id"] for p in pages if readers.readable(cls_of[p["id"]])]
     done_reads, done_docs, _ = _scan(ctx.read_out)
     summary = {"readers": {}, "pages_total": len(pages), "pages_not_readable": len(pages) - len(todo)}
     taken = {}
-    wanted = list(ctx.readers or [])
+    wanted = list(ctx.readers or []); rt = getattr(ctx, "routing", None); mr = rt is not None and rt.read_primary(); pend_why = {}
+    if mr:
+        wanted = [w for w in wanted if w != "bedrock"]      # the bedrock reader runs Sonnet: never next to the MedGemma reader
+        summary["medgemma_reader"], pend_why = medgemma_read(ctx, rt, pages, todo, cls_of, label_of, docs, doc_of, taken, done_reads, mreader, opus)
     for slot in [s for s in wanted if s in ("max-lanes", "modal-ft")]:
         pat = ctx.max_lanes_glob if slot == "max-lanes" else ctx.modal_ft_glob
         if not pat:
@@ -62,6 +96,7 @@ def run(ctx, runner_factory=None):
     summary["written"] = {"reads": len(reads), "extracts": len(exts)}
     covered = set(done_reads) | set(taken)
     reason = "no_reader"
+    if mr and "bedrock" in (ctx.readers or []): summary["readers"]["bedrock"] = {"status": "refused (MedGemma reader routing: no Sonnet)"}
     if "bedrock" in wanted:
         rest = [i for i in todo if i not in covered]
         if ctx.max_usd and ctx.max_usd > 0:
@@ -82,7 +117,7 @@ def run(ctx, runner_factory=None):
             summary["readers"]["bedrock"] = {"status": "disabled (max_usd is 0)"}
             reason = "bedrock_disabled"
     final_reads, final_docs, spent = _scan(ctx.read_out)
-    pend = [{"id": i, "reason": reason} for i in todo if i not in final_reads]
+    pend = [{"id": i, "reason": pend_why.get(i, reason)} for i in todo if i not in final_reads]
     write_jsonl_atomic(ctx.read_pending, pend)
     by_eng = {}
     for r in final_reads.values():
@@ -91,6 +126,7 @@ def run(ctx, runner_factory=None):
     for r in final_reads.values():
         k = (r.get("route_reason") or "").split("external:")[1] if str(r.get("route_reason")).startswith("external:") else "bedrock"
         by_reader[k] = by_reader.get(k, 0) + 1
+    if mr: summary["medgemma_reader"]["pages_in_output"] = {k: sum(1 for r in final_reads.values() if r.get("read_backend") == k) for k in ("medgemma_r", "opus", "medgemma_r_lowconf")}
     summary.update(pages_readable=len(todo), pages_covered=len(todo) - len(pend), pages_pending=len(pend), docs_extracted=len(final_docs),
                    pages_by_reader=by_reader, engines=by_eng, cost_usd=round(spent, 6), max_usd=ctx.max_usd)
     os.makedirs(os.path.dirname(os.path.abspath(ctx.read_summary)), exist_ok=True)

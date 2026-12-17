@@ -65,6 +65,34 @@ class Routing:
         base = os.path.dirname(os.path.abspath(self.source)) if os.path.isfile(self.source) else os.getcwd(); c = self.c10 or {}
         f = lambda n: n if os.path.isabs(n) else os.path.join(base, n)
         return f(c["thresholds"]), f(c.get("system_prompt", "c10-system-prompt.txt"))
+    def read_primary(self):
+        """True when the read chain starts with medgemma_r:<label> and medgemma.read names the reader adapter AND (explicitly or by the default name) a thresholds file; the only MedGemma primary the batch
+        runner accepts for the read stage. Raises RoutingError for a half-configured reader, or when a Sonnet backend appears anywhere in the classify / read chains (V 17 Dec 22:45: no Sonnet).
+        One routing line swaps the reader: medgemma.read.adapter (key = ft/26b-<adapter>, thresholds = mrd-read-thresholds-<adapter>.json unless named explicitly)."""
+        ch = self.chain("read"); meds = [n for n in ch if parse_name(n)[0].startswith("medgemma")]
+        if not meds or not (self.cfg.get("medgemma") or {}).get("read"): return False
+        names = [n for st in ("classify", "read") for n in self.chain(st) + [b for v in (self.stage(st).get("page_types") or {}).values() for b in v]]
+        if any(parse_name(n)[0] == "sonnet" for n in names): raise RoutingError("a Sonnet backend is named in the classify / read chains; Sonnet is out of the pipeline")
+        if ch[0] != meds[0] or len(meds) != 1 or parse_name(meds[0])[0] != "medgemma_r": raise RoutingError(f"read: a MedGemma backend must be the single first entry of the chain, got {ch}")
+        for n in ch[1:]:
+            if parse_name(n)[0] != "opus": raise RoutingError(f"read: the only backend after the MedGemma reader is opus, got {n!r}")
+        if self.stage("read").get("page_types"): raise RoutingError("read: per-page-type chains are not allowed with the MedGemma reader (it reads every page; Opus only on UNSURE)")
+        if not self.medgemma_enabled: raise RoutingError("read chain names MedGemma but medgemma.enabled is false")
+        c = self.read_cfg()
+        if not c.get("adapter"): raise RoutingError("read chain names MedGemma but medgemma.read lacks adapter")
+        if not str(c.get("app", "mrd-medgemma")).startswith("mrd-"): raise RoutingError("medgemma.read.app must be an mrd-* app (shared Modal workspace)")
+        if c.get("fallback", "opus") != "opus": raise RoutingError("medgemma.read.fallback must be opus")
+        if float(c.get("max_fallback_share", 0.05)) > 0.05: raise RoutingError("medgemma.read.max_fallback_share may not exceed 0.05")
+        return True
+    def read_cfg(self):
+        """medgemma.read with defaults filled in: key ft/26b-<adapter>, thresholds mrd-read-thresholds-<adapter>.json"""
+        c = dict((self.cfg.get("medgemma") or {}).get("read") or {})
+        if c.get("adapter"): c.setdefault("key", f"ft/26b-{c['adapter']}"); c.setdefault("thresholds", f"mrd-read-thresholds-{c['adapter']}.json")
+        return c
+    def read_files(self):
+        """absolute path (relative resolves next to the routing file) of the read thresholds file"""
+        base = os.path.dirname(os.path.abspath(self.source)) if os.path.isfile(self.source) else os.getcwd(); n = self.read_cfg()["thresholds"]
+        return n if os.path.isabs(n) else os.path.join(base, n)
     def stage(self, s): return (self.cfg.get("stages") or {}).get(s) or {}
     def chain(self, s, page_type=None):
         sc = self.stage(s); return list((sc.get("page_types") or {}).get(page_type) or sc.get("chain") or [])
@@ -78,7 +106,12 @@ class Routing:
             try:
                 t, sp = self.c10_files(); c10["thresholds_sha"] = hashlib.sha256(open(t, "rb").read()).hexdigest()[:12]; c10["system_prompt_sha"] = hashlib.sha256(open(sp, "rb").read()).hexdigest()[:12]
             except OSError: c10["thresholds_sha"] = None
-        return {"source": self.source, "digest": self.digest, "c10": c10, "version": self.version, "medgemma_enabled": self.medgemma_enabled,
+        mread = None
+        if (self.cfg.get("medgemma") or {}).get("read"):
+            mread = {k: self.read_cfg().get(k) for k in ("adapter", "key", "app", "gpu", "batch", "concurrency", "timeout_s", "max_fallback_share", "fallback")}
+            try: mread["thresholds_sha"] = hashlib.sha256(open(self.read_files(), "rb").read()).hexdigest()[:12]
+            except (OSError, KeyError): mread["thresholds_sha"] = None
+        return {"source": self.source, "digest": self.digest, "c10": c10, "mread": mread, "version": self.version, "medgemma_enabled": self.medgemma_enabled,
                 "stages": {s: {"chain": self.chain(s), "shadow": self.shadow(s), "page_types": (self.stage(s).get("page_types") or {})} for s in (self.cfg.get("stages") or {})}}
 
 
