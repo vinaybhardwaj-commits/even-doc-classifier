@@ -1,0 +1,9 @@
+{
+ "groups": {},
+ "counts": {},
+ "global_thr": 0.6370917933784267,
+ "metric": "conf_seq",
+ "target": "coverage-95 (bottom 5% of the calib split by C10 confidence; model-UNSURE pages count as lowest)",
+ "calib_n": 5462,
+ "calib_fallback_share": 0.05
+}

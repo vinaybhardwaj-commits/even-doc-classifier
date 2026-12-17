@@ -257,6 +257,10 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
             for r in rows: f.write(json.dumps(r) + "\n")
         routing = RT.load(a.routing, ref_dir); summary["routing"] = routing.describe()
         for st in ("classify", "read", "extract", "identity"):
+            if st == "classify" and routing.c10_primary():
+                for fp in routing.c10_files():
+                    if not os.path.isfile(fp): raise BatchError(f"routing: classify names the c10 adapter but {fp} is missing")
+                continue          # the ONE allowed MedGemma primary: C10 cascade in the classify stage (read / extract / identity stay guarded)
             if routing.stage(st) and routing.primary_uses_medgemma(st): raise BatchError(f"routing: {st} chain {routing.chain(st)} puts a MedGemma backend in the primary path; only shadow mode is wired (MedGemma is a stub)")
         ctx = build_ctx(a, out, hosp, src, objects_dir, ref_dir, filing_dir, prefix, a.max_usd, log); ctx.mirror_store = mirror; ctx.routing = routing
         if not rows: log(f"batch {batch_id}: no processable files")
@@ -341,7 +345,13 @@ def backends_used(ctx):
     for r in read_jsonl(ctx.read_out):
         if r.get("kind") == "read": rd[r.get("engine")] = rd.get(r.get("engine"), 0) + 1
     for r in read_jsonl(ctx.identity_jsonl): idn[r.get("engine") or "gemini"] = idn.get(r.get("engine") or "gemini", 0) + 1
-    return {"classify": {"pages_by_backend": cls, "versions": ver("classify")}, "read": {"pages_by_backend": rd, "versions": ver("read")}, "identity": {"files_by_backend": idn, "versions": ver("identity")},
+    pg = read_jsonl(ctx.pages_jsonl); c10 = None
+    if any(p.get("backend_used") for p in pg):
+        why = {}
+        for p in pg:
+            if p.get("fallback_reason"): why[p["fallback_reason"]] = why.get(p["fallback_reason"], 0) + 1
+        n = sum(1 for p in pg if p.get("backend_used") == "medgemma_c10"); c10 = {"pages": len(pg), "decided_by_medgemma": n, "fell_back_to_pipeline": len(pg) - n, "fallback_share": round((len(pg) - n) / len(pg), 4) if pg else None, "fallback_reasons": why}
+    return {"classify": {"pages_by_backend": cls, "versions": ver("classify"), "c10": c10}, "read": {"pages_by_backend": rd, "versions": ver("read")}, "identity": {"files_by_backend": idn, "versions": ver("identity")},
             "routing_digest": ctx.routing.digest, "routing_version": ctx.routing.version}
 
 

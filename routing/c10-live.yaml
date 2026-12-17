@@ -1,0 +1,38 @@
+# C10 live: MedGemma Classifier 10 is the first-pass page classifier; Opus 5.5 (blind prompt, docs/medgemma/C10-BLIND-PROMPT.md) decides at most 5% of pages: the ones C10 is least sure of
+# (UNSURE / below the confidence cut / backend error / timeout). NO Sonnet and no old panel (V 17 Dec 22:45). Pages past the 5% cap keep C10's own code (decided_by medgemma_c10_lowconf). Use with:  python -m classifier.run.batch --batch <id> --routing routing/c10-live.yaml
+# Default (no --routing) stays the old behaviour. Read / extract / identity may NOT name MedGemma as a primary (guard in batch.py).
+version: c10-live-1
+medgemma:
+  enabled: true
+  adapters: {medgemma_c: classify}
+  classify:
+    adapter: c10                       # must equal the chain version below
+    app: mrd-medgemma                  # deployed Modal app (mrd-* only; shared workspace)
+    key: ft/26b-c10                    # model dir on the mrd-medgemma-weights volume (R2: models/medgemma-mrd/c10-26b)
+    gpu: A100
+    thresholds: c10-thresholds-95.json    # per-code cuts (95% target, calib split); the 5% Opus cap then takes the pages with the lowest confidence-to-cut ratio (cov95 = single global cut: worse on the keys)
+    fallback: opus                     # opus | pipeline (old title_rule + panel, includes Sonnet; kept only for A/B)
+    max_fallback_share: 0.05           # hard cap of pages sent to Opus per run (lowest confidence first)
+    system_prompt: c10-system-prompt.txt
+    batch: 32
+    concurrency: 4                     # GPU containers in flight (hard cap 8 in code)
+    timeout_s: 900                     # per batch; a timed-out batch falls back to the pipeline
+stages:
+  classify:
+    chain: ["medgemma_c:c10", opus]
+    fallback_on: [UNSURE, UNKNOWN, UNRESOLVED]
+    shadow: []
+  read:                                # Sonnet removed (V 22:45); the MedGemma reader (Reader B) is not live yet, so this stage is Opus-only until the read-live lane wires medgemma_r
+    chain: [opus]
+    page_types: {handwritten: [opus], kannada: [opus]}
+    min_confidence: 0.0
+    shadow: []
+  extract:
+    chain: [opus]
+    page_types: {handwritten: [opus], kannada: [opus]}
+    min_confidence: 0.0
+    shadow: []
+  identity:
+    chain: [gemini]
+    min_confidence: 0.0
+    shadow: []
