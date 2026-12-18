@@ -2,16 +2,16 @@
 # (lowest confidence first); pages past the cap keep MedGemma's own answer flagged low-confidence (classify: decided_by medgemma_c10_lowconf, read: read_lowconf). NO Sonnet anywhere (V 17 Dec 22:45).
 # Use with:  python -m classifier.run.batch --batch <id> --routing routing/mrd-live.yaml     (default behaviour without --routing is unchanged)
 # Swap the reader (Reader B, ft/26b-readerB): change medgemma.read.adapter only. key = ft/26b-<adapter> and thresholds = mrd-read-thresholds-<adapter>.json follow it (a thresholds file fitted for another adapter is refused).
-version: mrd-live-1
+version: mrd-live-2
 medgemma:
   enabled: true
   adapters: {medgemma_c: classify, medgemma_r: read}
   classify:
-    adapter: c10                       # must equal the classify chain version below
+    adapter: c11                       # must equal the classify chain version below
     app: mrd-medgemma
-    key: ft/26b-c10
+    key: ft/26b-c11
     gpu: A100
-    thresholds: c10-thresholds-95.json
+    thresholds: c11-thresholds-95.json        # PROVISIONAL (C10 cuts) until the C11 calib fit lands
     fallback: opus
     max_fallback_share: 0.05
     system_prompt: c10-system-prompt.txt
@@ -19,7 +19,7 @@ medgemma:
     concurrency: 4
     timeout_s: 900
   read:
-    adapter: readerA                   # <- the one line to change for Reader B (readerB)
+    adapter: readerB                   # PROVISIONAL thresholds (Reader A cuts) until the Reader B fit lands; <- the one line to change for Reader B (readerB)
     app: mrd-medgemma                  # deployed Modal app (mrd-* only; shared workspace: <= 8 containers bulk)
     gpu: A100
     fallback: opus                     # image-only Opus request; no MedGemma / pipeline text in it
@@ -30,7 +30,7 @@ medgemma:
     max_tokens: 5000
 stages:
   classify:
-    chain: ["medgemma_c:c10", opus]
+    chain: ["medgemma_c:c11", opus]
     fallback_on: [UNSURE, UNKNOWN, UNRESOLVED]
     shadow: []
   read:

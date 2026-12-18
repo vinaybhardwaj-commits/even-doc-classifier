@@ -24,15 +24,15 @@ def test_default_routing_is_mrd_live(tmp_path, monkeypatch):
     monkeypatch.delenv("ROUTING_CONFIG", raising=False)
     assert os.path.samefile(B.parser().parse_args(["--batch", TB.BID]).routing, os.path.join(ROOT, "routing", "mrd-live.yaml"))
     rc, s, log, seen, _ = run_with(tmp_path)
-    assert rc == 0 and s["routing"]["version"] == "mrd-live-1" and s["routing_source"].endswith("mrd-live.yaml")
-    rt = seen[0].routing; assert rt.c10_primary() and rt.read_primary() and rt.chain("classify") == ["medgemma_c:c10", "opus"] and rt.chain("read") == ["medgemma_r:live", "opus"]
+    assert rc == 0 and s["routing"]["version"] == "mrd-live-2" and s["routing_source"].endswith("mrd-live.yaml")
+    rt = seen[0].routing; assert rt.c10_primary() and rt.read_primary() and rt.chain("classify") == [f"medgemma_c:{TM.LIVE['medgemma']['classify']['adapter']}", "opus"] and rt.chain("read") == ["medgemma_r:live", "opus"]
     assert "readers" in dir(seen[0]) and "bedrock" not in seen[0].readers                      # the old Sonnet bedrock reader is dropped under the MedGemma reader
 
 
 def test_rollback_is_one_env_change(tmp_path, monkeypatch):
     monkeypatch.setenv("ROUTING_CONFIG", "legacy")
     rc, s, log, seen, _ = run_with(tmp_path)
-    assert rc == 0 and s["routing_source"] == "legacy" and s["routing"]["version"] != "mrd-live-1" and s["opus_fallback"] is None
+    assert rc == 0 and s["routing_source"] == "legacy" and s["routing"]["version"] != "mrd-live-2" and s["opus_fallback"] is None
     assert not seen[0].routing.c10_primary() and not seen[0].routing.read_primary()
     monkeypatch.setenv("ROUTING_CONFIG", os.path.join(ROOT, "classifier", "run", "routing.default.yaml"))      # the old default file path works too
     assert B.parser().parse_args(["--batch", TB.BID]).routing.endswith("routing.default.yaml")

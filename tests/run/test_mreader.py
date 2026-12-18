@@ -8,6 +8,7 @@ from PIL import Image
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "routing")
 SHA = lambda n: f"{n:064x}"
+LIVE = yaml.safe_load(open(os.path.join(ROOT, "mrd-live.yaml"))); LA = LIVE["medgemma"]["read"]["adapter"]; LCT = LIVE["medgemma"]["classify"]["thresholds"]       # the adapters the live routing names today
 THR = {"adapter": "readerA", "metric": "exp_mean_logprob", "target": 0.95, "types": {"printed_filled": 0.8, "handwritten": 0.6, "kannada": 0.7}, "default": 0.7}
 
 
@@ -135,9 +136,9 @@ def test_rerun_uses_cache_and_retries_errors(tmp_path):
 
 # ---- routing: mrd-live.yaml, guard, no Sonnet, default untouched
 def test_mrd_live_routing_and_one_line_swap():
-    r = RT.load(os.path.join(ROOT, "mrd-live.yaml")); assert r.version == "mrd-live-1" and r.c10_primary() and r.read_primary()
-    c = r.read_cfg(); assert c["adapter"] == "readerA" and c["key"] == "ft/26b-readerA" and c["thresholds"] == "mrd-read-thresholds-readerA.json" and os.path.isfile(r.read_files()) and r.chain("read") == ["medgemma_r:live", "opus"]
-    d = r.describe(); assert d["mread"]["adapter"] == "readerA" and d["mread"]["thresholds_sha"] and d["c10"]["thresholds_sha"]
+    r = RT.load(os.path.join(ROOT, "mrd-live.yaml")); assert r.version == "mrd-live-2" and r.c10_primary() and r.read_primary()
+    c = r.read_cfg(); assert c["adapter"] == LA and c["key"] == f"ft/26b-{LA}" and c["thresholds"] == f"mrd-read-thresholds-{LA}.json" and os.path.isfile(r.read_files()) and r.chain("read") == ["medgemma_r:live", "opus"]
+    d = r.describe(); assert d["mread"]["adapter"] == LA and d["mread"]["thresholds_sha"] and d["c10"]["thresholds_sha"]
     y = yaml.safe_load(open(os.path.join(ROOT, "mrd-live.yaml"))); y["medgemma"]["read"]["adapter"] = "readerB"; b = RT.Routing(y, source=os.path.join(ROOT, "mrd-live.yaml"))
     assert b.read_primary() and b.read_cfg()["key"] == "ft/26b-readerB" and b.read_cfg()["thresholds"] == "mrd-read-thresholds-readerB.json"           # the one line
 
@@ -172,7 +173,7 @@ def stage_ctx(tmp_path, n=40, readers=(), max_usd=0.0, thresholds=None):
         pages.append({"id": f"{SHA(i + 1)}_0000", "sha256": SHA(i + 1), "page": 0, "path": paths[p], "form_code": "DISCHARGE_SUMMARY", "blank": False, "vendor": "v"})
     ctx = Ctx(out=str(tmp_path / "o"), hospital="EHRC", log=lambda *a: None, readers=list(readers), max_usd=max_usd)
     os.makedirs(os.path.dirname(ctx.pages_jsonl), exist_ok=True); open(ctx.pages_jsonl, "w").write("".join(json.dumps(p) + "\n" for p in pages))
-    y = yaml.safe_load(open(os.path.join(ROOT, "mrd-live.yaml"))); (tmp_path / "mrd-read-thresholds-readerA.json").write_text(json.dumps(thresholds or THR)); (tmp_path / "r.yaml").write_text(yaml.safe_dump(y))
+    y = yaml.safe_load(open(os.path.join(ROOT, "mrd-live.yaml"))); (tmp_path / f"mrd-read-thresholds-{LA}.json").write_text(json.dumps(thresholds or {**THR, "adapter": LA})); (tmp_path / "r.yaml").write_text(yaml.safe_dump(y))
     ctx.routing = RT.load(str(tmp_path / "r.yaml")); return ctx, pages
 
 
@@ -184,10 +185,10 @@ def test_read_stage_outputs_summary_and_no_bedrock(tmp_path):
     def boom(*a, **k): raise AssertionError("the Sonnet bedrock reader must not run with the MedGemma reader routing")
     s = read_stage.run(ctx, runner_factory=boom, mreader=fm, opus=fo)
     recs = {r["id"]: r for r in read_jsonl(ctx.read_out) if r["kind"] == "read"}; assert len(recs) == 40 and s["pages_pending"] == 0
-    a = recs[ids[0]]; assert (a["read_backend"], a["decided_by"], a["medgemma_conf"], a["read_fallback_reason"], a["page_type"], a["engine"]) == ("medgemma_r", "medgemma_r", 0.97, None, "printed_filled", "medgemma:readerA")
+    a = recs[ids[0]]; assert (a["read_backend"], a["decided_by"], a["medgemma_conf"], a["read_fallback_reason"], a["page_type"], a["engine"]) == ("medgemma_r", "medgemma_r", 0.97, None, "printed_filled", f"medgemma:{LA}")
     assert len(fo.calls[0]) == 2 and {recs[i]["read_backend"] for i in fo.calls[0]} == {"opus"} and recs[ids[4]]["decided_by"] == "opus" and recs[ids[4]]["cost_usd"] == 0.02 and recs[ids[4]]["engine"] == "opus"
     low = [r for r in recs.values() if r["read_backend"] == "medgemma_r_lowconf"]; assert len(low) == 2 and all(r["flags"]["read_lowconf"] and r["text"] for r in low)
-    m = s["medgemma_reader"]; assert m["pages"] == 40 and m["opus_share"] == 0.05 and m["routing_version"] == "mrd-live-1" and m["routing_digest"] == ctx.routing.digest and m["by_backend"] == {"medgemma_r": 36, "opus": 2, "medgemma_r_lowconf": 2}
+    m = s["medgemma_reader"]; assert m["pages"] == 40 and m["opus_share"] == 0.05 and m["routing_version"] == "mrd-live-2" and m["routing_digest"] == ctx.routing.digest and m["by_backend"] == {"medgemma_r": 36, "opus": 2, "medgemma_r_lowconf": 2}
     assert m["by_page_type"]["printed_filled"]["opus"] == 2 and s["readers"]["bedrock"]["status"].startswith("refused") and s["pages_by_reader"] == {"medgemma_r": 40} and s["medgemma_reader"]["pages_in_output"]["opus"] == 2
     assert not [r for r in read_jsonl(ctx.read_out) if r["kind"] == "extract"]           # text-only reader: no empty extract is invented
     n = len(fm.calls); read_stage.run(ctx, mreader=fm, opus=fo); assert len(fm.calls) == n and len(read_jsonl(ctx.read_out)) == len(recs)       # rerun: nothing read twice (append-only output)
@@ -209,14 +210,14 @@ def test_read_stage_default_routing_unchanged(tmp_path):
 def test_batch_guard_lifted_only_for_named_reader(tmp_path):
     from . import test_batch as TB
     yml = yaml.safe_load(open(os.path.join(ROOT, "mrd-live.yaml")))
-    for f in ("c10-thresholds-95.json", "c10-system-prompt.txt"): (tmp_path / f).write_bytes(open(os.path.join(ROOT, f), "rb").read())
+    for f in (LCT, "c10-system-prompt.txt"): (tmp_path / f).write_bytes(open(os.path.join(ROOT, f), "rb").read())
     def attempt(name, y, thresholds_file):
         d = tmp_path / name; d.mkdir(); (d / "r.yaml").write_text(yaml.safe_dump(y))
-        for f in ("c10-thresholds-95.json", "c10-system-prompt.txt"): (d / f).write_bytes((tmp_path / f).read_bytes())
-        if thresholds_file: (d / "mrd-read-thresholds-readerA.json").write_text(json.dumps(THR))
+        for f in (LCT, "c10-system-prompt.txt"): (d / f).write_bytes((tmp_path / f).read_bytes())
+        if thresholds_file: (d / f"mrd-read-thresholds-{LA}.json").write_text(json.dumps({**THR, "adapter": LA}))
         inbox, mirror = TB.world(d); calls = TB.Calls(); rc, s = TB.go(d, calls, inbox, mirror, extra=["--routing", str(d / "r.yaml")]); return rc, s, calls
     rc, s, calls = attempt("nothr", yml, False)             # reader named, thresholds file missing: refused, and with its own message (the guard did not say 'primary path')
-    assert rc == 1 and "mrd-read-thresholds-readerA.json is missing" in s["errors"][-1]["error"] and not calls
+    assert rc == 1 and f"mrd-read-thresholds-{LA}.json is missing" in s["errors"][-1]["error"] and not calls
     y2 = yaml.safe_load(open(os.path.join(ROOT, "mrd-live.yaml"))); del y2["medgemma"]["read"]            # chain names MedGemma, no reader block: the old guard refuses
     rc, s, calls = attempt("noblock", y2, True); assert rc == 1 and "primary path" in s["errors"][-1]["error"] and "read" in s["errors"][-1]["error"] and not calls
     y3 = yaml.safe_load(open(os.path.join(ROOT, "mrd-live.yaml"))); y3["stages"]["extract"] = {"chain": ["medgemma_r:live", "opus"]}         # extract MedGemma primary stays refused
