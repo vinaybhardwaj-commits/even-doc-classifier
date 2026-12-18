@@ -14,4 +14,6 @@ run gcloud workflows deploy "$WF" --source pipeline_trigger_workflow.yaml --loca
 run gcloud eventarc triggers create mrd-pipeline-batch-ready --location "$REGION" --project "$PROJECT" \
   --destination-workflow "$WF" --destination-workflow-location "$REGION" \
   --event-filters "type=google.cloud.storage.object.v1.finalized" --event-filters "bucket=$INBOX" \
-  --event-filters-path-pattern "name=filed/summaries/*.json" --service-account "$TRIGGER_SA"
+  --service-account "$TRIGGER_SA"
+# Direct GCS events do not support a path pattern on "name" (Eventarc rejects it); the workflow itself ignores every object
+# that is not filed/summaries/<batch_id>.json (check_name in pipeline_trigger_workflow.yaml). Deployed this way on 18 Dec 2026.
