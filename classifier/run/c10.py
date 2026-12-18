@@ -67,7 +67,7 @@ def schema_for(system):
             "properties": {"form_code": {"enum": codes}, "blank": {"type": "boolean"}, "title_text": {"type": ["string", "null"]}}}, codes
 
 
-from .render import page_jpeg      # the training render (<= 1600 px long side, JPEG q85), shared with the reader
+from .render import page_jpeg, C10_SCALE      # the training render (<= 1600 px long side, JPEG q85), shared with the reader
 
 
 class ModalC10:
@@ -144,7 +144,7 @@ def cascade(pages, backend, thr, cache_path=None, log=print):
             if r.get("id") in pages and r.get("threshold_digest") == thr.digest and not str(r.get("fallback_reason") or "").startswith(("backend_error", "timeout")): cache[r["id"]] = r
     todo = [i for i in sorted(pages) if i not in cache]; items = []
     for i in todo:
-        try: items.append((i, page_jpeg(pages[i])))
+        try: items.append((i, page_jpeg(pages[i], scale=C10_SCALE)))
         except Exception as e: rows[i] = to_row(i, {"error": "ImageError"}, thr)
     results = backend.classify(items) if items else {}
     for i, _ in items: rows[i] = to_row(i, results.get(i) or {"error": "missing_result"}, thr)
@@ -192,7 +192,7 @@ def apply_opus(rows, pages, opus, max_share=0.05, cache_path=None):
     todo = []
     for i in sel:
         if i not in cache:
-            try: todo.append((i, page_jpeg(pages[i])))
+            try: todo.append((i, page_jpeg(pages[i], scale=C10_SCALE)))
             except Exception: cache[i] = {"error": "ImageError"}
     if todo:
         got = opus.classify(todo); cache.update(got)

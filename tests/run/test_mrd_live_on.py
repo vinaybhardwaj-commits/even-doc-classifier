@@ -146,3 +146,13 @@ def test_both_medgemma_stages_send_the_same_training_jpeg(tmp_path):
     K.cascade({"x_0000": p}, FC(), TCC.thr()); M.read_cascade({"x_0000": p}, FR(), TM.thr())
     assert sent["c10"][0][1] == sent["read"][0][1] == render.page_jpeg(p)
     for b in (sent["c10"][0][1], sent["read"][0][1]): im = Image.open(io.BytesIO(b)); assert im.format == "JPEG" and max(im.size) <= 1600
+
+
+def test_c10_render_matches_training_dpi(tmp_path):
+    from PIL import Image
+    import io
+    from classifier.run.render import page_jpeg, C10_SCALE
+    p = tmp_path / "p.png"; Image.new("RGB", (1240, 1754), "white").save(p)          # A4 at 150 dpi
+    c10 = Image.open(io.BytesIO(page_jpeg(str(p), scale=C10_SCALE))); rd = Image.open(io.BytesIO(page_jpeg(str(p))))
+    assert c10.size == (992, 1403)                                                    # = A4 at 120 dpi, the C10 training render
+    assert max(rd.size) == 1600                                                       # reader: capped at 1600 as in build_train
