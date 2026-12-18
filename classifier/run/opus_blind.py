@@ -30,9 +30,10 @@ class OpusBlind:
         self._client, self.before, self.workers, self.sys, self.calls = client, before_call, workers, sys_text or system_text(), 0
     def client(self):
         if self._client is None:
-            import boto3
             from botocore.config import Config
-            self._client = boto3.Session(profile_name=os.environ.get("C10_OPUS_PROFILE", "bedrock"), region_name=os.environ.get("C10_OPUS_REGION", "us-west-2")).client("bedrock-runtime", config=Config(read_timeout=120, retries=dict(max_attempts=4, mode="adaptive")))
+            from classifier import aws_federation as AF      # profile mode: boto3.Session(profile); oidc mode (Cloud Run): the keyless GCP->AWS federation (no keys in the image)
+            region = os.environ.get("C10_OPUS_REGION") or ("ap-south-1" if AF.mode() == "oidc" else "us-west-2")
+            self._client = AF.session(profile_name=os.environ.get("C10_OPUS_PROFILE", "bedrock"), region_name=region).client("bedrock-runtime", config=Config(read_timeout=120, retries=dict(max_attempts=4, mode="adaptive")))
         return self._client
     def _one(self, item):
         i, jpg = item

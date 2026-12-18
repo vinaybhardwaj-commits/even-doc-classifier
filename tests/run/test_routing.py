@@ -69,7 +69,7 @@ def test_medgemma_stub_needs_endpoint_and_posts_adapter():
 
 def test_batch_records_routing_and_backends_and_refuses_medgemma_primary(tmp_path):
     inbox, mirror = TB.world(tmp_path); calls = TB.Calls()
-    rc, s = TB.go(tmp_path, calls, inbox, mirror)
+    rc, s = TB.go(tmp_path, calls, inbox, mirror, extra=["--routing", "legacy"])      # the old default is now selected explicitly (production default = mrd-live)
     assert rc == 0 and s["routing"]["stages"]["classify"]["chain"] == ["title_rule", "panel"] and "backends" in s["counts"] and s["counts"]["backends"]["routing_version"] == 1
     (tmp_path / "r.yaml").write_text("version: 3\nmedgemma: {enabled: true}\nstages:\n  classify: {chain: ['medgemma_c:v1', panel]}\n")
     inbox, mirror = TB.world(tmp_path / "w2"); calls = TB.Calls()

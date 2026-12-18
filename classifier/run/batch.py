@@ -255,7 +255,7 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
         os.makedirs(os.path.join(work, "source"), exist_ok=True); src = os.path.join(work, "source", "manifest.jsonl")
         with open(src, "w") as f:
             for r in rows: f.write(json.dumps(r) + "\n")
-        routing = RT.load(a.routing, ref_dir); summary["routing"] = routing.describe()
+        routing = RT.load(None if a.routing == LEGACY_ROUTING else a.routing, ref_dir); summary["routing"] = routing.describe(); summary["routing_source"] = "legacy" if a.routing == LEGACY_ROUTING else a.routing
         for st in ("classify", "read", "extract", "identity"):
             if st == "classify" and routing.c10_primary():
                 for fp in routing.c10_files():
@@ -266,6 +266,8 @@ def run_batch(a, inbox, mirror, hooks=None, sleep=time.sleep, log=print):
                 continue          # the other allowed MedGemma primary: the reader in the read stage, only with the adapter + thresholds file named (extract / identity stay guarded)
             if routing.stage(st) and routing.primary_uses_medgemma(st): raise BatchError(f"routing: {st} chain {routing.chain(st)} puts a MedGemma backend in the primary path; only shadow mode is wired (MedGemma is a stub)")
         ctx = build_ctx(a, out, hosp, src, objects_dir, ref_dir, filing_dir, prefix, a.max_usd, log); ctx.mirror_store = mirror; ctx.routing = routing
+        opus_pre = opus_preflight(routing, hooks, log); summary["opus_fallback"] = opus_pre
+        if opus_pre and not opus_pre["available"]: ctx.opus_available = False
         if routing.read_primary(): ctx.readers = [x for x in ctx.readers if x != "bedrock"]      # the old bedrock reader runs Sonnet: not with the MedGemma reader (read_stage also refuses it)
         if not rows: log(f"batch {batch_id}: no processable files")
         skip_sync = lambda rel: False
@@ -382,6 +384,20 @@ def make_stores(a):
     return GcsStore(a.inbox_bucket), GcsStore(a.mirror_bucket)
 
 
+LEGACY_ROUTING = "legacy"      # ROUTING_CONFIG=legacy (or --routing legacy) = the pre-MedGemma behaviour: ref/<prefix>/routing.yaml if present, else classifier/run/routing.default.yaml (rollback, one env change)
+DEFAULT_ROUTING = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "routing", "mrd-live.yaml"))      # production default (V 18 Dec): MedGemma classify (C10) + MedGemma read + Opus <= 5% per stage, no Sonnet
+
+
+def opus_preflight(routing, hooks, log=print):
+    """Does the Opus fallback have Bedrock access? Only asked when the routing sends pages to Opus. Logs "opus fallback unavailable" ONCE; the verdict goes to the run summary. -> dict | None (no Opus in this routing)."""
+    uses = bool(routing.c10_primary() and (routing.c10 or {}).get("fallback") == "opus") or bool(routing.read_primary() and (routing.read_cfg() or {}).get("fallback", "opus") == "opus")
+    if not uses: return None
+    from . import opus_check
+    r = (hooks.get("opus_check") or opus_check.check)()
+    if not r["available"]: log(f"{opus_check.MESSAGE} ({r['mode']}: {r['reason']}): pages MedGemma is unsure of stay low-confidence / unresolved and go to review")
+    return r
+
+
 def parser():
     e = os.environ.get
     p = argparse.ArgumentParser(prog="python -m classifier.run.batch", description=__doc__.split("\n")[0])
@@ -393,7 +409,7 @@ def parser():
     p.add_argument("--force", default="", help="comma list of stages to redo (their markers and every later marker are cleared)")
     p.add_argument("--decisions", default=e("DECISIONS", "gs://clinical-infra-mrd-drive-mirror/review/decisions/"), help="human review decisions the resolver reads (dir or gs:// prefix); 'none' = without")
     p.add_argument("--local-root", help="local end-to-end: <root>/inbox and <root>/mirror stand in for the two buckets (no GCS)")
-    p.add_argument("--routing", default=e("ROUTING_CONFIG"), help="routing yaml (default: ref/<prefix>/routing.yaml if present, else classifier/run/routing.default.yaml)")
+    p.add_argument("--routing", default=e("ROUTING_CONFIG") or DEFAULT_ROUTING, help="routing yaml (default: routing/mrd-live.yaml = MedGemma classify + read, Opus <= 5% per stage). 'legacy' = the old default (ref/<prefix>/routing.yaml if present, else classifier/run/routing.default.yaml)")
     p.add_argument("--trust-rel", action="store_true", help="tests only: use the manifest's own `rel` (Drive path) as the object key; production never does")
     p.add_argument("--seed-dir"); p.add_argument("--identity-cache"); p.add_argument("--max-lanes-glob")      # cached model outputs for an offline reproduction run
     return p

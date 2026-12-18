@@ -84,11 +84,7 @@ def unsure_reason(res, conf, ptype, thr):
     return None if conf >= thr.threshold(ptype) else "below_threshold"
 
 
-def page_jpeg(path, max_side=MAX_SIDE, quality=JPEG_Q):
-    from PIL import Image
-    im = Image.open(path).convert("RGB"); s = max_side / max(im.size)
-    if s < 1: im = im.resize((int(im.width * s), int(im.height * s)), Image.LANCZOS)
-    b = io.BytesIO(); im.save(b, "JPEG", quality=quality); return b.getvalue()
+from .render import page_jpeg      # the same render the C10 classifier sends (training size)
 
 
 class ModalReader:
@@ -165,9 +161,10 @@ class OpusRead:
         self._client, self.before, self.workers, self.fields_prompt, self.calls = client, before_call, workers, fields_prompt, 0
     def client(self):
         if self._client is None:
-            import boto3
             from botocore.config import Config
-            self._client = boto3.Session(profile_name=os.environ.get("MREAD_OPUS_PROFILE", "bedrock"), region_name=os.environ.get("MREAD_OPUS_REGION", "us-west-2")).client("bedrock-runtime", config=Config(read_timeout=180, retries=dict(max_attempts=4, mode="adaptive")))
+            from classifier import aws_federation as AF      # profile mode: boto3.Session(profile); oidc mode (Cloud Run): the keyless GCP->AWS federation (no keys in the image)
+            region = os.environ.get("MREAD_OPUS_REGION") or ("ap-south-1" if AF.mode() == "oidc" else "us-west-2")
+            self._client = AF.session(profile_name=os.environ.get("MREAD_OPUS_PROFILE", "bedrock"), region_name=region).client("bedrock-runtime", config=Config(read_timeout=180, retries=dict(max_attempts=4, mode="adaptive")))
         return self._client
     def _call(self, jpg, system):
         if self.before: self.before()

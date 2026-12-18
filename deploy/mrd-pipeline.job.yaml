@@ -31,6 +31,11 @@ spec:
                 - {name: PIPELINE_MAX_USD, value: "25"}        # paid-model cap per batch
                 - {name: PIPELINE_HOSPITALS, value: EHRC}
                 - {name: STAGE_ATTEMPTS, value: "3"}
+                # Production routing = MedGemma classify (C10) + MedGemma read + Opus <= 5% per stage, no Sonnet. ROLLBACK to the old pipeline: change this value to "legacy" (then deploy_pipeline.sh); see deploy/DEPLOY-NOTES.md.
+                - {name: ROUTING_CONFIG, value: routing/mrd-live.yaml}
+                # MedGemma runs on Modal (app mrd-medgemma). Token pair from Secret Manager (created by deploy/modal_secret.sh); the client reads these two env vars.
+                - {name: MODAL_TOKEN_ID, valueFrom: {secretKeyRef: {name: mrd-modal-token-id, key: latest}}}
+                - {name: MODAL_TOKEN_SECRET, valueFrom: {secretKeyRef: {name: mrd-modal-token-secret, key: latest}}}
                 - {name: AWS_DEFAULT_REGION, value: ap-south-1}
                 - {name: GIT_SHA, value: GIT_SHA_PLACEHOLDER}
                 # Bedrock auth is keyless: the job's service account impersonates aws-access@even-prod, mints a Google OIDC ID token, and STS-exchanges it (classifier/aws_federation.py).

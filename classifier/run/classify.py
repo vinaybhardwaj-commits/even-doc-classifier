@@ -151,6 +151,8 @@ def c10_cascade(ctx, C, P, c10=None, opus=None, paid=False):
                          timeout_s=cfg.get("timeout_s", 900), log=ctx.log)
     rows = K.cascade(pages, c10, thr, cache_path=ctx.p("classify", "c10.jsonl"), log=ctx.log); gate = None; mode = cfg.get("fallback", "pipeline")
     if mode == "opus":
+        if opus is None and getattr(ctx, "opus_available", True) is False:
+            from .opus_check import UnavailableOpus; opus = UnavailableOpus()      # startup check failed (no Bedrock access yet): UNSURE pages stay low-confidence C10 / unresolved
         if opus is None:
             from .opus_blind import OpusBlind
             before = None
@@ -176,10 +178,20 @@ def run_classify(ctx, backends=None, predict=None, jpeg=None, sleep=None, c10=No
     from classifier.pipeline import common as C2
     final = [r for r in C2.read_jsonl(P.final) if r["id"] not in decided]      # a C10-decided page never keeps a (seeded / stale) pipeline row
     for i in sorted(decided):
-        sha, idx = C.split_id(i); final.append({"id": i, "sha256": sha, "page": idx, "form_code": crow[i]["form_code"], "decided_by": crow[i]["backend_used"], "agreement": crow[i]["medgemma_conf"]})
+        sha, idx = C.split_id(i); final.append({"id": i, "sha256": sha, "page": idx, "form_code": crow[i]["form_code"], "decided_by": crow[i]["backend_used"], "agreement": lowconf_agreement(crow[i])})
     final.sort(key=lambda r: r["id"]); write_jsonl_atomic(P.final, final)
     info["pages"] = write_pages(ctx, C, P, final, paid, capped, crow=crow)
     return info
+
+
+LOWCONF_AGREEMENT = 0.5      # < file_stage.LOW_AGREEMENT (0.6): a page C10 was not sure of (kept as its own answer, Opus unavailable / past the cap / unsure) always lands in the review queue
+
+
+def lowconf_agreement(r):
+    """agreement stored for a page: C10's confidence, but a medgemma_c10_lowconf page is capped below the review bar (its confidence can exceed 0.6 and still be under its code's own threshold)."""
+    c = r.get("medgemma_conf")
+    if r.get("backend_used") == "medgemma_c10_lowconf": return min(c, LOWCONF_AGREEMENT) if isinstance(c, (int, float)) else LOWCONF_AGREEMENT
+    return c
 
 
 def _run_pipeline(ctx, C, P, paid, backends, predict, sleep):
