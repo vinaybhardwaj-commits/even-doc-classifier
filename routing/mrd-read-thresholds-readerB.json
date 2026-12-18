@@ -3,34 +3,74 @@
  "metric": "exp_mean_logprob",
  "target": 0.95,
  "types": {
-  "tables": 0.932392,
-  "poor_scans": 0.843503,
-  "printed_filled": 0.945331,
-  "handwritten": 0.871018,
-  "outside_reports": 0.970611,
-  "kannada": 0.893595
+  "outside_reports": 0.973994,
+  "printed_filled": 0.944931,
+  "tables": 0.906514,
+  "handwritten": 0.854488,
+  "poor_scans": 0.80082,
+  "kannada": 0.913931
  },
- "default": 0.881003,
+ "default": 0.913931,
  "fit": {
-  "pages": 100,
-  "split_seed": 17,
-  "share_per_type": {
-   "tables": 0.067,
-   "poor_scans": 0.067,
-   "printed_filled": 0.04,
-   "handwritten": 0.04,
-   "outside_reports": 0.1,
-   "kannada": 0.1
+  "pages": {
+   "outside_reports": 197,
+   "printed_filled": 195,
+   "tables": 146,
+   "handwritten": 300,
+   "poor_scans": 30,
+   "kannada": 20
   },
-  "mean_cer_per_type": {
-   "tables": 0.2942,
-   "poor_scans": 0.1454,
-   "printed_filled": 0.0585,
-   "handwritten": 0.2049,
-   "outside_reports": 0.0994,
-   "kannada": 0.137
+  "split": "dev half = even-index files (val) / pages (hw, OCR-200 strata); cut = 5th percentile of page confidence on dev",
+  "test_half": {
+   "outside_reports": {
+    "dev": 52,
+    "test": 145,
+    "test_kept_share": 0.828,
+    "cer_mean_kept": 0.0629276458980121,
+    "cer_mean_escalated": 0.2369631700284714,
+    "cer_mean_all": 0.0929337707480913
+   },
+   "printed_filled": {
+    "dev": 89,
+    "test": 106,
+    "test_kept_share": 0.953,
+    "cer_mean_kept": 0.0455960609731629,
+    "cer_mean_escalated": 0.3679904884790857,
+    "cer_mean_all": 0.060803345289480004
+   },
+   "tables": {
+    "dev": 76,
+    "test": 70,
+    "test_kept_share": 0.957,
+    "cer_mean_kept": 0.24816058390427317,
+    "cer_mean_escalated": 0.226000043325411,
+    "cer_mean_all": 0.2472108464508934
+   },
+   "handwritten": {
+    "dev": 150,
+    "test": 150,
+    "test_kept_share": 0.9,
+    "cer_mean_kept": 0.10521996762735772,
+    "cer_mean_escalated": 0.22947600256582987,
+    "cer_mean_all": 0.1176455711212049
+   },
+   "poor_scans": {
+    "dev": 15,
+    "test": 15,
+    "test_kept_share": 0.867,
+    "cer_mean_kept": 0.07553437273999833,
+    "cer_mean_escalated": 0.22174037361799467,
+    "cer_mean_all": 0.09502850619039785
+   },
+   "kannada": {
+    "dev": 10,
+    "test": 10,
+    "test_kept_share": 0.7,
+    "cer_mean_kept": 0.09178319143211176,
+    "cer_mean_escalated": 0.24911465627957308,
+    "cer_mean_all": 0.13898263088635016
+   }
   },
-  "source": "OCR-200 bake-off, Reader A (ft/26b-readerA), stratified half; no patient data in this file"
- },
- "provisional": "copied from Reader A on 18 Dec 14:50 (V: switch on unscored); replace with the Reader B fit"
+  "source": "Reader B (ft/26b-readerB) val rows of held-out set files + hw-own-holdout 300 + OCR-200 poor_scans/kannada; no patient data in this file"
+ }
 }

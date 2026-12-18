@@ -19,7 +19,7 @@ medgemma:
     concurrency: 4
     timeout_s: 900
   read:
-    adapter: readerB                   # PROVISIONAL thresholds (Reader A cuts) until the Reader B fit lands; <- the one line to change for Reader B (readerB)
+    adapter: readerB                   # Reader B, own 95/5 thresholds fitted 18 Dec (>= Reader A on every page type)
     app: mrd-medgemma                  # deployed Modal app (mrd-* only; shared workspace: <= 8 containers bulk)
     gpu: A100
     fallback: opus                     # image-only Opus request; no MedGemma / pipeline text in it
