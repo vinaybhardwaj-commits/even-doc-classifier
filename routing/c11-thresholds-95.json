@@ -1,12 +1,12 @@
 {
  "counts": {
-  "ABG_REPORT": 34,
-  "ACTIVITY_RECORD_BILLING": 30,
+  "ABG_REPORT": 33,
+  "ACTIVITY_RECORD_BILLING": 27,
   "ADMISSION_SLIP": 102,
   "ANAESTHESIA_INTRAOP_RECORD": 105,
   "APACHE_II": 1,
-  "BIRTH_INFORMATION": 3,
-  "BLANK_OR_STRUCK_THROUGH": 86,
+  "BIRTH_INFORMATION": 2,
+  "BLANK_OR_STRUCK_THROUGH": 87,
   "BLOOD_CENTRE_DOCUMENT": 8,
   "BLOOD_COMPATIBILITY_ISSUE_REPORT": 14,
   "BLOOD_ISSUE_COLLECTION_SLIP": 1,
@@ -14,8 +14,8 @@
   "BLOOD_SUGAR_MONITORING_CHART": 58,
   "BLOOD_TRANSFUSION_MONITORING": 7,
   "BLOOD_VERIFICATION_FORM": 9,
-  "CASHLESS_AUTHORIZATION_NOTE": 3,
-  "CASHLESS_REQUEST_PART_C": 14,
+  "CASHLESS_AUTHORIZATION_NOTE": 4,
+  "CASHLESS_REQUEST_PART_C": 10,
   "CHEMOTHERAPY_ADMINISTRATION_RECORD": 1,
   "CONSENT_ANAESTHESIA": 123,
   "CONSENT_AUDIO_VIDEO_RECORDING": 16,
@@ -23,33 +23,33 @@
   "CONSENT_CHEMOTHERAPY": 10,
   "CONSENT_GI_ENDOSCOPY": 10,
   "CONSENT_HIGH_RISK": 15,
-  "CONSENT_HIV_TESTING": 12,
-  "CONSENT_HOSPITALIZATION": 150,
-  "CONSENT_ICU_ADMISSION": 29,
-  "CONSENT_IMAGING": 4,
+  "CONSENT_HIV_TESTING": 11,
+  "CONSENT_HOSPITALIZATION": 147,
+  "CONSENT_ICU_ADMISSION": 28,
+  "CONSENT_IMAGING": 6,
   "CONSENT_LSCS": 2,
   "CONSENT_PHOTOGRAPHS_TESTIMONIALS": 7,
-  "CONSENT_PREOP_INFORMATION_SHEET": 5,
-  "CONSENT_PROCEDURE_TREATMENT": 325,
+  "CONSENT_PREOP_INFORMATION_SHEET": 4,
+  "CONSENT_PROCEDURE_TREATMENT": 329,
   "CONSENT_SELF_ADMISSION_WITHOUT_ATTENDER": 2,
   "CONSENT_SPINE_SURGERY": 1,
   "CREDIT_NOTE": 1,
-  "CROSS_CONSULT_REPLY": 36,
-  "CT_REPORT": 42,
+  "CROSS_CONSULT_REPLY": 38,
+  "CT_REPORT": 41,
   "DEATH_CERTIFICATE_OR_REPORT": 1,
-  "DIALYSIS_FLOW_SHEET": 3,
-  "DISCHARGE_AGAINST_MEDICAL_ADVICE": 5,
+  "DIALYSIS_FLOW_SHEET": 2,
+  "DISCHARGE_AGAINST_MEDICAL_ADVICE": 6,
   "DISCHARGE_CLEARANCE_SLIP": 127,
   "DISCHARGE_HANDOVER_FORM": 124,
-  "DISCHARGE_SUMMARY": 547,
+  "DISCHARGE_SUMMARY": 548,
   "DOPPLER_REPORT": 12,
-  "ECG_TRACING": 178,
-  "ECHO_REPORT": 230,
-  "EMR_PRINTOUT_CONTINUATION": 56,
+  "ECG_TRACING": 180,
+  "ECHO_REPORT": 231,
+  "EMR_PRINTOUT_CONTINUATION": 50,
   "ENDOSCOPY_REPORT": 8,
-  "EQUIPMENT_USAGE_LOG": 33,
-  "ER_ASSESSMENT_AND_OBSERVATION": 85,
-  "ER_INITIAL_ASSESSMENT_DISCHARGE": 46,
+  "EQUIPMENT_USAGE_LOG": 39,
+  "ER_ASSESSMENT_AND_OBSERVATION": 76,
+  "ER_INITIAL_ASSESSMENT_DISCHARGE": 54,
   "ER_TRIAGE_FORM": 12,
   "FACESHEET": 95,
   "FALL_PREVENTION_EDUCATION": 53,
@@ -59,516 +59,530 @@
   "HAI_CHECKLIST_CRBSI": 1,
   "HAI_CHECKLIST_SSI": 1,
   "HAI_CHECKLIST_VAP": 1,
-  "HANDWRITTEN_NOTE_UNTITLED": 104,
+  "HANDWRITTEN_NOTE_UNTITLED": 103,
   "HOME_MEDICATION_AUTHORIZATION": 4,
   "HOSPITAL_RECEIPT": 12,
   "HOSPITAL_SCOPE_OF_SERVICES": 25,
-  "ICU_DAILY_FAMILY_COUNSELLING_CONSENT": 4,
-  "ICU_OBSERVATION_CHART": 11,
+  "ICU_DAILY_FAMILY_COUNSELLING_CONSENT": 3,
+  "ICU_OBSERVATION_CHART": 10,
   "ID_DOCUMENT_COPY": 31,
-  "IMPLANT_STICKER_SHEET": 34,
+  "IMPLANT_STICKER_SHEET": 36,
   "INFO_ADMISSION_DISCHARGE": 14,
   "INITIAL_FINANCIAL_COUNSELLING_SHEET": 23,
-  "INPATIENT_CHECKLIST": 7,
-  "INSURANCE_DECLARATION": 4,
-  "INSURANCE_PATIENT_INFORMATION": 1,
+  "INPATIENT_CHECKLIST": 6,
+  "INSURANCE_DECLARATION": 6,
+  "INSURANCE_PATIENT_INFORMATION": 2,
   "INSURANCE_POLICY_DOCUMENT": 6,
   "INTAKE_OUTPUT_CHART": 69,
   "INTRAOP_NURSING_RECORD": 4,
-  "INVESTIGATION_LOG": 52,
+  "INVESTIGATION_LOG": 54,
   "INVOICE_OR_BILL": 13,
   "IV_INFUSION_THERAPY": 108,
-  "LAB_BIOCHEMISTRY": 50,
-  "LAB_CLINICAL_PATHOLOGY": 18,
-  "LAB_HEMATOLOGY": 60,
-  "LAB_IMMUNOLOGY": 7,
-  "LAB_MICROBIOLOGY": 4,
-  "LAB_REPORT_GENERIC": 23,
-  "LAB_REPORT_TERMS": 2,
-  "LAB_SEROLOGY": 38,
-  "MEDICATION_ADMINISTRATION_RECORD": 24,
+  "LAB_BIOCHEMISTRY": 37,
+  "LAB_CLINICAL_PATHOLOGY": 8,
+  "LAB_HEMATOLOGY": 47,
+  "LAB_IMMUNOLOGY": 3,
+  "LAB_REPORT_GENERIC": 86,
+  "LAB_REPORT_TERMS": 1,
+  "LAB_SEROLOGY": 28,
+  "MEDICATION_ADMINISTRATION_RECORD": 25,
   "MEDICATION_PACKAGING_SCAN": 6,
   "MRD_DEFICIENCY_CHECKLIST": 95,
   "MRI_REPORT": 8,
   "NARCOTIC_PRESCRIPTION": 35,
-  "NEONATAL_INITIAL_ASSESSMENT": 9,
+  "NEONATAL_INITIAL_ASSESSMENT": 10,
   "NURSES_HANDOFF_COMMUNICATION": 1,
-  "NURSES_PROGRESS_NOTES": 107,
-  "OPD_RECORD": 66,
+  "NURSES_PROGRESS_NOTES": 103,
+  "OAE_SCREENING_REPORT": 1,
+  "OPD_RECORD": 62,
   "OPERATIVE_NOTE_HANDWRITTEN": 20,
   "ORIENTATION_CHECKLIST": 2,
-  "OUTSIDE_REPORT": 50,
+  "OUTSIDE_REPORT": 47,
   "PATIENT_EDUCATION_OTHER": 4,
   "PATIENT_RIGHTS_RESPONSIBILITIES": 7,
   "PHLEBITIS_MONITORING_CHART": 1,
   "POLICE_INTIMATION": 2,
-  "POST_ANAESTHESIA_RECORD": 11,
-  "PREOPERATIVE_INSTRUCTIONS": 71,
-  "PRE_ANAESTHESIA_CHECKUP": 99,
-  "PRE_POST_ANAESTHESIA_RECORD": 50,
-  "PRE_SURGERY_CHECKLIST": 5,
-  "PROGRESS_NOTE": 74,
-  "PULSE_PRESCRIPTION_PRINTOUT": 14,
-  "RADIOLOGY_DEPARTMENT_REPORT": 16,
+  "POST_ANAESTHESIA_RECORD": 10,
+  "PREOPERATIVE_INSTRUCTIONS": 70,
+  "PRE_ANAESTHESIA_CHECKUP": 98,
+  "PRE_POST_ANAESTHESIA_RECORD": 53,
+  "PRE_SURGERY_CHECKLIST": 6,
+  "PROGRESS_NOTE": 82,
+  "PULSE_PRESCRIPTION_PRINTOUT": 15,
+  "RADIOLOGY_DEPARTMENT_REPORT": 17,
   "REFUSAL_OF_TREATMENT": 1,
-  "REGULAR_DRUG_PRESCRIPTIONS": 339,
+  "REGULAR_DRUG_PRESCRIPTIONS": 337,
   "RESTRAINT_CONSENT": 4,
   "RESTRICTED_ANTIBIOTIC_FORM": 1,
   "RISK_ASSESSMENT_APS": 1,
   "RISK_ASSESSMENT_CAPS": 12,
   "ROOM_READINESS_CHECKLIST": 7,
-  "SEPARATOR_OR_NON_RECORD": 7,
+  "SEPARATOR_OR_NON_RECORD": 14,
   "SOFA_ASSESSMENT": 1,
   "SPONGE_COUNT_RECORD": 6,
   "SSI_TRACKING_SHEET": 4,
   "SURGERY_BOOKING_ADDITIONAL_INFO": 9,
   "SURGERY_CLEARANCE_SLIP": 119,
   "SURGICAL_SAFETY_TIME_OUT": 25,
-  "TO_WHOMSOEVER_LETTER": 4,
-  "TRANSFER_HANDOVER_CHECKLIST": 15,
-  "ULTRASOUND_REPORT": 67,
+  "TO_WHOMSOEVER_LETTER": 2,
+  "TRANSFER_HANDOVER_CHECKLIST": 14,
+  "ULTRASOUND_REPORT": 62,
   "UNDERSTANDING_HOSPITAL_BILL": 25,
   "URGENT_CARE_ADVICE": 1,
-  "VITALS_CHART": 135,
-  "WARD_DRUG_CHART": 77,
-  "XRAY_REPORT": 41
+  "VITALS_CHART": 130,
+  "WARD_DRUG_CHART": 79,
+  "XRAY_REPORT": 43
  },
  "detail": {
   "ABG_REPORT": {
-   "accuracy": 0.971,
+   "accuracy": 1.0,
    "coverage": 1.0,
-   "n": 34,
+   "n": 33,
    "reached": true,
-   "thr": 0.878491347828487
+   "thr": 0.8429107942575841
   },
   "ACTIVITY_RECORD_BILLING": {
-   "accuracy": 0.962,
-   "coverage": 0.867,
-   "n": 30,
+   "accuracy": 0.963,
+   "coverage": 1.0,
+   "n": 27,
    "reached": true,
-   "thr": 0.5908600832325216
+   "thr": 0.37480213284221126
   },
   "ADMISSION_SLIP": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 102,
    "reached": true,
-   "thr": 0.9832439807912795
+   "thr": 0.9902246582674101
   },
   "ANAESTHESIA_INTRAOP_RECORD": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 105,
    "reached": true,
-   "thr": 0.8481387820249845
+   "thr": 0.5610251975571154
   },
   "BLANK_OR_STRUCK_THROUGH": {
-   "accuracy": 0.808,
-   "coverage": 0.302,
-   "n": 86,
-   "reached": false,
-   "thr": 0.9207733731389454
+   "accuracy": 1.0,
+   "coverage": 0.115,
+   "n": 87,
+   "reached": true,
+   "thr": 0.9980973393118704
   },
   "BLOOD_SUGAR_MONITORING_CHART": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 58,
    "reached": true,
-   "thr": 0.9239010822202142
+   "thr": 0.9699534760727919
   },
   "CONSENT_ANAESTHESIA": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 123,
    "reached": true,
-   "thr": 0.9953470143583389
+   "thr": 0.9924611246384907
   },
   "CONSENT_BLOOD_TRANSFUSION": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 37,
    "reached": true,
-   "thr": 0.995890676532661
+   "thr": 0.9971679609130236
   },
   "CONSENT_HOSPITALIZATION": {
-   "accuracy": 0.87,
-   "coverage": 0.973,
-   "n": 150,
-   "reached": false,
-   "thr": 0.9482202303544276
+   "accuracy": 1.0,
+   "coverage": 0.034,
+   "n": 147,
+   "reached": true,
+   "thr": 0.9999943971856807
   },
   "CONSENT_ICU_ADMISSION": {
-   "accuracy": 0.966,
+   "accuracy": 1.0,
    "coverage": 1.0,
-   "n": 29,
+   "n": 28,
    "reached": true,
-   "thr": 0.6279898376327903
+   "thr": 0.9997661617995296
   },
   "CONSENT_PROCEDURE_TREATMENT": {
-   "accuracy": 0.982,
+   "accuracy": 0.979,
    "coverage": 1.0,
-   "n": 325,
+   "n": 329,
    "reached": true,
-   "thr": 0.7051447797507441
+   "thr": 0.6206695235841733
   },
   "CROSS_CONSULT_REPLY": {
-   "accuracy": 1.0,
-   "coverage": 0.25,
-   "n": 36,
+   "accuracy": 0.963,
+   "coverage": 0.711,
+   "n": 38,
    "reached": true,
-   "thr": 0.9760470840378539
+   "thr": 0.7903723277710855
   },
   "CT_REPORT": {
-   "accuracy": 0.952,
+   "accuracy": 0.951,
    "coverage": 1.0,
-   "n": 42,
+   "n": 41,
    "reached": true,
-   "thr": 0.47000728322045837
+   "thr": 0.5855244219734079
   },
   "DISCHARGE_CLEARANCE_SLIP": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 127,
    "reached": true,
-   "thr": 0.9984565082974525
+   "thr": 0.9987647079246661
   },
   "DISCHARGE_HANDOVER_FORM": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 124,
    "reached": true,
-   "thr": 0.9998814007246758
+   "thr": 0.9999768739200183
   },
   "DISCHARGE_SUMMARY": {
-   "accuracy": 0.978,
+   "accuracy": 0.973,
    "coverage": 1.0,
-   "n": 547,
+   "n": 548,
    "reached": true,
-   "thr": 0.42011398014130075
+   "thr": 0.48782381417468546
   },
   "ECG_TRACING": {
-   "accuracy": 0.989,
+   "accuracy": 0.978,
    "coverage": 1.0,
-   "n": 178,
+   "n": 180,
    "reached": true,
-   "thr": 0.6284059820066871
+   "thr": 0.650792856678973
   },
   "ECHO_REPORT": {
-   "accuracy": 1.0,
+   "accuracy": 0.996,
    "coverage": 1.0,
-   "n": 230,
+   "n": 231,
    "reached": true,
-   "thr": 0.8353879202433647
+   "thr": 0.8730072241444669
   },
   "EMR_PRINTOUT_CONTINUATION": {
-   "accuracy": 0.951,
-   "coverage": 0.732,
-   "n": 56,
+   "accuracy": 0.952,
+   "coverage": 0.84,
+   "n": 50,
    "reached": true,
-   "thr": 0.5904586994276755
+   "thr": 0.6564779184446886
   },
   "EQUIPMENT_USAGE_LOG": {
-   "accuracy": null,
-   "coverage": 0.0,
-   "n": 33,
-   "note": "best accuracy below 80%: always UNSURE",
-   "reached": false,
-   "thr": 1.01
+   "accuracy": 1.0,
+   "coverage": 0.179,
+   "n": 39,
+   "reached": true,
+   "thr": 0.9997256553988166
   },
   "ER_ASSESSMENT_AND_OBSERVATION": {
-   "accuracy": 0.957,
-   "coverage": 0.271,
-   "n": 85,
+   "accuracy": 1.0,
+   "coverage": 0.237,
+   "n": 76,
    "reached": true,
-   "thr": 0.7052287292201457
+   "thr": 0.6509227059570319
   },
   "ER_INITIAL_ASSESSMENT_DISCHARGE": {
-   "accuracy": 0.962,
-   "coverage": 0.565,
-   "n": 46,
+   "accuracy": 0.96,
+   "coverage": 0.463,
+   "n": 54,
    "reached": true,
-   "thr": 0.7240232957762166
+   "thr": 0.8689883803126407
   },
   "FACESHEET": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 95,
    "reached": true,
-   "thr": 0.7323053914680283
+   "thr": 0.7929760349996854
   },
   "FALL_PREVENTION_EDUCATION": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 53,
    "reached": true,
-   "thr": 0.9999473121426321
+   "thr": 0.9999957084792754
   },
   "FINANCIAL_ESTIMATION_FORM": {
    "accuracy": 0.98,
    "coverage": 1.0,
    "n": 102,
    "reached": true,
-   "thr": 0.8177759959147882
+   "thr": 0.5557867318755361
   },
   "HANDWRITTEN_NOTE_UNTITLED": {
-   "accuracy": 1.0,
-   "coverage": 0.067,
-   "n": 104,
-   "reached": true,
-   "thr": 0.9525104458801573
+   "accuracy": 0.848,
+   "coverage": 0.32,
+   "n": 103,
+   "reached": false,
+   "thr": 0.897614412299486
   },
   "HOSPITAL_SCOPE_OF_SERVICES": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 25,
    "reached": true,
-   "thr": 0.9998966545585595
+   "thr": 0.9999963045228455
   },
   "ID_DOCUMENT_COPY": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 31,
    "reached": true,
-   "thr": 0.46152629585644245
+   "thr": 0.6871263368197511
   },
   "IMPLANT_STICKER_SHEET": {
    "accuracy": 0.97,
-   "coverage": 0.971,
-   "n": 34,
+   "coverage": 0.917,
+   "n": 36,
    "reached": true,
-   "thr": 0.5867691944547548
+   "thr": 0.8972191463796098
   },
   "INTAKE_OUTPUT_CHART": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 69,
    "reached": true,
-   "thr": 0.9398978385696667
+   "thr": 0.970670806645434
   },
   "INVESTIGATION_LOG": {
-   "accuracy": 0.981,
-   "coverage": 1.0,
-   "n": 52,
+   "accuracy": 0.961,
+   "coverage": 0.944,
+   "n": 54,
    "reached": true,
-   "thr": 0.3855972708841778
+   "thr": 0.6250488164131783
   },
   "IV_INFUSION_THERAPY": {
-   "accuracy": 0.956,
-   "coverage": 0.417,
+   "accuracy": 0.957,
+   "coverage": 0.426,
    "n": 108,
    "reached": true,
-   "thr": 0.988903307664747
+   "thr": 0.9953728043475427
   },
   "LAB_BIOCHEMISTRY": {
-   "accuracy": 1.0,
-   "coverage": 0.36,
-   "n": 50,
+   "accuracy": 0.972,
+   "coverage": 0.973,
+   "n": 37,
    "reached": true,
-   "thr": 0.9972433860746702
+   "thr": 0.8174975488088061
   },
   "LAB_HEMATOLOGY": {
-   "accuracy": 1.0,
-   "coverage": 0.167,
-   "n": 60,
+   "accuracy": 0.956,
+   "coverage": 0.957,
+   "n": 47,
    "reached": true,
-   "thr": 0.998143934401237
+   "thr": 0.5102074202212019
+  },
+  "LAB_REPORT_GENERIC": {
+   "accuracy": 0.953,
+   "coverage": 0.988,
+   "n": 86,
+   "reached": true,
+   "thr": 0.5925080816202548
   },
   "LAB_SEROLOGY": {
-   "accuracy": 0.963,
-   "coverage": 0.711,
-   "n": 38,
+   "accuracy": 1.0,
+   "coverage": 1.0,
+   "n": 28,
    "reached": true,
-   "thr": 0.9817015237417579
+   "thr": 0.42086868410801287
+  },
+  "MEDICATION_ADMINISTRATION_RECORD": {
+   "accuracy": 0.96,
+   "coverage": 1.0,
+   "n": 25,
+   "reached": true,
+   "thr": 0.9574905411384973
   },
   "MRD_DEFICIENCY_CHECKLIST": {
-   "accuracy": 0.96,
-   "coverage": 0.526,
+   "accuracy": 0.953,
+   "coverage": 0.905,
    "n": 95,
    "reached": true,
-   "thr": 0.9999641192067166
+   "thr": 0.999985099047384
   },
   "NARCOTIC_PRESCRIPTION": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 35,
    "reached": true,
-   "thr": 0.999769502069245
+   "thr": 0.9997858264591297
   },
   "NURSES_PROGRESS_NOTES": {
-   "accuracy": 0.953,
-   "coverage": 0.991,
-   "n": 107,
+   "accuracy": 0.961,
+   "coverage": 1.0,
+   "n": 103,
    "reached": true,
-   "thr": 0.5544721350477179
+   "thr": 0.5533371036683185
   },
   "OPD_RECORD": {
-   "accuracy": 1.0,
-   "coverage": 0.091,
-   "n": 66,
-   "reached": true,
-   "thr": 0.9700995533887369
+   "accuracy": 0.844,
+   "coverage": 0.516,
+   "n": 62,
+   "reached": false,
+   "thr": 0.8783145124174565
   },
   "OUTSIDE_REPORT": {
-   "accuracy": 1.0,
-   "coverage": 0.12,
-   "n": 50,
+   "accuracy": 0.952,
+   "coverage": 0.447,
+   "n": 47,
    "reached": true,
-   "thr": 0.9044993095346088
+   "thr": 0.8670098305504157
   },
   "PREOPERATIVE_INSTRUCTIONS": {
-   "accuracy": 0.986,
+   "accuracy": 1.0,
    "coverage": 1.0,
-   "n": 71,
+   "n": 70,
    "reached": true,
-   "thr": 0.36333225794682195
+   "thr": 0.9992627551671978
   },
   "PRE_ANAESTHESIA_CHECKUP": {
-   "accuracy": 0.97,
+   "accuracy": 0.969,
    "coverage": 1.0,
-   "n": 99,
+   "n": 98,
    "reached": true,
-   "thr": 0.1652806753737207
+   "thr": 0.5916613808898827
   },
   "PRE_POST_ANAESTHESIA_RECORD": {
    "accuracy": 1.0,
-   "coverage": 0.2,
-   "n": 50,
+   "coverage": 0.321,
+   "n": 53,
    "reached": true,
-   "thr": 0.9996785694239786
+   "thr": 0.9999707944915529
   },
   "PROGRESS_NOTE": {
    "accuracy": 0.956,
-   "coverage": 0.608,
-   "n": 74,
+   "coverage": 0.829,
+   "n": 82,
    "reached": true,
-   "thr": 0.8912386999799632
+   "thr": 0.7527586511760291
   },
   "REGULAR_DRUG_PRESCRIPTIONS": {
-   "accuracy": 0.971,
+   "accuracy": 0.979,
    "coverage": 1.0,
-   "n": 339,
+   "n": 337,
    "reached": true,
-   "thr": 0.37439083478433804
+   "thr": 0.516774186664696
   },
   "SURGERY_CLEARANCE_SLIP": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 119,
    "reached": true,
-   "thr": 0.9276499284151026
+   "thr": 0.9851143165991345
   },
   "SURGICAL_SAFETY_TIME_OUT": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 25,
    "reached": true,
-   "thr": 0.9999994039538009
+   "thr": 0.9999998807907247
   },
   "U": {
-   "accuracy": 0.95,
-   "coverage": 0.793,
-   "n": 555,
+   "accuracy": 0.951,
+   "coverage": 0.955,
+   "n": 493,
    "reached": true,
-   "thr": 0.903817353013129
+   "thr": 0.6286889501488943
   },
   "ULTRASOUND_REPORT": {
-   "accuracy": 0.954,
-   "coverage": 0.97,
-   "n": 67,
+   "accuracy": 0.968,
+   "coverage": 1.0,
+   "n": 62,
    "reached": true,
-   "thr": 0.5909047061348247
+   "thr": 0.4978768127695952
   },
   "UNDERSTANDING_HOSPITAL_BILL": {
    "accuracy": 1.0,
    "coverage": 1.0,
    "n": 25,
    "reached": true,
-   "thr": 0.9989168464195265
+   "thr": 0.9999833109662333
   },
   "VITALS_CHART": {
-   "accuracy": 0.963,
+   "accuracy": 0.985,
    "coverage": 1.0,
-   "n": 135,
+   "n": 130,
    "reached": true,
-   "thr": 0.5823710063982206
+   "thr": 0.5189583798559775
   },
   "WARD_DRUG_CHART": {
    "accuracy": 1.0,
    "coverage": 1.0,
-   "n": 77,
+   "n": 79,
    "reached": true,
-   "thr": 0.5173648469638557
+   "thr": 0.5262411411660914
   },
   "XRAY_REPORT": {
-   "accuracy": 1.0,
-   "coverage": 0.122,
-   "n": 41,
-   "reached": true,
-   "thr": 0.9998489845846659
+   "accuracy": 0.868,
+   "coverage": 0.884,
+   "n": 43,
+   "reached": false,
+   "thr": 0.9982865655137122
   }
  },
  "global_detail": {
-  "accuracy": 0.9500487804878048,
-  "coverage": 0.9431358115568642,
+  "accuracy": 0.9501411100658513,
+  "coverage": 0.9768424921889358,
   "reached": true
  },
- "global_thr": 0.6735180483433353,
+ "global_thr": 0.5599593903712364,
  "groups": {
-  "ABG_REPORT": 0.878491347828487,
-  "ACTIVITY_RECORD_BILLING": 0.5908600832325216,
-  "ADMISSION_SLIP": 0.9832439807912795,
-  "ANAESTHESIA_INTRAOP_RECORD": 0.8481387820249845,
-  "BLANK_OR_STRUCK_THROUGH": 0.9207733731389454,
-  "BLOOD_SUGAR_MONITORING_CHART": 0.9239010822202142,
-  "CONSENT_ANAESTHESIA": 0.9953470143583389,
-  "CONSENT_BLOOD_TRANSFUSION": 0.995890676532661,
-  "CONSENT_HOSPITALIZATION": 0.9482202303544276,
-  "CONSENT_ICU_ADMISSION": 0.6279898376327903,
-  "CONSENT_PROCEDURE_TREATMENT": 0.7051447797507441,
-  "CROSS_CONSULT_REPLY": 0.9760470840378539,
-  "CT_REPORT": 0.47000728322045837,
-  "DISCHARGE_CLEARANCE_SLIP": 0.9984565082974525,
-  "DISCHARGE_HANDOVER_FORM": 0.9998814007246758,
-  "DISCHARGE_SUMMARY": 0.42011398014130075,
-  "ECG_TRACING": 0.6284059820066871,
-  "ECHO_REPORT": 0.8353879202433647,
-  "EMR_PRINTOUT_CONTINUATION": 0.5904586994276755,
-  "EQUIPMENT_USAGE_LOG": 1.01,
-  "ER_ASSESSMENT_AND_OBSERVATION": 0.7052287292201457,
-  "ER_INITIAL_ASSESSMENT_DISCHARGE": 0.7240232957762166,
-  "FACESHEET": 0.7323053914680283,
-  "FALL_PREVENTION_EDUCATION": 0.9999473121426321,
-  "FINANCIAL_ESTIMATION_FORM": 0.8177759959147882,
-  "HANDWRITTEN_NOTE_UNTITLED": 0.9525104458801573,
-  "HOSPITAL_SCOPE_OF_SERVICES": 0.9998966545585595,
-  "ID_DOCUMENT_COPY": 0.46152629585644245,
-  "IMPLANT_STICKER_SHEET": 0.5867691944547548,
-  "INTAKE_OUTPUT_CHART": 0.9398978385696667,
-  "INVESTIGATION_LOG": 0.3855972708841778,
-  "IV_INFUSION_THERAPY": 0.988903307664747,
-  "LAB_BIOCHEMISTRY": 0.9972433860746702,
-  "LAB_HEMATOLOGY": 0.998143934401237,
-  "LAB_SEROLOGY": 0.9817015237417579,
-  "MRD_DEFICIENCY_CHECKLIST": 0.9999641192067166,
-  "NARCOTIC_PRESCRIPTION": 0.999769502069245,
-  "NURSES_PROGRESS_NOTES": 0.5544721350477179,
-  "OPD_RECORD": 0.9700995533887369,
-  "OUTSIDE_REPORT": 0.9044993095346088,
-  "PREOPERATIVE_INSTRUCTIONS": 0.36333225794682195,
-  "PRE_ANAESTHESIA_CHECKUP": 0.1652806753737207,
-  "PRE_POST_ANAESTHESIA_RECORD": 0.9996785694239786,
-  "PROGRESS_NOTE": 0.8912386999799632,
-  "REGULAR_DRUG_PRESCRIPTIONS": 0.37439083478433804,
-  "SURGERY_CLEARANCE_SLIP": 0.9276499284151026,
-  "SURGICAL_SAFETY_TIME_OUT": 0.9999994039538009,
-  "U": 0.903817353013129,
-  "ULTRASOUND_REPORT": 0.5909047061348247,
-  "UNDERSTANDING_HOSPITAL_BILL": 0.9989168464195265,
-  "VITALS_CHART": 0.5823710063982206,
-  "WARD_DRUG_CHART": 0.5173648469638557,
-  "XRAY_REPORT": 0.9998489845846659
+  "ABG_REPORT": 0.8429107942575841,
+  "ACTIVITY_RECORD_BILLING": 0.37480213284221126,
+  "ADMISSION_SLIP": 0.9902246582674101,
+  "ANAESTHESIA_INTRAOP_RECORD": 0.5610251975571154,
+  "BLANK_OR_STRUCK_THROUGH": 0.9980973393118704,
+  "BLOOD_SUGAR_MONITORING_CHART": 0.9699534760727919,
+  "CONSENT_ANAESTHESIA": 0.9924611246384907,
+  "CONSENT_BLOOD_TRANSFUSION": 0.9971679609130236,
+  "CONSENT_HOSPITALIZATION": 0.9999943971856807,
+  "CONSENT_ICU_ADMISSION": 0.9997661617995296,
+  "CONSENT_PROCEDURE_TREATMENT": 0.6206695235841733,
+  "CROSS_CONSULT_REPLY": 0.7903723277710855,
+  "CT_REPORT": 0.5855244219734079,
+  "DISCHARGE_CLEARANCE_SLIP": 0.9987647079246661,
+  "DISCHARGE_HANDOVER_FORM": 0.9999768739200183,
+  "DISCHARGE_SUMMARY": 0.48782381417468546,
+  "ECG_TRACING": 0.650792856678973,
+  "ECHO_REPORT": 0.8730072241444669,
+  "EMR_PRINTOUT_CONTINUATION": 0.6564779184446886,
+  "EQUIPMENT_USAGE_LOG": 0.9997256553988166,
+  "ER_ASSESSMENT_AND_OBSERVATION": 0.6509227059570319,
+  "ER_INITIAL_ASSESSMENT_DISCHARGE": 0.8689883803126407,
+  "FACESHEET": 0.7929760349996854,
+  "FALL_PREVENTION_EDUCATION": 0.9999957084792754,
+  "FINANCIAL_ESTIMATION_FORM": 0.5557867318755361,
+  "HANDWRITTEN_NOTE_UNTITLED": 0.897614412299486,
+  "HOSPITAL_SCOPE_OF_SERVICES": 0.9999963045228455,
+  "ID_DOCUMENT_COPY": 0.6871263368197511,
+  "IMPLANT_STICKER_SHEET": 0.8972191463796098,
+  "INTAKE_OUTPUT_CHART": 0.970670806645434,
+  "INVESTIGATION_LOG": 0.6250488164131783,
+  "IV_INFUSION_THERAPY": 0.9953728043475427,
+  "LAB_BIOCHEMISTRY": 0.8174975488088061,
+  "LAB_HEMATOLOGY": 0.5102074202212019,
+  "LAB_REPORT_GENERIC": 0.5925080816202548,
+  "LAB_SEROLOGY": 0.42086868410801287,
+  "MEDICATION_ADMINISTRATION_RECORD": 0.9574905411384973,
+  "MRD_DEFICIENCY_CHECKLIST": 0.999985099047384,
+  "NARCOTIC_PRESCRIPTION": 0.9997858264591297,
+  "NURSES_PROGRESS_NOTES": 0.5533371036683185,
+  "OPD_RECORD": 0.8783145124174565,
+  "OUTSIDE_REPORT": 0.8670098305504157,
+  "PREOPERATIVE_INSTRUCTIONS": 0.9992627551671978,
+  "PRE_ANAESTHESIA_CHECKUP": 0.5916613808898827,
+  "PRE_POST_ANAESTHESIA_RECORD": 0.9999707944915529,
+  "PROGRESS_NOTE": 0.7527586511760291,
+  "REGULAR_DRUG_PRESCRIPTIONS": 0.516774186664696,
+  "SURGERY_CLEARANCE_SLIP": 0.9851143165991345,
+  "SURGICAL_SAFETY_TIME_OUT": 0.9999998807907247,
+  "U": 0.6286889501488943,
+  "ULTRASOUND_REPORT": 0.4978768127695952,
+  "UNDERSTANDING_HOSPITAL_BILL": 0.9999833109662333,
+  "VITALS_CHART": 0.5189583798559775,
+  "WARD_DRUG_CHART": 0.5262411411660914,
+  "XRAY_REPORT": 0.9982865655137122
  },
  "metric": "conf_seq",
- "target": 0.95,
- "provisional": "copied from C10 thresholds on 18 Dec 14:50 (V: switch on unscored); replace with the C11 calib fit"
+ "target": 0.95
 }

@@ -11,7 +11,7 @@ medgemma:
     app: mrd-medgemma
     key: ft/26b-c11
     gpu: A100
-    thresholds: c11-thresholds-95.json        # PROVISIONAL (C10 cuts) until the C11 calib fit lands
+    thresholds: c11-thresholds-95.json        # fitted 18 Dec on the C11 calib split
     fallback: opus
     max_fallback_share: 0.05
     system_prompt: c10-system-prompt.txt
